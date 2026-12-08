@@ -1,6 +1,6 @@
-use crate::coords::{z_up_to_gltf_quat, z_up_to_gltf_vec3};
+use crate::coords::{z_up_to_gltf_quat, z_up_to_gltf_transform, z_up_to_gltf_vec3};
 use bonedry_core::{
-    Clip, ExportArtifact, ExportContext, ExporterAddon, Quat, RigGraph, Vec3,
+    Clip, ExportArtifact, ExportContext, ExporterAddon, LinkTrack, Quat, RigGraph, Transform, Vec3,
 };
 use serde_json::{json, Value};
 
@@ -201,8 +201,67 @@ impl BinBuilder {
     }
 }
 
+/// Each link's parent in the exported node tree: the parent link of the first
+/// non-loop-closure joint naming it as child. `None` keeps the link under the
+/// rig root with world values: the root, a link no joint reaches, a joint that
+/// would close a cycle, and a parent with non-uniform scale (glTF cannot store
+/// the shear the child's local transform would need).
+fn tree_parents(rig: &RigGraph) -> Vec<Option<usize>> {
+    let n = rig.links.len();
+    let mut parent: Vec<Option<usize>> = vec![None; n];
+    for j in &rig.joints {
+        let (p, c) = (j.parent.0, j.child.0);
+        if j.is_loop_closure || c == rig.root.0 || p >= n || c >= n || parent[c].is_some() {
+            continue;
+        }
+        let s = rig.links[p].rest_world.scale;
+        if (s.x - s.y).abs() > 1e-9 || (s.x - s.z).abs() > 1e-9 {
+            continue;
+        }
+        let mut up = Some(p);
+        let mut closes_cycle = false;
+        while let Some(a) = up {
+            if a == c {
+                closes_cycle = true;
+                break;
+            }
+            up = parent[a];
+        }
+        if !closes_cycle {
+            parent[c] = Some(p);
+        }
+    }
+    parent
+}
+
+/// `child_world` expressed in `parent_world`'s frame (exact for uniform scale).
+fn local_in(parent_world: &Transform, child_world: &Transform) -> Transform {
+    parent_world.inverse_rigid().compose(child_world)
+}
+
+/// A link's world transform at frame `f` of its track, or its rest pose with no track.
+/// Scale stays at rest: clip export writes no scale channels.
+fn track_world(track: Option<&LinkTrack>, rest: Transform, f: usize) -> Transform {
+    let Some(tr) = track else { return rest };
+    Transform {
+        pos: tr.positions.get(f).or(tr.positions.last()).copied().unwrap_or(rest.pos),
+        rot: tr.rotations.get(f).or(tr.rotations.last()).copied().unwrap_or(rest.rot),
+        scale: rest.scale,
+    }
+}
+
+fn push_child(nodes: &mut [Value], parent: usize, child: usize) {
+    if let Some(arr) = nodes[parent].get_mut("children").and_then(|v| v.as_array_mut()) {
+        arr.push(json!(child));
+    } else {
+        nodes[parent]["children"] = json!([child]);
+    }
+}
+
 /// Export `rig` + optional baked `clip` to a self-contained glTF 2.0 `.glb` binary.
 /// Automatically converts Z-up -> glTF RH Y-up and enforces quaternion hemisphere continuity.
+/// Links are written as a node tree following the rig's joints, with local transforms
+/// and local animation channels, so engines can rotate a parent and move its chain.
 pub fn export_glb_bytes(rig: &RigGraph, clip: Option<&Clip>) -> Result<Vec<u8>, String> {
     let mut bin = BinBuilder::new();
     let mut nodes: Vec<Value> = Vec::new();
@@ -217,21 +276,20 @@ pub fn export_glb_bytes(rig: &RigGraph, clip: Option<&Clip>) -> Result<Vec<u8>, 
     }));
 
     let mut link_node_idx: Vec<usize> = Vec::with_capacity(rig.links.len());
+    let parent_link = tree_parents(rig);
 
-    for link in &rig.links {
-        let pos_y = z_up_to_gltf_vec3(link.rest_world.pos).to_f32_array();
-        let rot_y = z_up_to_gltf_quat(link.rest_world.rot).to_xyzw_f32();
-        let scl_y = [
-            link.rest_world.scale.x as f32,
-            link.rest_world.scale.z as f32,
-            link.rest_world.scale.y as f32,
-        ];
+    for (li, link) in rig.links.iter().enumerate() {
+        let local = match parent_link[li] {
+            Some(p) => local_in(&rig.links[p].rest_world, &link.rest_world),
+            None => link.rest_world,
+        };
+        let local_y = z_up_to_gltf_transform(&local);
 
         let mut node = json!({
             "name": link.name,
-            "translation": pos_y,
-            "rotation": rot_y,
-            "scale": scl_y
+            "translation": local_y.pos.to_f32_array(),
+            "rotation": local_y.rot.to_xyzw_f32(),
+            "scale": [local_y.scale.x as f32, local_y.scale.y as f32, local_y.scale.z as f32]
         });
 
         if let Some(ref mesh) = link.mesh {
@@ -276,7 +334,6 @@ pub fn export_glb_bytes(rig: &RigGraph, clip: Option<&Clip>) -> Result<Vec<u8>, 
 
         let ni = nodes.len();
         nodes.push(node);
-        root_children.push(ni);
         link_node_idx.push(ni);
 
         // Preserve Hullyeah / UE `UCX_<link>_<idx>` convex collision hulls as rigid child nodes
@@ -317,6 +374,12 @@ pub fn export_glb_bytes(rig: &RigGraph, clip: Option<&Clip>) -> Result<Vec<u8>, 
                 ucx_children.push(h_node_idx);
             }
             nodes[ni]["children"] = json!(ucx_children);
+        }
+    }
+    for (li, parent) in parent_link.iter().enumerate() {
+        match parent {
+            Some(p) => push_child(&mut nodes, link_node_idx[*p], link_node_idx[li]),
+            None => root_children.push(link_node_idx[li]),
         }
     }
 
@@ -522,11 +585,7 @@ pub fn export_glb_bytes(rig: &RigGraph, clip: Option<&Clip>) -> Result<Vec<u8>, 
             "scale": s_y,
             "extras": { "bonedry_socket": true }
         }));
-        if let Some(arr) = nodes[p_node].get_mut("children").and_then(|v| v.as_array_mut()) {
-            arr.push(json!(s_node));
-        } else {
-            nodes[p_node]["children"] = json!([s_node]);
-        }
+        push_child(&mut nodes, p_node, s_node);
     }
 
     // Export equipped weapon/prop meshes parented directly to their owning link node
@@ -577,11 +636,7 @@ pub fn export_glb_bytes(rig: &RigGraph, clip: Option<&Clip>) -> Result<Vec<u8>, 
             "rotation": r_y,
             "extras": { "bonedry_equipped_prop": true, "socket": prop.socket_name }
         }));
-        if let Some(arr) = nodes[p_node].get_mut("children").and_then(|v| v.as_array_mut()) {
-            arr.push(json!(ep_node));
-        } else {
-            nodes[p_node]["children"] = json!([ep_node]);
-        }
+        push_child(&mut nodes, p_node, ep_node);
     }
 
     nodes[0]["children"] = json!(root_children);
@@ -598,21 +653,46 @@ pub fn export_glb_bytes(rig: &RigGraph, clip: Option<&Clip>) -> Result<Vec<u8>, 
             let mut samplers: Vec<Value> = Vec::new();
             let mut channels: Vec<Value> = Vec::new();
 
+            // Tracks hold world poses; channels need each node's pose in its parent's frame.
+            // A link with no track still needs channels when an ancestor moves, or it
+            // would be carried along instead of holding its rest pose.
+            let mut track_of: Vec<Option<&LinkTrack>> = vec![None; rig.links.len()];
             for tr in &c.link_tracks {
-                let Some(&node_i) = link_node_idx.get(tr.link_id.0) else {
+                if let Some(slot) = track_of.get_mut(tr.link_id.0) {
+                    *slot = Some(tr);
+                }
+            }
+            let nf = c.times.len();
+            let world: Vec<Vec<Transform>> = rig
+                .links
+                .iter()
+                .enumerate()
+                .map(|(li, l)| (0..nf).map(|f| track_world(track_of[li], l.rest_world, f)).collect())
+                .collect();
+            for li in 0..rig.links.len() {
+                let mut moves = track_of[li].is_some();
+                let mut up = parent_link[li];
+                while let (false, Some(a)) = (moves, up) {
+                    moves = track_of[a].is_some();
+                    up = parent_link[a];
+                }
+                if !moves {
                     continue;
-                };
-                let t_vals: Vec<[f32; 3]> = tr
-                    .positions
-                    .iter()
-                    .map(|&p| z_up_to_gltf_vec3(p).to_f32_array())
+                }
+                let node_i = link_node_idx[li];
+                let locals: Vec<Transform> = (0..nf)
+                    .map(|f| match parent_link[li] {
+                        Some(p) => local_in(&world[p][f], &world[li][f]),
+                        None => world[li][f],
+                    })
                     .collect();
+                let t_vals: Vec<[f32; 3]> =
+                    locals.iter().map(|l| z_up_to_gltf_vec3(l.pos).to_f32_array()).collect();
                 let mut prev_q: Option<Quat> = None;
-                let r_vals: Vec<[f32; 4]> = tr
-                    .rotations
+                let r_vals: Vec<[f32; 4]> = locals
                     .iter()
-                    .map(|&q| {
-                        let mut qy = z_up_to_gltf_quat(q).normalize();
+                    .map(|l| {
+                        let mut qy = z_up_to_gltf_quat(l.rot).normalize();
                         if let Some(pq) = prev_q {
                             qy = qy.align_hemisphere(pq);
                         }
@@ -811,5 +891,112 @@ impl ExporterAddon for GlbExporter {
             bytes,
             mime: "model/gltf-binary".into(),
         }])
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::export_glb_bytes;
+    use crate::glb_import::import_glb_animated_bytes;
+    use bonedry_core::{Clip, LinkTrack, Quat, RigGraph, Transform, Vec3};
+    use serde_json::Value;
+
+    fn glb_json(glb: &[u8]) -> Value {
+        let len = u32::from_le_bytes(glb[12..16].try_into().unwrap()) as usize;
+        serde_json::from_slice(&glb[20..20 + len]).unwrap()
+    }
+
+    fn node_index(gltf: &Value, name: &str) -> usize {
+        gltf["nodes"].as_array().unwrap().iter().position(|n| n["name"] == name).unwrap()
+    }
+
+    fn parent_of(gltf: &Value, child: usize) -> Option<usize> {
+        gltf["nodes"].as_array().unwrap().iter().position(|n| {
+            n["children"].as_array().is_some_and(|c| c.iter().any(|v| v.as_u64() == Some(child as u64)))
+        })
+    }
+
+    /// hips (root) -> thigh -> shin -> foot, plus a clip where hips rise and the thigh
+    /// swings. The foot has no track.
+    fn leg_rig_and_clip() -> (RigGraph, Clip) {
+        let mut rig = RigGraph::new("leg");
+        let hips = rig.add_bone_world("hips", None, Vec3::new(0.0, 0.0, 1.0), Vec3::new(0.0, 0.0, 1.4), None);
+        let thigh = rig.add_bone_world("thigh", Some(hips), Vec3::new(0.1, 0.0, 1.0), Vec3::new(0.1, 0.05, 0.55), None);
+        let shin = rig.add_bone_world("shin", Some(thigh), Vec3::new(0.1, 0.05, 0.55), Vec3::new(0.1, 0.0, 0.08), None);
+        // No track: it must hold its rest pose while its parents move.
+        rig.add_bone_world("foot", Some(shin), Vec3::new(0.1, 0.0, 0.08), Vec3::new(0.1, -0.15, 0.0), None);
+
+        let mut clip = Clip::new("swing", 0.1, 30.0, false);
+        let rest: Vec<Transform> = rig.links.iter().map(|l| l.rest_world).collect();
+        let thigh_in_hips = rest[0].inverse_rigid().compose(&rest[1]);
+        let shin_in_thigh = rest[1].inverse_rigid().compose(&rest[2]);
+        let mut worlds: Vec<Vec<Transform>> = vec![Vec::new(); 3]; // foot gets no track
+        for f in 0..clip.num_frames() {
+            let s = f as f64 * 0.3;
+            let hips_w = Transform::from_pos_rot(
+                rest[0].pos + Vec3::new(0.0, 0.0, 0.05 * s),
+                Quat::from_axis_angle(Vec3::Z, 0.2 * s).mul(rest[0].rot).normalize(),
+            );
+            let swing = Transform::from_pos_rot(Vec3::ZERO, Quat::from_axis_angle(Vec3::X, 0.5 * s));
+            let thigh_w = hips_w.compose(&thigh_in_hips).compose(&swing);
+            let shin_w = thigh_w.compose(&shin_in_thigh);
+            worlds[0].push(hips_w);
+            worlds[1].push(thigh_w);
+            worlds[2].push(shin_w);
+        }
+        clip.link_tracks = rig
+            .links
+            .iter()
+            .zip(worlds)
+            .map(|(l, w)| LinkTrack {
+                link_id: l.id,
+                link_name: l.name.clone(),
+                positions: w.iter().map(|t| t.pos).collect(),
+                rotations: w.iter().map(|t| t.rot).collect(),
+                scales: w.iter().map(|t| t.scale).collect(),
+            })
+            .collect();
+        (rig, clip)
+    }
+
+    fn assert_same_pose(a: &Transform, b: &Transform, what: &str) {
+        assert!((a.pos - b.pos).length() < 1e-4, "{what}: pos {:?} vs {:?}", a.pos, b.pos);
+        for axis in [Vec3::X, Vec3::Y, Vec3::Z] {
+            let d = a.rot.rotate_vec3(axis) - b.rot.rotate_vec3(axis);
+            assert!(d.length() < 1e-4, "{what}: rotation differs ({:?} vs {:?})", a.rot, b.rot);
+        }
+    }
+
+    #[test]
+    fn joints_are_written_under_their_parent_joint() {
+        let (rig, clip) = leg_rig_and_clip();
+        let gltf = glb_json(&export_glb_bytes(&rig, Some(&clip)).unwrap());
+        let (hips, thigh, shin) =
+            (node_index(&gltf, "hips"), node_index(&gltf, "thigh"), node_index(&gltf, "shin"));
+        assert_eq!(parent_of(&gltf, hips), Some(0), "hips sits under the rig root node");
+        assert_eq!(parent_of(&gltf, thigh), Some(hips), "thigh sits under hips");
+        assert_eq!(parent_of(&gltf, shin), Some(thigh), "shin sits under thigh");
+    }
+
+    #[test]
+    fn rest_pose_and_clip_survive_a_round_trip_through_the_hierarchy() {
+        let (rig, clip) = leg_rig_and_clip();
+        let (back_rig, back_clips) = import_glb_animated_bytes(&export_glb_bytes(&rig, Some(&clip)).unwrap()).unwrap();
+        let back_clip = &back_clips[0];
+        assert_eq!(back_clip.num_frames(), clip.num_frames());
+        for (li, link) in rig.links.iter().enumerate() {
+            let bi = back_rig.link_id(&link.name).unwrap().0;
+            assert_same_pose(&back_rig.links[bi].rest_world, &link.rest_world, &format!("{} rest", link.name));
+            let tr = clip.link_tracks.get(li);
+            let btr = back_clip.link_tracks.iter().find(|t| t.link_name == link.name).unwrap();
+            for f in 0..clip.num_frames() {
+                let want = tr.map_or(link.rest_world, |t| Transform::from_pos_rot(t.positions[f], t.rotations[f]));
+                assert_same_pose(
+                    &Transform::from_pos_rot(btr.positions[f], btr.rotations[f]),
+                    &want,
+                    &format!("{} frame {f}", link.name),
+                );
+            }
+        }
     }
 }
