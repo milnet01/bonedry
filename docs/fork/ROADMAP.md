@@ -94,10 +94,12 @@ Work on the milnet01/bonedry fork only (branch ants-integration). Upstream keeps
   Kind: feature.
   Source: user.
 
-- 📋 [BONEDRY-0009] **Decide whether the shared asset library is a second --root.**
+- 🚫 [BONEDRY-0009] **Decide whether the shared asset library is a second --root.**
   Vestige keeps models in "/mnt/Games/3D Engine Assets/". bonedry mcp
   takes several --root folders; adding this one to the user-scope
   server lets every project write there too. User decision.
+  User decided 2026-12-08: no. BoneDry keeps --root . only; copy a model
+  into the project before rigging.
   **Layman:** Choose whether BoneDry may read and write the shared 3D asset folder as well as the project folder.
   Kind: chore.
   Source: user.
