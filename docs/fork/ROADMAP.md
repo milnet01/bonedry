@@ -1,6 +1,6 @@
 <!-- ants-roadmap-format: 1 -->
 <!-- Generated from the Ants Terminal roadmap store. Edit it with roadmap_log; hand edits are discarded by the next write. -->
-<!-- ants-roadmap-id-high-water: BONEDRY=14 -->
+<!-- ants-roadmap-id-high-water: BONEDRY=17 -->
 # BoneDry (fork) — Roadmap
 
 Work on the milnet01/bonedry fork only (branch ants-integration). Upstream keeps no roadmap.
@@ -129,8 +129,17 @@ Work on the milnet01/bonedry fork only (branch ants-integration). Upstream keeps
   Kind: fix.
   Source: planned.
 
-- 📋 [BONEDRY-0013] **Export the real joint parent links in the glTF node tree.**
+- ✅ [BONEDRY-0013] **Export the real joint parent links in the glTF node tree.**
   Vestige request (2026-12-08, BONEDRY-0006 check): glb_export.rs makes every joint a child of the rig root with world-space values, so Vestige builds 19 unparented joints. Playback is right, but IK, rotating a parent joint in code and retargeting do not carry down the chain. Write each joint under its parent with local transforms and matching animation channels.
+  Built 2026-12-08 (819e42f, ad28e63, c11c1eb): joints written under
+  their parent with local transforms and channels; walk and run in
+  figure_clips.bd baked at 120 Hz so feet do not sink between keys.
+  Reviewed by sculta and vestige; awaiting Vestige measurement of the
+  120 Hz clips.
+  Shipped 2026-12-08. Vestige confirmed headless (c11c1eb): one 19-joint
+  chain under 1 root, keyframe poses unchanged, clean loops. With walk
+  and run baked at 120 Hz the lowest vertex is walk -5.4 mm and run -4.6
+  mm (0006 file: -5.9 mm); their animation data is about 4x larger.
   **Layman:** Make the skeleton in the file a real chain, so moving a shoulder in the game also moves the arm and hand.
   Kind: feature.
   Source: user.
@@ -140,3 +149,35 @@ Work on the milnet01/bonedry fork only (branch ants-integration). Upstream keeps
   **Layman:** Smoother curve-based animation keys, and a test file so Vestige can check it plays them right.
   Kind: feature.
   Source: user.
+
+- 📋 [BONEDRY-0015] **Stop walk_cycle and run_cycle stretching forearms and shins.**
+  Vestige check of BONEDRY-0013 (2026-12-08), already present in the
+  0006 world-track file: at the keys themselves, run stretches
+  forearm->hand to 0.09-0.43 m (rest 0.186) and shin->foot to
+  0.24-0.45 m (rest 0.276); walk is 0.15-0.27 and 0.26-0.40. Upper
+  arms, thighs and idle stay at rest length. Likely hand and foot
+  targets set with no length clamp.
+  **Layman:** The walk and run animations stretch arms and legs like rubber; a skinned character would look wrong.
+  Kind: fix.
+  Source: review.
+
+- 💭 [BONEDRY-0016] **Add keys in the glTF exporter where a planted foot would dip, re-solving the leg.**
+  Tried and reverted in BONEDRY-0013 (4765b79, 7455afc): an engine
+  blends each joint's local keys, so a planted foot arcs between keys.
+  Adding keys that hold the foot in place stretches the ankle or
+  separates the knee unless thigh and shin are re-solved (two-bone IK)
+  at each added key (Sculta review). Baking fast clips at 120 Hz in the
+  script avoids it for now.
+  **Layman:** Let the exporter smooth fast animations itself, instead of every script baking them at a high rate.
+  Kind: feature.
+  Source: review.
+
+- 📋 [BONEDRY-0017] **Stop knees snapping within one frame in walk_cycle and run_cycle.**
+  Vestige check of BONEDRY-0013 at 120 Hz (2026-12-08), also in the
+  0006 30 Hz file: run shin_R turns 45 degrees in one 1/120 s step at
+  t=0.35 (0 the step before), with thigh_R 24 and foot_R 21; walk
+  shin_L 20.6 at t=0.55, shin_R 18.9 at t=0.133. Looks like a knee flip
+  or foot-lock release inside the solver; shows as a knee pop.
+  **Layman:** The run and walk animations have a sudden knee jerk at one moment in each step.
+  Kind: fix.
+  Source: review.

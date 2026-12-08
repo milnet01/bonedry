@@ -1040,8 +1040,8 @@ mod tests {
 
     #[test]
     fn a_limb_rigidly_attached_to_a_turning_parent_keeps_its_length_between_keys() {
-        // base turns 45 degrees per frame and carries arm rigidly. An engine's blend of
-        // the keys keeps arm 0.5 m from base; added keys must not pull it onto the chord.
+        // base turns 45 degrees per frame and carries arm rigidly. The exported chain must
+        // keep arm 0.5 m from base between keys, not pull it onto the straight chord.
         let mut rig = RigGraph::new("swing");
         let base = rig.add_bone_world("base", None, Vec3::ZERO, Vec3::new(0.0, 0.0, 0.3), None);
         rig.add_bone_world("arm", Some(base), Vec3::new(0.5, 0.0, 0.0), Vec3::new(0.5, 0.0, 0.3), None);
