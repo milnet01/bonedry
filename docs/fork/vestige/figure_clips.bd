@@ -1,0 +1,32 @@
+// BONEDRY-0006: idle, walk and run clips on RiggedFigure's BoneDry skeleton, in one .glb.
+// Same skeleton and skin as figure_walk.bd (BONEDRY-0005).
+// Copy "/mnt/Games/3D Engine Assets/Models/Characters/RiggedFigure.glb" beside this file, then:
+//   bonedry eval --strict --deny-warnings --out figure_clips.glb figure_clips.bd
+body = load("RiggedFigure.glb")
+rig = skeleton("figure")
+  | bone("hips", head=(0,0,0.686), tail=(0,0.013,0.857), tag="spine")
+  | bone("spine", parent="hips", head=(0,0.013,0.857), tail=(0,0.01,1.075), tag="spine")
+  | bone("chest", parent="spine", head=(0,0.01,1.075), tail=(0,-0.0005,1.1265), tag="spine")
+  | bone("neck", parent="chest", head=(0,-0.0005,1.1265), tail=(0,-0.001,1.193), tag="spine")
+  | bone("head", parent="neck", head=(0,-0.001,1.193), tail=(0,-0.001,1.45), tag="spine")
+  | bone("upperarm_L", parent="chest", head=(0.088,0.01,1.074), tail=(0.306,0.023,0.964), tag="arm_L")
+  | bone("forearm_L", parent="upperarm_L", head=(0.306,0.023,0.964), tail=(0.447,-0.065,0.8816), tag="arm_L")
+  | bone("hand_L", parent="forearm_L", head=(0.447,-0.065,0.8816), tail=(0.589,-0.1,0.8), tag="arm_L")
+  | bone("upperarm_R", parent="chest", head=(-0.088,0.01,1.074), tail=(-0.306,0.023,0.964), tag="arm_R")
+  | bone("forearm_R", parent="upperarm_R", head=(-0.306,0.023,0.964), tail=(-0.447,-0.065,0.8816), tag="arm_R")
+  | bone("hand_R", parent="forearm_R", head=(-0.447,-0.065,0.8816), tail=(-0.589,-0.1,0.8), tag="arm_R")
+  | bone("thigh_L", parent="hips", head=(0.068,-0.001,0.614), tail=(0.0771,-0.058,0.3542), tag="leg_L")
+  | bone("shin_L", parent="thigh_L", head=(0.0771,-0.058,0.3542), tail=(0.0785,0.002,0.085), tag="leg_L")
+  | bone("foot_L", parent="shin_L", head=(0.0785,0.002,0.085), tail=(0.0796,-0.0325,0.022), tag="leg_L")
+  | bone("toe_L", parent="foot_L", head=(0.0796,-0.0325,0.022), tail=(0.08,-0.19,0.0), tag="leg_L")
+  | bone("thigh_R", parent="hips", head=(-0.068,-0.001,0.614), tail=(-0.0771,-0.058,0.3542), tag="leg_R")
+  | bone("shin_R", parent="thigh_R", head=(-0.0771,-0.058,0.3542), tail=(-0.0785,0.002,0.085), tag="leg_R")
+  | bone("foot_R", parent="shin_R", head=(-0.0785,0.002,0.085), tail=(-0.0796,-0.0325,0.022), tag="leg_R")
+  | bone("toe_R", parent="foot_R", head=(-0.0796,-0.0325,0.022), tail=(-0.08,-0.19,0.0), tag="leg_R")
+  | bind_skin(mesh="body", res=48, mode="cor")
+// walk_cycle and run_cycle set each clip's length to stride / speed; animate's duration is ignored.
+// run_cycle raises speed to at least 1.5 and stride to at least 0.8.
+idle = rig | animate(name="idle", duration=2.0, fps=30, loop=true) | idle_breathe(amp=1.0)
+walk = rig | animate(name="walk", duration=1.2, fps=30, loop=true) | walk_cycle(stride=0.5, speed=0.6)
+run = rig | animate(name="run", duration=0.6, fps=30, loop=true) | run_cycle(stride=1.0, speed=2.5)
+pack = pack_clips([idle, walk, run])

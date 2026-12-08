@@ -1,6 +1,6 @@
 <!-- ants-roadmap-format: 1 -->
 <!-- Generated from the Ants Terminal roadmap store. Edit it with roadmap_log; hand edits are discarded by the next write. -->
-<!-- ants-roadmap-id-high-water: BONEDRY=12 -->
+<!-- ants-roadmap-id-high-water: BONEDRY=14 -->
 # BoneDry (fork) — Roadmap
 
 Work on the milnet01/bonedry fork only (branch ants-integration). Upstream keeps no roadmap.
@@ -78,10 +78,16 @@ Work on the milnet01/bonedry fork only (branch ants-integration). Upstream keeps
   Kind: feature.
   Source: user.
 
-- 📋 [BONEDRY-0006] **Export idle, walk and run clips on one skeleton in a single .glb.**
+- ✅ [BONEDRY-0006] **Export idle, walk and run clips on one skeleton in a single .glb.**
   Must-have. Baked clips only: Vestige does its own IK, state machine
   and root motion. Vestige reads several clips per model, LINEAR and
   CUBICSPLINE keys.
+  Shipped 2026-12-08: idle_breathe, walk_cycle and run_cycle on the 0005
+  skeleton, joined with pack_clips (docs/fork/vestige/figure_clips.bd).
+  Vestige confirmed headless: 3 clips by name (idle 2.0 s, walk 0.83 s,
+  run 0.40 s), clean loops, no drift, no warnings; crossfadeTo blends
+  smoothly. Idle foot dips 1 cm below the ground (Vestige tolerance
+  edge).
   **Layman:** The basic movement animations a person or animal needs, in one file Vestige can switch between.
   Kind: feature.
   Source: user.
@@ -122,3 +128,15 @@ Work on the milnet01/bonedry fork only (branch ants-integration). Upstream keeps
   **Layman:** Copying an existing animation onto a BoneDry skeleton silently gives a figure that stands still.
   Kind: fix.
   Source: planned.
+
+- 📋 [BONEDRY-0013] **Export the real joint parent links in the glTF node tree.**
+  Vestige request (2026-12-08, BONEDRY-0006 check): glb_export.rs makes every joint a child of the rig root with world-space values, so Vestige builds 19 unparented joints. Playback is right, but IK, rotating a parent joint in code and retargeting do not carry down the chain. Write each joint under its parent with local transforms and matching animation channels.
+  **Layman:** Make the skeleton in the file a real chain, so moving a shoulder in the game also moves the arm and hand.
+  Kind: feature.
+  Source: user.
+
+- 📋 [BONEDRY-0014] **Offer CUBICSPLINE keys in glTF clip export.**
+  Vestige request (2026-12-08): its loader supports CUBICSPLINE (Hermite tangent triplets) but has never run it. BoneDry writes LINEAR only. One cubic test clip lets Vestige check its sampler.
+  **Layman:** Smoother curve-based animation keys, and a test file so Vestige can check it plays them right.
+  Kind: feature.
+  Source: user.
