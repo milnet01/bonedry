@@ -252,18 +252,31 @@ fn track_world(track: Option<&LinkTrack>, rest: Transform, f: usize) -> Transfor
     }
 }
 
-/// Largest distance (m) a joint origin or bone tip may stray, halfway between two keys,
-/// from BoneDry's own in-between pose before the exporter adds a key there.
+/// Largest distance (m) a still point may stray, halfway between two keys, before
+/// the exporter adds a key there.
 const KEY_TOLERANCE_M: f64 = 0.002;
+/// A joint origin or bone tip that moves less than this (m) between two frames counts
+/// as still for that interval (a planted foot, a fixed handle).
+const STILL_M: f64 = 0.005;
 /// Each frame interval is halved at most this many times (up to 16 keys per frame).
 const MAX_KEY_SPLITS: u32 = 4;
 
+/// One key of a clip's link channels: its place between frames `f` and `f + 1`, and
+/// the parent-local pose written for every link there.
+struct LinkKey {
+    f: usize,
+    u: f64,
+    locals: Vec<Transform>,
+}
+
 /// One clip's link poses, for writing parent-local channels.
 ///
-/// Tracks hold world poses per frame; BoneDry's in-between pose is the per-link
-/// lerp/slerp of those (what a world-space file plays). An engine instead blends
-/// each joint's parent-local keys and composes the chain, which swings a planted foot
-/// through an arc between two keys. `keys` adds keys where that arc strays too far.
+/// Tracks hold world poses per frame. An engine blends each joint's parent-local keys
+/// and composes the chain, so between keys a joint swings through an arc. That arc is
+/// right for a limb that turns with its parent, and wrong for a point the clip holds
+/// still, such as a planted foot, which would dip or slide. `keys` adds keys where a
+/// still point would stray, and at those keys poses only the still links onto their
+/// held place; every other link keeps the engine's own blend, so nothing else changes.
 struct ClipPoses<'a> {
     rig: &'a RigGraph,
     parent_link: &'a [Option<usize>],
@@ -271,30 +284,25 @@ struct ClipPoses<'a> {
     /// Links that get channels: they have a track, or an ancestor does. A link with no
     /// track under a moving ancestor needs channels to hold its rest pose.
     animated: Vec<bool>,
+    /// Link indices, every parent before its children.
+    order: Vec<usize>,
     nf: usize,
 }
 
 impl<'a> ClipPoses<'a> {
     fn new(rig: &'a RigGraph, parent_link: &'a [Option<usize>], c: &'a Clip) -> Self {
-        let mut track_of: Vec<Option<&LinkTrack>> = vec![None; rig.links.len()];
+        let n = rig.links.len();
+        let mut track_of: Vec<Option<&LinkTrack>> = vec![None; n];
         for tr in &c.link_tracks {
             if let Some(slot) = track_of.get_mut(tr.link_id.0) {
                 *slot = Some(tr);
             }
         }
-        let animated = (0..rig.links.len())
-            .map(|li| {
-                let mut up = Some(li);
-                while let Some(a) = up {
-                    if track_of[a].is_some() {
-                        return true;
-                    }
-                    up = parent_link[a];
-                }
-                false
-            })
-            .collect();
-        Self { rig, parent_link, track_of, animated, nf: c.times.len() }
+        let ancestors = |li: usize| std::iter::successors(Some(li), |&a| parent_link[a]);
+        let animated = (0..n).map(|li| ancestors(li).any(|a| track_of[a].is_some())).collect();
+        let mut order: Vec<usize> = (0..n).collect();
+        order.sort_by_key(|&li| ancestors(li).count());
+        Self { rig, parent_link, track_of, animated, order, nf: c.times.len() }
     }
 
     /// BoneDry's world pose of link `li` at fraction `u` of the way from frame `f` to `f + 1`.
@@ -307,39 +315,21 @@ impl<'a> ClipPoses<'a> {
         a.lerp_slerp(&track_world(self.track_of[li], rest, f + 1), u)
     }
 
-    /// The pose written for link `li`'s node: in its parent's frame, or world under the root.
-    fn local(&self, li: usize, f: usize, u: f64) -> Transform {
-        match self.parent_link[li] {
-            Some(p) => local_in(&self.world(p, f, u), &self.world(li, f, u)),
-            None => self.world(li, f, u),
-        }
+    /// The link's origin and bone tip, in its own frame.
+    fn points(&self, li: usize) -> [Vec3; 2] {
+        [Vec3::ZERO, self.rig.links[li].bone_tail_local.unwrap_or(Vec3::ZERO)]
     }
 
-    /// Largest distance between BoneDry's pose and the engine's blend of the keys at
-    /// `ua` and `ub` (both in frame interval `f`), checked at their midpoint.
-    fn midpoint_error(&self, f: usize, ua: f64, ub: f64) -> f64 {
-        let n = self.rig.links.len();
-        let um = 0.5 * (ua + ub);
-        let engine_local: Vec<Transform> = (0..n)
-            .map(|li| {
-                if self.animated[li] {
-                    self.local(li, f, ua).lerp_slerp(&self.local(li, f, ub), 0.5)
-                } else {
-                    self.local(li, 0, 0.0) // no channels: the node keeps its rest value
-                }
-            })
-            .collect();
-        let mut engine_world: Vec<Option<Transform>> = vec![None; n];
-        let mut worst = 0.0_f64;
-        for li in (0..n).filter(|&li| self.animated[li]) {
-            let got = self.compose_up(li, &engine_local, &mut engine_world);
-            let want = self.world(li, f, um);
-            let tip = self.rig.links[li].bone_tail_local.unwrap_or(Vec3::ZERO);
-            worst = worst
-                .max((got.pos - want.pos).length())
-                .max((got.transform_point(tip) - want.transform_point(tip)).length());
+    /// The points of link `li` that stay still from frame `f` to `f + 1`.
+    fn still_points(&self, li: usize, f: usize) -> Vec<Vec3> {
+        if !self.animated[li] || f + 1 >= self.nf {
+            return Vec::new();
         }
-        worst
+        let (a, b) = (self.world(li, f, 0.0), self.world(li, f + 1, 0.0));
+        self.points(li)
+            .into_iter()
+            .filter(|&p| (a.transform_point(p) - b.transform_point(p)).length() <= STILL_M)
+            .collect()
     }
 
     fn compose_up(&self, li: usize, local: &[Transform], memo: &mut [Option<Transform>]) -> Transform {
@@ -354,27 +344,82 @@ impl<'a> ClipPoses<'a> {
         w
     }
 
-    /// Key positions `(frame, fraction towards the next frame)` in time order: every
-    /// frame, plus halfway points wherever the engine's blend strays past KEY_TOLERANCE_M.
-    fn keys(&self) -> Vec<(usize, f64)> {
-        let mut keys = Vec::with_capacity(self.nf);
+    /// The key at frame `f`: every link's world pose there, made parent-local.
+    fn frame_key(&self, f: usize) -> LinkKey {
+        let locals = (0..self.rig.links.len())
+            .map(|li| match self.parent_link[li] {
+                Some(p) => local_in(&self.world(p, f, 0.0), &self.world(li, f, 0.0)),
+                None => self.world(li, f, 0.0),
+            })
+            .collect();
+        LinkKey { f, u: 0.0, locals }
+    }
+
+    /// Keys in time order: every frame, plus halfway keys wherever a still point
+    /// strays past KEY_TOLERANCE_M under the engine's blend.
+    fn keys(&self) -> Vec<LinkKey> {
+        let mut keys: Vec<LinkKey> = Vec::with_capacity(self.nf);
         for f in 0..self.nf {
-            keys.push((f, 0.0));
-            if f + 1 < self.nf && self.animated.iter().any(|&a| a) {
-                self.split(f, 0.0, 1.0, 0, &mut keys);
+            let start = self.frame_key(f);
+            if f + 1 < self.nf {
+                let still: Vec<(usize, Vec<Vec3>)> = (0..self.rig.links.len())
+                    .map(|li| (li, self.still_points(li, f)))
+                    .filter(|(_, pts)| !pts.is_empty())
+                    .collect();
+                if !still.is_empty() {
+                    // The next frame's key, placed as the end (u = 1) of this interval.
+                    let end = LinkKey { f, u: 1.0, ..self.frame_key(f + 1) };
+                    let mut between = Vec::new();
+                    self.split(&still, &start, &end, 0, &mut between);
+                    keys.push(start);
+                    keys.extend(between);
+                    continue;
+                }
             }
+            keys.push(start);
         }
         keys
     }
 
-    fn split(&self, f: usize, ua: f64, ub: f64, depth: u32, keys: &mut Vec<(usize, f64)>) {
-        if depth >= MAX_KEY_SPLITS || self.midpoint_error(f, ua, ub) <= KEY_TOLERANCE_M {
+    /// Adds the keys strictly between `a` and `b` (same frame interval) to `out`, in order.
+    fn split(&self, still: &[(usize, Vec<Vec3>)], a: &LinkKey, b: &LinkKey, depth: u32, out: &mut Vec<LinkKey>) {
+        if depth >= MAX_KEY_SPLITS {
             return;
         }
-        let um = 0.5 * (ua + ub);
-        self.split(f, ua, um, depth + 1, keys);
-        keys.push((f, um));
-        self.split(f, um, ub, depth + 1, keys);
+        let (f, um) = (a.f, 0.5 * (a.u + b.u));
+        let n = self.rig.links.len();
+        // What the engine plays halfway: each link's local keys blended.
+        let blended: Vec<Transform> = (0..n).map(|li| a.locals[li].lerp_slerp(&b.locals[li], 0.5)).collect();
+        let mut engine_world = vec![None; n];
+        let mut worst = 0.0_f64;
+        for (li, pts) in still {
+            let got = self.compose_up(*li, &blended, &mut engine_world);
+            let want = self.world(*li, f, um);
+            for &p in pts {
+                worst = worst.max((got.transform_point(p) - want.transform_point(p)).length());
+            }
+        }
+        if worst <= KEY_TOLERANCE_M {
+            return;
+        }
+        // The new key: still links posed at their held place under their parent's new
+        // pose; every other link keeps the blend, so its motion is unchanged.
+        let mut locals = blended;
+        let mut world = vec![None; n];
+        for &li in &self.order {
+            if still.iter().any(|(s, _)| *s == li) {
+                let want = self.world(li, f, um);
+                locals[li] = match self.parent_link[li] {
+                    Some(p) => local_in(&self.compose_up(p, &locals, &mut world), &want),
+                    None => want,
+                };
+            }
+        }
+        let mid = LinkKey { f, u: um, locals };
+        self.split(still, a, &mid, depth + 1, out);
+        let right = LinkKey { f, u: um, locals: mid.locals.clone() };
+        out.push(mid);
+        self.split(still, &right, b, depth + 1, out);
     }
 }
 
@@ -789,16 +834,16 @@ pub fn export_glb_bytes(rig: &RigGraph, clip: Option<&Clip>) -> Result<Vec<u8>, 
             } else {
                 let t: Vec<f32> = keys
                     .iter()
-                    .map(|&(f, u)| match c.times.get(f + 1) {
-                        Some(&next) if u > 0.0 => (c.times[f] + u * (next - c.times[f])) as f32,
-                        _ => c.times[f] as f32,
+                    .map(|k| match c.times.get(k.f + 1) {
+                        Some(&next) if k.u > 0.0 => (c.times[k.f] + k.u * (next - c.times[k.f])) as f32,
+                        _ => c.times[k.f] as f32,
                     })
                     .collect();
                 bin.push_f32_scalars(&t, true)
             };
             for li in (0..rig.links.len()).filter(|&li| poses.animated[li]) {
                 let node_i = link_node_idx[li];
-                let locals: Vec<Transform> = keys.iter().map(|&(f, u)| poses.local(li, f, u)).collect();
+                let locals: Vec<Transform> = keys.iter().map(|k| k.locals[li]).collect();
                 let t_vals: Vec<[f32; 3]> =
                     locals.iter().map(|l| z_up_to_gltf_vec3(l.pos).to_f32_array()).collect();
                 let mut prev_q: Option<Quat> = None;
@@ -1189,6 +1234,48 @@ mod tests {
         for (i, p) in tr.positions.iter().enumerate() {
             let off = (*p - rest[1].pos).length();
             assert!(off < 2.5e-3, "arm strays {:.1} mm at sample {i}", off * 1e3);
+        }
+    }
+
+    #[test]
+    fn a_limb_rigidly_attached_to_a_turning_parent_keeps_its_length_between_keys() {
+        // base turns 45 degrees per frame and carries arm rigidly. An engine's blend of
+        // the keys keeps arm 0.5 m from base; added keys must not pull it onto the chord.
+        let mut rig = RigGraph::new("swing");
+        let base = rig.add_bone_world("base", None, Vec3::ZERO, Vec3::new(0.0, 0.0, 0.3), None);
+        rig.add_bone_world("arm", Some(base), Vec3::new(0.5, 0.0, 0.0), Vec3::new(0.5, 0.0, 0.3), None);
+        let mut clip = Clip::new("swing", 0.2, 15.0, false);
+        let rest: Vec<Transform> = rig.links.iter().map(|l| l.rest_world).collect();
+        let arm_in_base = rest[0].inverse_rigid().compose(&rest[1]);
+        let nf = clip.num_frames();
+        let base_at = |f: usize| {
+            let spin = Quat::from_axis_angle(Vec3::Z, f as f64 * std::f64::consts::FRAC_PI_4);
+            Transform::from_pos_rot(rest[0].pos, spin.mul(rest[0].rot).normalize())
+        };
+        clip.link_tracks = rig
+            .links
+            .iter()
+            .map(|l| {
+                let w: Vec<Transform> = (0..nf)
+                    .map(|f| if l.name == "base" { base_at(f) } else { base_at(f).compose(&arm_in_base) })
+                    .collect();
+                LinkTrack {
+                    link_id: l.id,
+                    link_name: l.name.clone(),
+                    positions: w.iter().map(|t| t.pos).collect(),
+                    rotations: w.iter().map(|t| t.rot).collect(),
+                    scales: w.iter().map(|t| t.scale).collect(),
+                }
+            })
+            .collect();
+
+        let (back_rig, back_clips) = import_glb_animated_bytes(&export_glb_bytes(&rig, Some(&clip)).unwrap()).unwrap();
+        let [b, a] = ["base", "arm"].map(|n| back_rig.link_id(n).unwrap().0);
+        let tracks = &back_clips[0].link_tracks;
+        assert!(tracks[a].positions.len() > nf, "expected samples between the clip's frames");
+        for (i, (pa, pb)) in tracks[a].positions.iter().zip(&tracks[b].positions).enumerate() {
+            let len = (*pa - *pb).length();
+            assert!((len - 0.5).abs() < 1e-3, "arm is {:.1} mm from base at sample {i}, not 500", len * 1e3);
         }
     }
 }
