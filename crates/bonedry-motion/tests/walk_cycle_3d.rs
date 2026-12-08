@@ -125,6 +125,8 @@ fn long_stride_keeps_hips_up_and_knees_forward() {
         let ankle = pos(&clip, &rig, "foot_L", k);
         assert!(knee_bend_forward(hip, knee, ankle) > -1e-6, "knee bends backward at frame {k}");
     }
+    // 25.5 degrees per step measured; the uncapped drop flipped knees at 70-170.
+    assert_leg_turns_under(&rig, &clip, 30.0);
 }
 
 /// No leg is pulled straight: near full extension the knee snaps (BONEDRY-0017).

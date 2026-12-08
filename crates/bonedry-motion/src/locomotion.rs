@@ -184,9 +184,9 @@ pub fn generate_walk_cycle(
     // Shift phase by +0.25 so u=0 / u=1 seam lies cleanly at mid-stance / mid-swing (zero discontinuity!).
     let leg_groups: [(&[LinkId], Option<LinkId>, f64); 2] = [(&leg_l, foot_l, 0.25), (&leg_r, foot_r, 0.75)];
 
-    // Lower the hips for the whole clip by the least amount (at most MAX_HIP_DROP) that keeps every
-    // ankle target within MAX_LEG_REACH of its leg's length: near full extension two-bone IK swings the knee through
-    // tens of degrees per frame, a visible knee snap (BONEDRY-0017).
+    // Lower the hips for the whole clip by the least amount (at most MAX_HIP_DROP) that keeps
+    // every ankle target within MAX_LEG_REACH of its leg's length: near full extension two-bone
+    // IK swings the knee through tens of degrees per frame, a visible knee snap (BONEDRY-0017).
     let mut hip_drop = 0.0f64;
     let mut hip_drop_cap = f64::INFINITY;
     for &t in &clip.times {

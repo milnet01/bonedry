@@ -150,7 +150,7 @@ Work on the milnet01/bonedry fork only (branch ants-integration). Upstream keeps
   Kind: feature.
   Source: user.
 
-- 🚧 [BONEDRY-0015] **Stop walk_cycle and run_cycle stretching forearms and shins.**
+- ✅ [BONEDRY-0015] **Stop walk_cycle and run_cycle stretching forearms and shins.**
   Vestige check of BONEDRY-0013 (2026-12-08), already present in the
   0006 world-track file: at the keys themselves, run stretches
   forearm->hand to 0.09-0.43 m (rest 0.186) and shin->foot to
@@ -163,6 +163,10 @@ Work on the milnet01/bonedry fork only (branch ants-integration). Upstream keeps
   sideways. Fixed: unposed bones follow their parent,
   walk_cycle/run_cycle take forward=, scripts tag foot_L/foot_R. Every
   bone holds rest length in walk and run.
+  Shipped 2026-12-08 (b418395, c32b04d). Vestige confirmed headless:
+  forearm->hand 0.1855 and shin->foot 0.2758 in every sample of
+  idle/walk/run; toes and steps point glTF +Z; lowest vertex walk -5 mm,
+  run -9 mm; seamless loops. Reviewed by sculta and vestige.
   **Layman:** The walk and run animations stretch arms and legs like rubber; a skinned character would look wrong.
   Kind: fix.
   Source: review.
@@ -178,7 +182,7 @@ Work on the milnet01/bonedry fork only (branch ants-integration). Upstream keeps
   Kind: feature.
   Source: review.
 
-- 🚧 [BONEDRY-0017] **Stop knees snapping within one frame in walk_cycle and run_cycle.**
+- ✅ [BONEDRY-0017] **Stop knees snapping within one frame in walk_cycle and run_cycle.**
   Vestige check of BONEDRY-0013 at 120 Hz (2026-12-08), also in the
   0006 30 Hz file: run shin_R turns 45 degrees in one 1/120 s step at
   t=0.35 (0 the step before), with thigh_R 24 and foot_R 21; walk
@@ -189,6 +193,10 @@ Work on the milnet01/bonedry fork only (branch ants-integration). Upstream keeps
   least constant amount keeping every ankle target within 95% of leg
   length. Walk peak 4.4 deg per 1/120 s step (was 20.6); run lock snap
   gone (was 45), mid-swing whip remains (BONEDRY-0018).
+  Shipped 2026-12-08. Hip drop capped at 35% of leg length (sculta
+  review: uncapped, long strides flipped knees). Walk has no rotation
+  spikes; run keeps a 21 deg/step mid-swing whip, tracked in
+  BONEDRY-0018.
   **Layman:** The run and walk animations have a sudden knee jerk at one moment in each step.
   Kind: fix.
   Source: review.
@@ -243,13 +251,14 @@ Work on the milnet01/bonedry fork only (branch ants-integration). Upstream keeps
   Kind: feature.
   Source: user.
 
-- 📋 [BONEDRY-0023] **Bake per-frame motion-matching fingerprints into the exported file.**
-  User decision 2026-12-08 (fast, efficient, accurate). Per frame:
-  foot positions and velocities and hip velocity relative to the root,
-  future root positions and facing at fixed times; per-feature mean and
-  spread for normalising; clip and frame index; tags (stop, turn) to
-  filter; optionally a search tree. The file format is shared with
-  Vestige, so it gets a spec reviewed before either side builds it.
-  **Layman:** Pre-compute what the game compares each frame, so its search is fast and accurate.
+- 📋 [BONEDRY-0023] **Write motion-matching tags into each exported clip.**
+  User decision 2026-12-08, on Vestige's advice: no baked fingerprints.
+  Vestige's MotionDatabase extracts features at load (27 floats, search
+  every 0.1 s, KD-tree built at load), so baking them would duplicate
+  the maths. BoneDry writes what Vestige cannot derive: per-clip tags
+  with time ranges (stop, turn, start, strafe, loop / no-loop, not
+  searchable) in glTF extras on each animation, in the .glb. Revisit
+  baking only if a measured load time calls for it.
+  **Layman:** Label each clip (stop, turn, start, do-not-jump-here) so the game picks the right moments.
   Kind: feature.
   Source: user.
