@@ -9,10 +9,12 @@ use std::process::{Command, Stdio};
 
 const ARM: &str = include_str!("../../../examples/ik_robot_arm.bd");
 const BVH: &str = include_str!("../../../examples/mocap_walk.bvh");
+const SVG: &str = include_str!("../../../examples/2d_svg_character.svg");
+const POLICY: &str = include_str!("../../../examples/policies/forma_arm_reach_ppo.bdpol.json");
 
 /// A fresh folder for one test, holding \`root/\` (allowed) and \`outside/\`.
 fn scratch(name: &str) -> (PathBuf, PathBuf, PathBuf) {
-    let base = std::env::temp_dir().join(format!("bonedry_mcp_root_{name}_{}", std::process::id()));
+    let base = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("mcp_root_{name}_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&base);
     let root = base.join("root");
     let outside = base.join("outside");
@@ -208,5 +210,61 @@ fn an_empty_or_missing_root_is_a_usage_error() {
     }
     let (code, _) = mcp(&root, &["--root"], &[]);
     assert_eq!(code, Some(2), "--root with no value must exit 2");
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
+fn a_script_export_with_one_bad_path_writes_nothing() {
+    let (base, root, outside) = scratch("script_export");
+    let code = format!("{ARM}\nexport(\"rig\", \"clip\", out=[\"good.glb\", \"../outside/bad.glb\"])\n");
+    let (_, r) = mcp(&root, &["--root", &root_arg(&root)], &[eval(&code, &[])]);
+    assert_refused(&r[0], "script export()");
+    assert!(!outside.join("bad.glb").exists(), "script export() wrote outside the root");
+    assert!(!root.join("good.glb").exists(), "a refused script export() still wrote its in-root file");
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_refused_out_sidecar_stops_the_script_exports_too() {
+    // shot.layered.usda also writes shot_rig.usda; that name is a link leading outside.
+    // The refusal comes after the script's own export() was built, and must stop it too.
+    let (base, root, outside) = scratch("sidecar");
+    std::os::unix::fs::symlink("../outside/escaped.usda", root.join("shot_rig.usda")).unwrap();
+    let code = format!("{ARM}\nexport(\"rig\", \"clip\", out=[\"pending.glb\"])\n");
+    let (_, r) = mcp(&root, &["--root", &root_arg(&root)], &[eval(&code, &["shot.layered.usda"])]);
+    assert_refused(&r[0], "out= sidecar through a symlink");
+    assert!(!outside.join("escaped.usda").exists(), "the sidecar was written outside the root");
+    assert!(!root.join("pending.glb").exists(), "a refused eval still wrote the script's export()");
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
+fn every_script_read_is_limited_even_after_tx_reset() {
+    let (base, root, outside) = scratch("reads_more");
+    let svg = outside.join("art.svg");
+    std::fs::write(&svg, SVG).unwrap();
+    let pol = outside.join("p.bdpol.json");
+    std::fs::write(&pol, POLICY).unwrap();
+    let bvh = outside.join("walk.bvh");
+    std::fs::write(&bvh, BVH).unwrap();
+    let rollout = format!(
+        "{ARM}\nc2 = rig | animate(name=\"p\", duration=1.0, fps=30, loop=false) | policy_rollout(policy=\"{}\")\n",
+        pol.display()
+    );
+    let (_, r) = mcp(
+        &root,
+        &["--root", &root_arg(&root)],
+        &[
+            eval(&format!("art = load_svg(\"{}\", ppu=100)", svg.display()), &[]),
+            eval(&rollout, &[]),
+            json!({"name": "tx", "arguments": {"action": "reset"}}),
+            eval(&format!("clip = load_bvh(\"{}\")", bvh.display()), &[]),
+        ],
+    );
+    assert_refused(&r[0], "load_svg outside");
+    assert_refused(&r[1], "policy_rollout outside");
+    assert!(!text(&r[2]).0, "tx reset failed: {}", text(&r[2]).1);
+    assert_refused(&r[3], "load_bvh outside after tx reset");
     let _ = std::fs::remove_dir_all(&base);
 }

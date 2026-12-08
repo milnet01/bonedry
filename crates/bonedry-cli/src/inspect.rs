@@ -11,6 +11,22 @@ impl BoneDryEngine {
         paths: &[PathBuf],
         base_dir: Option<&Path>,
     ) -> Result<Vec<String>, String> {
+        let arts = self.build_export_artifacts(paths, base_dir)?;
+        self.check_writes(arts.iter().map(|a| a.path.as_path()))?;
+        let mut written = Vec::with_capacity(arts.len());
+        for art in arts {
+            written.push(self.write_artifact(art)?);
+        }
+        Ok(written)
+    }
+
+    /// The files an export of `paths` would write, sidecars included, built in memory.
+    /// Every requested path is checked against the --root folders first.
+    pub(crate) fn build_export_artifacts(
+        &self,
+        paths: &[PathBuf],
+        base_dir: Option<&Path>,
+    ) -> Result<Vec<ExportArtifact>, String> {
         let requested: Vec<PathBuf> = paths.iter().map(|p| join_base(p, base_dir)).collect();
         self.check_writes(requested.iter().map(PathBuf::as_path))?;
         if self.store.current.active_domain == SceneDomain::D2 {
@@ -42,12 +58,7 @@ impl BoneDryEngine {
                 };
                 all_arts.extend(self.registry.export_2d(&ctx)?);
             }
-            self.check_writes(all_arts.iter().map(|a| a.path.as_path()))?;
-            let mut written = Vec::with_capacity(all_arts.len());
-            for art in all_arts {
-                written.push(self.write_artifact(art)?);
-            }
-            return Ok(written);
+            return Ok(all_arts);
         }
 
         let rig = self
@@ -97,12 +108,7 @@ impl BoneDryEngine {
             };
             all_arts.extend(self.registry.export(&ctx)?);
         }
-        self.check_writes(all_arts.iter().map(|a| a.path.as_path()))?;
-        let mut written = Vec::with_capacity(all_arts.len());
-        for art in all_arts {
-            written.push(self.write_artifact(art)?);
-        }
-        Ok(written)
+        Ok(all_arts)
     }
 
     pub fn inspect_json(&self) -> serde_json::Value {

@@ -4,6 +4,8 @@
 //!
 //! A path is checked, then opened again by name, so a symlink swapped inside a root
 //! between the two can escape. Exploiting that needs a second writer inside the root.
+//! A hard link inside a root to a file outside is read and written through: the check
+//! sees only the name. BoneDry cannot make hard links, so one must already exist.
 
 use std::path::{Component, Path, PathBuf};
 
@@ -63,7 +65,6 @@ impl Roots {
         let list: Vec<String> = self.dirs.iter().map(|r| r.display().to_string()).collect();
         list.join(", ")
     }
-
 }
 
 /// Check one `--root` value given on a command line. An empty value would allow the

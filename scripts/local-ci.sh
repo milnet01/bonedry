@@ -20,11 +20,16 @@ if [[ -z ${CI:-} && ${1:-} != --docs ]]; then
     export CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS:-4}
 fi
 
-OUT=target/local-ci
+# Absolute: bonedry eval resolves a relative --out against the script's folder.
+OUT=$PWD/target/local-ci
 REMAP="--remap-path-prefix=$HOME=/home --remap-path-prefix=$PWD=/src"
 
+# panic = "abort" in the release profile makes cargo build every dependency twice
+# for a test run (tests need unwind). bonedry-puffer is also a cdylib, so its two
+# builds share one file name and the wrong one can be linked (BONEDRY-0003).
+# Tests unwind anyway, so building everything that way changes no test.
 step_test() {
-    cargo test --workspace --release
+    CARGO_PROFILE_RELEASE_PANIC=unwind cargo test --workspace --release
 }
 
 step_nofeat() {
@@ -40,10 +45,13 @@ step_build() {
     mkdir -p "$OUT"
     cp -r npm "$OUT/npm"
     cp target/wasm32-unknown-unknown/release/bonedry_wasm.wasm "$OUT/npm/wasm/bonedry.wasm"
+    built=1
 }
 
+# Steps run alone rebuild too, so they never test a stale copy; cargo makes it quick.
+built=
 need_build() {
-    [[ -x target/release/bonedry && -f $OUT/npm/wasm/bonedry.wasm ]] || step_build
+    [[ -n $built ]] || step_build
 }
 
 step_npm() {

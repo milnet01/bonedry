@@ -1,4 +1,6 @@
 <!-- ants-roadmap-format: 1 -->
+<!-- Generated from the Ants Terminal roadmap store. Edit it with roadmap_log; hand edits are discarded by the next write. -->
+<!-- ants-roadmap-id-high-water: BONEDRY=10 -->
 # BoneDry (fork) — Roadmap
 
 Work on the milnet01/bonedry fork only (branch ants-integration). Upstream keeps no roadmap.
@@ -18,13 +20,25 @@ Work on the milnet01/bonedry fork only (branch ants-integration). Upstream keeps
   Source: user.
 
 - 🚧 [BONEDRY-0002] **Limit `bonedry mcp` file reads and writes to the --root folders.**
-  eval's out, export's out, paths and path, and every file a script loads (load, load_anim, load_bvh, policy_rollout) must resolve inside a --root folder, symlinks followed. A bad --root exits 2. Modelled on Sculta's FORMA-0007 checker.
+  Native bonedry mcp only; the npm wrapper is BONEDRY-0010. eval's out,
+  export's out, paths and path, a script's own export(), and every file
+  a script loads (load, load_svg, load_anim, load_bvh, policy_rollout,
+  policy_blend) must resolve inside a --root folder, symlinks followed.
+  All of a call's files are checked before the first write. A bad --root
+  or an unknown option exits 2. Modelled on Sculta's FORMA-0007 checker.
   **Layman:** Stops an AI agent using BoneDry from reading or writing files outside the project it works in.
   Kind: fix.
   Source: user.
 
 - 📋 [BONEDRY-0003] **Fix the random bonedry-puffer build clash.**
-  cargo test --release -p bonedry-cli builds bonedry-puffer (rlib + cdylib) twice with the same output file name; some builds then fail with "PufferAddon: BoneDryAddon is not satisfied" or "can't find crate for bonedry_cli". Seen 2026-12-08 (4 of 8 builds) on an unchanged upstream test (forma_planner_rl.rs launches the binary). Small upstream PR candidate.
+  The release profile sets panic = "abort", so cargo test --release
+  builds every dependency twice (tests need unwind). bonedry-puffer is
+  rlib + cdylib, so both builds share one file name and the wrong one can
+  be linked: "PufferAddon: BoneDryAddon is not satisfied" or "can't find
+  crate for bonedry_cli" (4 of 8 builds on 2026-12-08). The local gate
+  works around it with CARGO_PROFILE_RELEASE_PANIC=unwind for tests.
+  Small upstream PR candidate: CI's cargo test --workspace --release
+  hits the same race.
   **Layman:** Some test builds fail at random for a reason unrelated to the code being tested.
   Kind: fix.
   Source: planned.
@@ -34,3 +48,56 @@ Work on the milnet01/bonedry fork only (branch ants-integration). Upstream keeps
   **Layman:** Decide how we would know BoneDry's game exports and cloth actually work.
   Kind: doc.
   Source: planned.
+
+- 📋 [BONEDRY-0010] **Make the npm bonedry-mcp wrapper honour --root, or refuse it.**
+  sculta review of 9d0fddc (2026-12-08): npm/bin/bonedry-mcp.mjs never
+  reads argv, so --root is silently ignored. npm/lib/runtime.mjs
+  mounts any file a script names, writes with path.resolve (".."
+  collapsed on paper) and writes even on a failed call. Port Sculta's
+  FORMA-0008 fix, or at least exit 2 when --root is given.
+  **Layman:** The JavaScript version of the BoneDry server ignores the folder limit; our installs do not use it.
+  Kind: security.
+  Source: review.
+
+## BD02 — What Vestige needs
+
+- 📋 [BONEDRY-0005] **Skin a Vestige .glb model and load the result in Vestige.**
+  Must-have (Vestige reply 2026-12-08). BoneDry already has bind_skin
+  and glTF skins export (JOINTS_0, WEIGHTS_0, inverseBindMatrices).
+  The work is end to end: load a Vestige .glb, bind, export, and
+  confirm Vestige's importer plays it. Which model is the user's choice
+  (Vestige question 1, still open).
+  **Layman:** Give one of Vestige's models a skeleton that moves its mesh, and check Vestige shows it right.
+  Kind: feature.
+  Source: user.
+
+- 📋 [BONEDRY-0006] **Export idle, walk and run clips on one skeleton in a single .glb.**
+  Must-have. Baked clips only: Vestige does its own IK, state machine
+  and root motion. Vestige reads several clips per model, LINEAR and
+  CUBICSPLINE keys.
+  **Layman:** The basic movement animations a person or animal needs, in one file Vestige can switch between.
+  Kind: feature.
+  Source: user.
+
+- 📋 [BONEDRY-0007] **Blink and lip-sync as glTF morph targets Vestige plays.**
+  Must-have. BoneDry has blink_cycle and lip_sync (facial.rs); check
+  they export as morph targets with WEIGHTS channels. Vestige reads up
+  to 8 targets per mesh.
+  **Layman:** Faces that blink and mouths that move with speech.
+  Kind: feature.
+  Source: user.
+
+- 📋 [BONEDRY-0008] **Hair and cloth bakes Vestige can play.**
+  Nice-to-have. BoneDry exports XPBD cloth as morph-target vertex
+  animation in .glb, capped at 8 targets (glb_export.rs).
+  **Layman:** Curtains, robes and hair that sway, baked into the model file.
+  Kind: feature.
+  Source: user.
+
+- 📋 [BONEDRY-0009] **Decide whether the shared asset library is a second --root.**
+  Vestige keeps models in "/mnt/Games/3D Engine Assets/". bonedry mcp
+  takes several --root folders; adding this one to the user-scope
+  server lets every project write there too. User decision.
+  **Layman:** Choose whether BoneDry may read and write the shared 3D asset folder as well as the project folder.
+  Kind: chore.
+  Source: user.

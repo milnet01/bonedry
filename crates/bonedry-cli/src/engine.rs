@@ -339,11 +339,6 @@ impl BoneDryEngine {
             self.last_telemetry = last_tel;
         }
 
-        self.check_writes(pending_artifacts.iter().map(|a| a.path.as_path()))?;
-        for art in pending_artifacts {
-            exported_paths.push(self.write_artifact(art)?);
-        }
-
         // Run deterministic lint (core + addon rules) on active domain (3D or 2D)
         let lint_report = match self.store.current.active_domain {
             SceneDomain::D2 => {
@@ -398,10 +393,21 @@ impl BoneDryEngine {
             }
         }
 
-        // Export any CLI/MCP `out=[...]` targets in the same turn
-        if !extra_out.is_empty() {
-            let paths = self.export_paths(extra_out, base_dir)?;
-            exported_paths.extend(paths);
+        // The script's own export() files, then any CLI/MCP `out=[...]` targets. Every
+        // path is checked before the first write, so a refused or failed call writes nothing.
+        let out_arts = if extra_out.is_empty() {
+            Vec::new()
+        } else {
+            self.build_export_artifacts(extra_out, base_dir)?
+        };
+        self.check_writes(
+            pending_artifacts
+                .iter()
+                .chain(&out_arts)
+                .map(|a| a.path.as_path()),
+        )?;
+        for art in pending_artifacts.into_iter().chain(out_arts) {
+            exported_paths.push(self.write_artifact(art)?);
         }
 
         let lint_out = lint_report.filter(|r| !r.is_clean());
