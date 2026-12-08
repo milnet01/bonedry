@@ -159,6 +159,7 @@ pub fn generate_run_cycle_3d(
     fps: f64,
     speed: f64,
     stride: f64,
+    forward: Vec3,
 ) -> Clip {
     let mut clip = generate_walk_cycle(
         rig,
@@ -171,6 +172,7 @@ pub fn generate_run_cycle_3d(
             bounce_m: 0.055,
             lean_gain: 0.14,
             arm_swing_rad: 0.78,
+            forward,
             ..StrideWheelConfig::default()
         },
     );

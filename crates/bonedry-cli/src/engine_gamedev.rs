@@ -1,6 +1,6 @@
 //! 3D Cloth, Combat, Traversal, Quadruped, Ragdoll, Synced Duel, Facial, Retarget & State-Machine DSL Dispatch.
 
-use crate::engine::{get_kw, get_pos_or_kw, BoneDryEngine, RuntimeVal};
+use crate::engine::{forward_kw, get_kw, get_pos_or_kw, BoneDryEngine, RuntimeVal};
 use bonedry_core::dsl::{CallExpr, Value};
 use bonedry_core::{
     AnimEvent, Clip, ClothGarment3D, ClothMaterial, GroomCurves3D, HitboxKind, HitboxWindow3D,
@@ -476,7 +476,7 @@ impl BoneDryEngine {
                     .transpose()?
                     .unwrap_or(1.25)
                     * sc;
-                let c = generate_run_cycle_3d(&rig, name.clone(), fps, speed, stride);
+                let c = generate_run_cycle_3d(&rig, name.clone(), fps, speed, stride, forward_kw(&call.args, "run_cycle")?);
                 Ok(RuntimeVal::ClipBuilder {
                     rig,
                     name,

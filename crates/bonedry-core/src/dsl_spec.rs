@@ -208,7 +208,7 @@ Motion & Lint:
   animate(name="c", duration=2.0, fps=30, loop=true)
   actuate("j", from=0, to=90, ease="cubic"|"linear"|"smoothstep", cyclic=true, continuous=false)
   ik_track("link", tip=(x,y,z), path=[(x,y,z),...], solver="sdls"|"2bone"|"fabrik", avoid_collisions=false)
-  walk_cycle(stride=0.9, speed=1.2) | wind_sway(dir=(1,0,0), speed=6.0) | secondary_chain(bones=[...], halflife=0.08)
+  walk_cycle(stride=0.9, speed=1.2, forward=(1,0,0)) | wind_sway(dir=(1,0,0), speed=6.0) | secondary_chain(bones=[...], halflife=0.08)
   transition(a, b, duration=0.25) | explode(factor=1.8) | turntable(turns=1) | smooth(halflife=0.06)
   avoid_collisions(margin=0.004, swept=true) | lint(swept_collision=true, ldlj=true, foot_slide=true, skin_collapse=true)
 
@@ -254,7 +254,7 @@ Sockets, Weapons & Cloth:
   cloth_sim(wind=(wx,wy,wz), gust=0.5, substeps=8, iterations=6, collide_body=true)
 
 Combat, Layering, Traversal & Cleanliness:
-  idle_breathe(amp=1.0) | run_cycle(speed=3.2, stride=1.25) | swing_attack(arm="right"|"left", damage=30, radius=0.24)
+  idle_breathe(amp=1.0) | run_cycle(speed=3.2, stride=1.25, forward=(1,0,0)) | swing_attack(arm="right"|"left", damage=30, radius=0.24)
   hit_react(dir=(-1,0,0), strength=1.0) | mirror_clip(name="...") | additive_layer(overlay, mask=["spine","chest","head","upper_arm_R","forearm_R"], weight=1.0)
   two_hand_grip(arm="left") | look_at(target=(x,y,z), weight=1.0) | foot_lock(thresh=0.05) | polish_motion(passes=4)
   jump_arc(height=0.65, forward=0.6) | dodge_roll(dir=(1,0,0), distance=1.35) | crouch_walk(speed=0.9) | strafe_pack(eight_way=false)

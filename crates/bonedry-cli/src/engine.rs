@@ -2294,6 +2294,7 @@ impl BoneDryEngine {
                     bounce_m: bounce,
                     arm_swing_rad: 0.42,
                     secondary_halflife: sec_hl,
+                    forward: forward_kw(&call.args, "walk_cycle")?,
                 };
                 let clip = generate_walk_cycle(&rig, name.clone(), fps, &cfg);
                 let duration = clip.duration;
@@ -2699,6 +2700,19 @@ fn expect_rig(val: RuntimeVal, op: &str) -> Result<RigGraph, String> {
         RuntimeVal::Rig(r) => Ok(r),
         _ => Err(format!("{op} requires a rig input")),
     }
+}
+
+/// `forward=(x,y,z)` of walk_cycle / run_cycle: the way the character faces, +X if absent.
+/// Only its horizontal part counts, so a vertical or zero direction is refused.
+pub(crate) fn forward_kw(args: &[Arg], fname: &str) -> Result<Vec3, String> {
+    let Some(v) = get_kw(args, "forward") else {
+        return Ok(Vec3::X);
+    };
+    let f = v.as_vec3()?;
+    if f.x.hypot(f.y) < 1e-6 {
+        return Err(format!("{fname}(): forward must have a horizontal (x, y) part, got ({}, {}, {})", f.x, f.y, f.z));
+    }
+    Ok(f)
 }
 
 pub(crate) fn get_kw<'a>(args: &'a [Arg], key: &str) -> Option<&'a Value> {

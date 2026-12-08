@@ -1,6 +1,6 @@
 use crate::LintConfig;
 use bonedry_bind::deform_skinned_mesh;
-use bonedry_core::{Clip, LintIssue, LintReport, LintSeverity, RigGraph};
+use bonedry_core::{Clip, LintIssue, LintReport, LintSeverity, RigGraph, Vec3};
 
 /// Organic character & skinning lint (`animsmith` + `ReConForM`):
 /// - Travel-cancelled `FOOT_SLIDE` and `FLOOR_PENETRATION`
@@ -67,7 +67,12 @@ pub fn check_organic_and_skinning(rig: &RigGraph, clip: Option<&Clip>, cfg: &Lin
                 .map(|l| l.rest_world.pos.z)
                 .fold(f64::INFINITY, f64::min);
             let stance_z_max = ground_foot_z + (0.03f64).max(0.01 * char_h);
-            let declared_vx = c.declared_speed_mps.unwrap_or(0.0);
+            // In-place cycles move a planted foot backward at the declared travel speed.
+            let travel_dir = c
+                .declared_travel_dir
+                .map(|d| Vec3::new(d.x, d.y, 0.0).normalize_or_zero())
+                .unwrap_or(Vec3::X);
+            let travel = travel_dir * c.declared_speed_mps.unwrap_or(0.0);
 
             for fl in foot_links {
                 let Some(tr) = c.link_tracks.iter().find(|tr| tr.link_id == fl.id) else {
@@ -100,8 +105,8 @@ pub fn check_organic_and_skinning(rig: &RigGraph, clip: Option<&Clip>, cfg: &Lin
                     if p0.z <= stance_z_max && p1.z <= stance_z_max && z_mid <= stance_z_max && vz <= 0.15 {
                         let vx = (p1.x - p0.x) / dt;
                         let vy = (p1.y - p0.y) / dt;
-                        // Cancel declared forward travel speed for in-place walk cycles
-                        let residual = ((vx + declared_vx).powi(2) + vy.powi(2)).sqrt();
+                        // Cancel declared travel for in-place walk cycles
+                        let residual = ((vx + travel.x).powi(2) + (vy + travel.y).powi(2)).sqrt();
                         if residual > max_slide {
                             max_slide = residual;
                             worst_slide_t = c.times[i];

@@ -29,6 +29,9 @@ pub struct Clip {
     pub fps: f64,
     pub looped: bool,
     pub declared_speed_mps: Option<f64>,
+    /// Horizontal direction of `declared_speed_mps` travel; +X when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub declared_travel_dir: Option<Vec3>,
     pub times: Vec<f64>,
     pub link_tracks: Vec<LinkTrack>,
     pub joint_tracks: Vec<JointTrack>,
@@ -77,6 +80,7 @@ impl Clip {
             fps,
             looped,
             declared_speed_mps: None,
+            declared_travel_dir: None,
             times,
             link_tracks: Vec::new(),
             joint_tracks: Vec::new(),

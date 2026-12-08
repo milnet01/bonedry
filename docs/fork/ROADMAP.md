@@ -1,6 +1,6 @@
 <!-- ants-roadmap-format: 1 -->
 <!-- Generated from the Ants Terminal roadmap store. Edit it with roadmap_log; hand edits are discarded by the next write. -->
-<!-- ants-roadmap-id-high-water: BONEDRY=17 -->
+<!-- ants-roadmap-id-high-water: BONEDRY=21 -->
 # BoneDry (fork) — Roadmap
 
 Work on the milnet01/bonedry fork only (branch ants-integration). Upstream keeps no roadmap.
@@ -150,13 +150,19 @@ Work on the milnet01/bonedry fork only (branch ants-integration). Upstream keeps
   Kind: feature.
   Source: user.
 
-- 📋 [BONEDRY-0015] **Stop walk_cycle and run_cycle stretching forearms and shins.**
+- 🚧 [BONEDRY-0015] **Stop walk_cycle and run_cycle stretching forearms and shins.**
   Vestige check of BONEDRY-0013 (2026-12-08), already present in the
   0006 world-track file: at the keys themselves, run stretches
   forearm->hand to 0.09-0.43 m (rest 0.186) and shin->foot to
   0.24-0.45 m (rest 0.276); walk is 0.15-0.27 and 0.26-0.40. Upper
   arms, thighs and idle stay at rest length. Likely hand and foot
   targets set with no length clamp.
+  Built 2026-12-08: the clips never posed hand or foot (feet were tagged
+  leg_L/leg_R; hands untagged), so the frozen bone pulled away; and
+  walk_cycle assumed +X forward while the figure faces -Y, so it strode
+  sideways. Fixed: unposed bones follow their parent,
+  walk_cycle/run_cycle take forward=, scripts tag foot_L/foot_R. Every
+  bone holds rest length in walk and run.
   **Layman:** The walk and run animations stretch arms and legs like rubber; a skinned character would look wrong.
   Kind: fix.
   Source: review.
@@ -172,12 +178,53 @@ Work on the milnet01/bonedry fork only (branch ants-integration). Upstream keeps
   Kind: feature.
   Source: review.
 
-- 📋 [BONEDRY-0017] **Stop knees snapping within one frame in walk_cycle and run_cycle.**
+- 🚧 [BONEDRY-0017] **Stop knees snapping within one frame in walk_cycle and run_cycle.**
   Vestige check of BONEDRY-0013 at 120 Hz (2026-12-08), also in the
   0006 30 Hz file: run shin_R turns 45 degrees in one 1/120 s step at
   t=0.35 (0 the step before), with thigh_R 24 and foot_R 21; walk
   shin_L 20.6 at t=0.55, shin_R 18.9 at t=0.133. Looks like a knee flip
   or foot-lock release inside the solver; shows as a knee pop.
+  Built 2026-12-08: the snap was the leg locking straight (rest reach
+  97.6%; targets beyond reach). walk_cycle now lowers the hips by the
+  least constant amount keeping every ankle target within 95% of leg
+  length. Walk peak 4.4 deg per 1/120 s step (was 20.6); run lock snap
+  gone (was 45), mid-swing whip remains (BONEDRY-0018).
   **Layman:** The run and walk animations have a sudden knee jerk at one moment in each step.
+  Kind: fix.
+  Source: review.
+
+- 📋 [BONEDRY-0018] **Give run_cycle a flight phase so the run neither crouches nor whips its legs.**
+  Found fixing BONEDRY-0015/0017 (2026-12-08): run_cycle reuses the walk's
+  50% stance, so a 1 m stride makes the planted foot travel +-25 cm under
+  the hip. To keep legs off full extension the hips now sit 10-21 cm low
+  (figure 0.47-0.58 m vs 0.686 standing), and the thigh whips about 21
+  degrees per 1/120 s step mid-swing. Run-only strict lint fails on
+  LDLJ jerk (shin, foot, toe) and a loop-seam jump on the right leg; the
+  old run failed LDLJ on the shins too.
+  **Layman:** The run animation crouches low and flicks its legs too fast in the middle of each stride.
+  Kind: fix.
+  Source: review.
+
+- 📋 [BONEDRY-0019] **Keep the toes on the feet in idle_breathe.**
+  Found 2026-12-08: in figure_clips.bd's idle, foot_L->toe_L spans
+  0.057-0.076 m (rest 0.072) while walk and run hold 0.072.
+  **Layman:** In the standing idle animation the toes drift slightly off the feet.
+  Kind: fix.
+  Source: review.
+
+- 📋 [BONEDRY-0020] **Make root motion, cloth wind, foot-lock polish and retarget use the clip's travel direction.**
+  Clip.declared_travel_dir (added for BONEDRY-0015) is read only by the
+  FOOT_SLIDE lint. These still assume travel along +X:
+  crates/bonedry-core/src/gamedev.rs root-motion bake, cloth3d.rs travel
+  wind, polish.rs foot lock, retarget.rs (copies speed, not direction).
+  **Layman:** Some BoneDry features still assume every character walks along the same axis.
+  Kind: fix.
+  Source: review.
+
+- 📋 [BONEDRY-0021] **Lint every clip in pack_clips, not only the first.**
+  Found 2026-12-08: figure_clips.bd passed --strict --deny-warnings while
+  its walk and run, linted alone, failed (LDLJ jerk on the shins). The
+  report names only the first clip (idle).
+  **Layman:** BoneDry's quality check looks at only the first animation in a multi-animation file.
   Kind: fix.
   Source: review.

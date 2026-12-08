@@ -27,6 +27,16 @@ pub struct StrideWheelConfig {
     pub arm_swing_rad: f64,
     /// Optional Rain World one-way secondary spring halflife for `tail`-tagged chains.
     pub secondary_halflife: f64,
+    /// Horizontal direction the character faces and walks toward; +X unless the rig faces elsewhere.
+    #[serde(default = "default_forward")]
+    pub forward: Vec3,
+}
+
+/// Farthest an ankle target may sit from the hip, as a fraction of thigh + shin length.
+const MAX_LEG_REACH: f64 = 0.95;
+
+fn default_forward() -> Vec3 {
+    Vec3::X
 }
 
 impl Default for StrideWheelConfig {
@@ -39,6 +49,7 @@ impl Default for StrideWheelConfig {
             bounce_m: 0.032,
             arm_swing_rad: 0.42,
             secondary_halflife: 0.09,
+            forward: Vec3::X,
         }
     }
 }
@@ -76,11 +87,18 @@ pub fn generate_walk_cycle(
     cfg: &StrideWheelConfig,
 ) -> Clip {
     let speed = cfg.speed_mps.max(0.1);
+    // Character frame: `fwd` is the horizontal facing direction, `left` = up x fwd.
+    let fwd = {
+        let f = Vec3::new(cfg.forward.x, cfg.forward.y, 0.0).normalize_or_zero();
+        if f.length_sq() > 0.5 { f } else { Vec3::X }
+    };
+    let left = Vec3::Z.cross(fwd);
     let stride = cfg.stride_length_m.max(0.2);
     // Surveyor-wheel exact cycle period: T = stride_length / speed
     let duration = stride / speed;
     let mut clip = Clip::new(name, duration, fps, true);
     clip.declared_speed_mps = Some(speed);
+    clip.declared_travel_dir = Some(fwd);
 
     let n = clip.num_frames();
     let mut tracks: Vec<LinkTrack> = rig
@@ -127,39 +145,75 @@ pub fn generate_walk_cycle(
         if u < 0.5 {
             // Stance phase: constant ground Z, exact constant backward velocity `-speed`
             let s = u / 0.5;
-            let x = rest_ankle.x + 0.5 * stance_dist - speed * (stance_dur * s);
-            Vec3::new(x, rest_ankle.y, rest_ankle.z)
+            let along = 0.5 * stance_dist - speed * (stance_dur * s);
+            rest_ankle + fwd * along
         } else {
             // Swing phase: C^2 quintic Hermite horizontal arc + smooth low-harmonic sin^2 lift
             let s = (u - 0.5) / 0.5;
-            let x0 = rest_ankle.x - 0.5 * stance_dist;
-            let x1 = rest_ankle.x + 0.5 * stance_dist;
-            let x = quintic_hermite(x0, end_slope, x1, end_slope, s);
+            let along = quintic_hermite(-0.5 * stance_dist, end_slope, 0.5 * stance_dist, end_slope, s);
             let lift = cfg.step_height_m * (PI * s).sin().powi(2);
-            Vec3::new(x, rest_ankle.y, rest_ankle.z + lift)
+            rest_ankle + fwd * along + Vec3::Z * lift
         }
     };
 
     let pelvis_rest = rig.links[pelvis_id.0].rest_world;
+    let mut parent_of: Vec<Option<LinkId>> = vec![None; rig.links.len()];
+    for j in &rig.joints {
+        parent_of[j.child.0] = Some(j.parent);
+    }
 
-    for &t in &clip.times {
-        let u = (t / duration).clamp(0.0, 1.0);
-        let mut poses: Vec<Transform> = rig.links.iter().map(|l| l.rest_world).collect();
-
-        // 1. Pelvis bounce (double frequency, lowest at mid-stance / double-support) + forward lean + hip sway
+    // Pelvis bounce (double frequency, lowest at mid-stance / double-support) + forward lean + hip sway
+    let pelvis_pose = |u: f64, drop: f64| -> Transform {
         let bounce = -cfg.bounce_m * (4.0 * PI * u).cos();
         let sway_y = 0.018 * (2.0 * PI * u).sin();
         let yaw_pelvis = 0.06 * (2.0 * PI * u).cos();
         let pitch_lean = cfg.lean_gain * speed.min(2.5);
         let q_pelvis_delta = Quat::from_axis_angle(Vec3::Z, yaw_pelvis)
-            .mul(Quat::from_axis_angle(Vec3::Y, pitch_lean))
+            .mul(Quat::from_axis_angle(left, pitch_lean))
             .normalize();
-        let pelvis_tf = Transform {
-            pos: pelvis_rest.pos + Vec3::new(0.0, sway_y, bounce),
+        Transform {
+            pos: pelvis_rest.pos + left * sway_y + Vec3::Z * (bounce - drop),
             rot: q_pelvis_delta.mul(pelvis_rest.rot).normalize(),
             scale: pelvis_rest.scale,
-        };
+        }
+    };
+
+    // Shift phase by +0.25 so u=0 / u=1 seam lies cleanly at mid-stance / mid-swing (zero discontinuity!).
+    let leg_groups: [(&[LinkId], Option<LinkId>, f64); 2] = [(&leg_l, foot_l, 0.25), (&leg_r, foot_r, 0.75)];
+
+    // Lower the hips for the whole clip by the least amount that keeps every ankle target within
+    // MAX_LEG_REACH of its leg's length: near full extension two-bone IK swings the knee through
+    // tens of degrees per frame, a visible knee snap (BONEDRY-0017).
+    let mut hip_drop = 0.0f64;
+    for &t in &clip.times {
+        let u = (t / duration).clamp(0.0, 1.0);
+        let delta = pelvis_pose(u, 0.0).compose(&pelvis_rest.inverse_rigid());
+        for (leg_bones, _, phase_off) in leg_groups {
+            if leg_bones.len() >= 2 {
+                let (h0, h1) = rest_segs[leg_bones[0].0];
+                let (s0, s1) = rest_segs[leg_bones[1].0];
+                let reach = MAX_LEG_REACH * ((h1 - h0).length() + (s1 - s0).length());
+                let d = delta.transform_point(h0) - foot_target(s1, u + phase_off);
+                let horiz_sq = d.x * d.x + d.y * d.y;
+                // A target out of reach sideways cannot be fixed by lowering the hips; IK clamps it.
+                if horiz_sq < reach * reach {
+                    hip_drop = hip_drop.max(d.z - (reach * reach - horiz_sq).sqrt());
+                }
+            }
+        }
+    }
+
+    for &t in &clip.times {
+        let u = (t / duration).clamp(0.0, 1.0);
+        let mut poses: Vec<Transform> = rig.links.iter().map(|l| l.rest_world).collect();
+        // Links a step below sets; the rest follow their parent (step 6).
+        let mut posed = vec![false; rig.links.len()];
+
+        // 1. Pelvis
+        let yaw_pelvis = 0.06 * (2.0 * PI * u).cos();
+        let pelvis_tf = pelvis_pose(u, hip_drop);
         poses[pelvis_id.0] = pelvis_tf;
+        posed[pelvis_id.0] = true;
         let pelvis_delta_tf = pelvis_tf.compose(&pelvis_rest.inverse_rigid());
 
         // 2. Spine -> Chest -> Head follow pelvis with counter-yaw stabilization
@@ -172,14 +226,10 @@ pub fn generate_walk_cycle(
                 rot: q_counter_yaw.mul(base.rot).normalize(),
                 scale: base.scale,
             };
+            posed[sid.0] = true;
         }
 
         // 3. Solve each 2-bone leg (`thigh`, `shin`) + `foot` with exact Analytic 2-Bone IK
-        // Shift phase by +0.25 so u=0 / u=1 seam lies cleanly at mid-stance / mid-swing (zero discontinuity!).
-        let leg_groups: [(&[LinkId], Option<LinkId>, f64); 2] = [
-            (&leg_l, foot_l, 0.25),
-            (&leg_r, foot_r, 0.75),
-        ];
         for (leg_bones, foot_opt, phase_off) in leg_groups {
             if leg_bones.len() >= 2 {
                 let thigh = leg_bones[0];
@@ -191,7 +241,7 @@ pub fn generate_walk_cycle(
 
                 let hip_world = pelvis_delta_tf.transform_point(h0_rest);
                 let ankle_target = foot_target(s1_rest, u + phase_off);
-                let knee_pole = hip_world + Vec3::new(0.6, 0.0, -0.1);
+                let knee_pole = hip_world + fwd * 0.6 - Vec3::Z * 0.1;
                 let ik = solve_two_bone_ik(hip_world, l1, l2, ankle_target, knee_pole);
 
                 let thigh_rot = align_bone_rot(
@@ -206,6 +256,8 @@ pub fn generate_walk_cycle(
                 );
                 poses[thigh.0] = Transform::from_pos_rot(hip_world, thigh_rot);
                 poses[shin.0] = Transform::from_pos_rot(ik.mid, shin_rot);
+                posed[thigh.0] = true;
+                posed[shin.0] = true;
 
                 if let Some(fid) = foot_opt {
                     let u_leg = (u + phase_off).rem_euclid(1.0);
@@ -218,25 +270,30 @@ pub fn generate_walk_cycle(
                         0.16 * env * (2.0 * PI * s).sin()
                     };
                     let f_rest = rig.links[fid.0].rest_world;
-                    let f_rot = Quat::from_axis_angle(Vec3::Y, foot_pitch)
+                    let f_rot = Quat::from_axis_angle(left, foot_pitch)
                         .mul(f_rest.rot)
                         .normalize();
                     poses[fid.0] = Transform::from_pos_rot(ik.end, f_rot);
+                    posed[fid.0] = true;
                 }
             }
         }
 
         // 4. Counter-swinging arms (opposite phase to ipsilateral legs)
         let chest_ref = chest_ids.first().copied().unwrap_or(pelvis_id);
-        let chest_delta = poses[chest_ref.0].compose(&rig.links[chest_ref.0].rest_world.inverse_rigid());
         for (arm_bones, sign) in [(&arm_l, 1.0f64), (&arm_r, -1.0f64)] {
             let swing_ang = sign * cfg.arm_swing_rad * (2.0 * PI * u).sin();
             if let Some(&uarm) = arm_bones.first() {
+                // The shoulder rides on the arm's own parent, so it stays where that bone holds it.
+                let carrier = parent_of[uarm.0].unwrap_or(chest_ref);
+                follow_parent(carrier.0, rig, &parent_of, &mut posed, &mut poses);
+                let carrier_delta = poses[carrier.0].compose(&rig.links[carrier.0].rest_world.inverse_rigid());
                 let (a0_rest, a1_rest) = rest_segs[uarm.0];
-                let shoulder_w = chest_delta.transform_point(a0_rest);
-                let q_swing = Quat::from_axis_angle(Vec3::Y, swing_ang);
+                let shoulder_w = carrier_delta.transform_point(a0_rest);
+                let q_swing = Quat::from_axis_angle(left, swing_ang);
                 let u_rot = q_swing.mul(rig.links[uarm.0].rest_world.rot).normalize();
                 poses[uarm.0] = Transform::from_pos_rot(shoulder_w, u_rot);
+                posed[uarm.0] = true;
 
                 if let Some(&farm) = arm_bones.get(1) {
                     let elbow_w = shoulder_w
@@ -245,10 +302,11 @@ pub fn generate_walk_cycle(
                     // using C^inf smooth-ReLU so elbow angular velocity has zero seam discontinuity.
                     let smooth_pos = 0.5 * (swing_ang + (swing_ang * swing_ang + 0.04).sqrt());
                     let elbow_bend = -0.25 - 0.15 * smooth_pos;
-                    let f_rot = Quat::from_axis_angle(Vec3::Y, swing_ang + elbow_bend)
+                    let f_rot = Quat::from_axis_angle(left, swing_ang + elbow_bend)
                         .mul(rig.links[farm.0].rest_world.rot)
                         .normalize();
                     poses[farm.0] = Transform::from_pos_rot(elbow_w, f_rot);
+                    posed[farm.0] = true;
                 }
             }
         }
@@ -257,7 +315,11 @@ pub fn generate_walk_cycle(
         for &tid in &tail_ids {
             let rest = rig.links[tid.0].rest_world;
             poses[tid.0] = pelvis_delta_tf.compose(&rest);
+            posed[tid.0] = true;
         }
+
+        // 6. Links no step drives (hands, toes, a foot not tagged foot_L/foot_R) keep their rest offset from their parent
+        follow_parents(rig, &parent_of, &mut posed, &mut poses);
 
         // Push frame with hemisphere alignment
         for (tr, tf) in tracks.iter_mut().zip(poses.iter()) {
@@ -274,12 +336,33 @@ pub fn generate_walk_cycle(
 
     clip.link_tracks = tracks;
 
-    // 6. Rain World strict one-way cosmetic secondary chain pass on `tail` bones
+    // 7. Rain World strict one-way cosmetic secondary chain pass on `tail` bones
     if !tail_ids.is_empty() && cfg.secondary_halflife > 1e-4 {
         apply_secondary_chain(rig, &mut clip, &tail_ids, cfg.secondary_halflife);
     }
 
     clip
+}
+
+/// Pose each link not yet posed so it keeps its rest offset from its parent; a parent is posed first.
+/// A link with no parent stays at rest.
+fn follow_parents(rig: &RigGraph, parent_of: &[Option<LinkId>], posed: &mut [bool], poses: &mut [Transform]) {
+    for i in 0..poses.len() {
+        follow_parent(i, rig, parent_of, posed, poses);
+    }
+}
+
+/// `follow_parents` for link `i` and the unposed links above it.
+fn follow_parent(i: usize, rig: &RigGraph, parent_of: &[Option<LinkId>], posed: &mut [bool], poses: &mut [Transform]) {
+    if posed[i] {
+        return;
+    }
+    posed[i] = true;
+    if let Some(p) = parent_of[i] {
+        follow_parent(p.0, rig, parent_of, posed, poses);
+        let rest_local = rig.links[p.0].rest_world.inverse_rigid().compose(&rig.links[i].rest_world);
+        poses[i] = poses[p.0].compose(&rest_local);
+    }
 }
 
 /// Rain World strict one-way secondary spring lag down a chain of cosmetic bones (e.g. tail/ears/cape).
