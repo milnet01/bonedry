@@ -215,7 +215,9 @@ fn tree_parents(rig: &RigGraph) -> Vec<Option<usize>> {
             continue;
         }
         let s = rig.links[p].rest_world.scale;
-        if (s.x - s.y).abs() > 1e-9 || (s.x - s.z).abs() > 1e-9 {
+        // Relative: scales read from f32 data differ by ~1e-7 per axis.
+        let tol = 1e-6 * s.x.abs().max(s.y.abs()).max(s.z.abs());
+        if (s.x - s.y).abs() > tol || (s.x - s.z).abs() > tol {
             continue;
         }
         let mut up = Some(p);
@@ -898,7 +900,7 @@ impl ExporterAddon for GlbExporter {
 mod tests {
     use super::export_glb_bytes;
     use crate::glb_import::import_glb_animated_bytes;
-    use bonedry_core::{Clip, LinkTrack, Quat, RigGraph, Transform, Vec3};
+    use bonedry_core::{Clip, JointKind, LinkTrack, Quat, RigGraph, Transform, Vec3};
     use serde_json::Value;
 
     fn glb_json(glb: &[u8]) -> Value {
@@ -916,21 +918,29 @@ mod tests {
         })
     }
 
-    /// hips (root) -> thigh -> shin -> foot, plus a clip where hips rise and the thigh
-    /// swings. The foot has no track.
+    /// hips (root, scale 2) -> thigh -> shin -> foot -> toe, plus a clip where hips rise,
+    /// the thigh swings and the toe curls. The foot has no track; a loop-closure joint
+    /// also joins hips to foot.
     fn leg_rig_and_clip() -> (RigGraph, Clip) {
         let mut rig = RigGraph::new("leg");
         let hips = rig.add_bone_world("hips", None, Vec3::new(0.0, 0.0, 1.0), Vec3::new(0.0, 0.0, 1.4), None);
         let thigh = rig.add_bone_world("thigh", Some(hips), Vec3::new(0.1, 0.0, 1.0), Vec3::new(0.1, 0.05, 0.55), None);
         let shin = rig.add_bone_world("shin", Some(thigh), Vec3::new(0.1, 0.05, 0.55), Vec3::new(0.1, 0.0, 0.08), None);
         // No track: it must hold its rest pose while its parents move.
-        rig.add_bone_world("foot", Some(shin), Vec3::new(0.1, 0.0, 0.08), Vec3::new(0.1, -0.15, 0.0), None);
+        let foot = rig.add_bone_world("foot", Some(shin), Vec3::new(0.1, 0.0, 0.08), Vec3::new(0.1, -0.15, 0.0), None);
+        // Has a track while its parent (foot) has none.
+        rig.add_bone_world("toe", Some(foot), Vec3::new(0.1, -0.15, 0.0), Vec3::new(0.1, -0.22, 0.0), None);
+        // A second joint naming foot as child: a loop closure, which must not re-parent it.
+        rig.add_joint_world("heel_strap", hips, foot, JointKind::Fixed, Vec3::new(0.1, 0.0, 0.08), Vec3::Z, 0.1);
+        // Uniform scale other than 1, so the children's local transforms must divide it out.
+        rig.links[hips.0].rest_world.scale = Vec3::new(2.0, 2.0, 2.0);
 
         let mut clip = Clip::new("swing", 0.1, 30.0, false);
         let rest: Vec<Transform> = rig.links.iter().map(|l| l.rest_world).collect();
         let thigh_in_hips = rest[0].inverse_rigid().compose(&rest[1]);
         let shin_in_thigh = rest[1].inverse_rigid().compose(&rest[2]);
-        let mut worlds: Vec<Vec<Transform>> = vec![Vec::new(); 3]; // foot gets no track
+        let toe_in_foot = rest[3].inverse_rigid().compose(&rest[4]);
+        let mut worlds: Vec<Vec<Transform>> = vec![Vec::new(); 5];
         for f in 0..clip.num_frames() {
             let s = f as f64 * 0.3;
             let hips_w = Transform::from_pos_rot(
@@ -943,11 +953,14 @@ mod tests {
             worlds[0].push(hips_w);
             worlds[1].push(thigh_w);
             worlds[2].push(shin_w);
+            let curl = Transform::from_pos_rot(Vec3::ZERO, Quat::from_axis_angle(Vec3::X, 0.4 * s));
+            worlds[4].push(rest[3].compose(&toe_in_foot).compose(&curl));
         }
         clip.link_tracks = rig
             .links
             .iter()
             .zip(worlds)
+            .filter(|(l, _)| l.name != "foot")
             .map(|(l, w)| LinkTrack {
                 link_id: l.id,
                 link_name: l.name.clone(),
@@ -961,6 +974,7 @@ mod tests {
 
     fn assert_same_pose(a: &Transform, b: &Transform, what: &str) {
         assert!((a.pos - b.pos).length() < 1e-4, "{what}: pos {:?} vs {:?}", a.pos, b.pos);
+        assert!((a.scale - b.scale).length() < 1e-4, "{what}: scale {:?} vs {:?}", a.scale, b.scale);
         for axis in [Vec3::X, Vec3::Y, Vec3::Z] {
             let d = a.rot.rotate_vec3(axis) - b.rot.rotate_vec3(axis);
             assert!(d.length() < 1e-4, "{what}: rotation differs ({:?} vs {:?})", a.rot, b.rot);
@@ -971,11 +985,35 @@ mod tests {
     fn joints_are_written_under_their_parent_joint() {
         let (rig, clip) = leg_rig_and_clip();
         let gltf = glb_json(&export_glb_bytes(&rig, Some(&clip)).unwrap());
-        let (hips, thigh, shin) =
-            (node_index(&gltf, "hips"), node_index(&gltf, "thigh"), node_index(&gltf, "shin"));
+        let [hips, thigh, shin, foot, toe] = ["hips", "thigh", "shin", "foot", "toe"].map(|n| node_index(&gltf, n));
         assert_eq!(parent_of(&gltf, hips), Some(0), "hips sits under the rig root node");
         assert_eq!(parent_of(&gltf, thigh), Some(hips), "thigh sits under hips");
         assert_eq!(parent_of(&gltf, shin), Some(thigh), "shin sits under thigh");
+        assert_eq!(parent_of(&gltf, foot), Some(shin), "the loop-closure joint does not re-parent foot");
+        assert_eq!(parent_of(&gltf, toe), Some(foot), "toe sits under foot");
+    }
+
+    #[test]
+    fn a_child_of_a_non_uniformly_scaled_link_stays_under_the_root_in_world_space() {
+        let mut rig = RigGraph::new("stretched");
+        let base = rig.add_bone_world("base", None, Vec3::new(0.0, 0.0, 0.0), Vec3::new(0.0, 0.0, 1.0), None);
+        let arm = rig.add_bone_world("arm", Some(base), Vec3::new(0.3, 0.0, 1.0), Vec3::new(0.3, 0.5, 1.2), None);
+        rig.add_bone_world("hand", Some(arm), Vec3::new(0.3, 0.5, 1.2), Vec3::new(0.3, 0.6, 1.2), None);
+        rig.links[base.0].rest_world.scale = Vec3::new(1.0, 2.0, 1.0);
+        // f32-level noise on a uniform scale must still count as uniform.
+        rig.links[arm.0].rest_world.scale = Vec3::new(1.5, 1.5 + 1e-7, 1.5);
+
+        let glb = export_glb_bytes(&rig, None).unwrap();
+        let gltf = glb_json(&glb);
+        let [arm_n, hand_n] = ["arm", "hand"].map(|n| node_index(&gltf, n));
+        assert_eq!(parent_of(&gltf, arm_n), Some(0), "glTF cannot store the shear under a non-uniform parent");
+        assert_eq!(parent_of(&gltf, hand_n), Some(arm_n), "a near-uniform parent still takes children");
+
+        let (back_rig, _) = import_glb_animated_bytes(&glb).unwrap();
+        for link in &rig.links {
+            let bi = back_rig.link_id(&link.name).unwrap().0;
+            assert_same_pose(&back_rig.links[bi].rest_world, &link.rest_world, &format!("{} rest", link.name));
+        }
     }
 
     #[test]
@@ -984,10 +1022,10 @@ mod tests {
         let (back_rig, back_clips) = import_glb_animated_bytes(&export_glb_bytes(&rig, Some(&clip)).unwrap()).unwrap();
         let back_clip = &back_clips[0];
         assert_eq!(back_clip.num_frames(), clip.num_frames());
-        for (li, link) in rig.links.iter().enumerate() {
+        for link in &rig.links {
             let bi = back_rig.link_id(&link.name).unwrap().0;
             assert_same_pose(&back_rig.links[bi].rest_world, &link.rest_world, &format!("{} rest", link.name));
-            let tr = clip.link_tracks.get(li);
+            let tr = clip.link_tracks.iter().find(|t| t.link_name == link.name);
             let btr = back_clip.link_tracks.iter().find(|t| t.link_name == link.name).unwrap();
             for f in 0..clip.num_frames() {
                 let want = tr.map_or(link.rest_world, |t| Transform::from_pos_rot(t.positions[f], t.rotations[f]));
