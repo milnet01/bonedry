@@ -1,6 +1,6 @@
 //! Inspection JSON telemetry and multi-format export dispatch for [`BoneDryEngine`].
 
-use crate::engine::{BoneDryEngine, LastTelemetry};
+use crate::engine::{join_base, BoneDryEngine, LastTelemetry};
 use bonedry_core::{ExportArtifact, ExportContext, ExportContext2D, SceneDomain};
 use bonedry_render::{render_balance_telemetry_sheet_png, render_rig_telemetry_sheet_png};
 use std::path::{Path, PathBuf};
@@ -11,6 +11,8 @@ impl BoneDryEngine {
         paths: &[PathBuf],
         base_dir: Option<&Path>,
     ) -> Result<Vec<String>, String> {
+        let requested: Vec<PathBuf> = paths.iter().map(|p| join_base(p, base_dir)).collect();
+        self.check_writes(requested.iter().map(PathBuf::as_path))?;
         if self.store.current.active_domain == SceneDomain::D2 {
             let rig = self
                 .store
@@ -40,6 +42,7 @@ impl BoneDryEngine {
                 };
                 all_arts.extend(self.registry.export_2d(&ctx)?);
             }
+            self.check_writes(all_arts.iter().map(|a| a.path.as_path()))?;
             let mut written = Vec::with_capacity(all_arts.len());
             for art in all_arts {
                 written.push(self.write_artifact(art)?);
@@ -94,6 +97,7 @@ impl BoneDryEngine {
             };
             all_arts.extend(self.registry.export(&ctx)?);
         }
+        self.check_writes(all_arts.iter().map(|a| a.path.as_path()))?;
         let mut written = Vec::with_capacity(all_arts.len());
         for art in all_arts {
             written.push(self.write_artifact(art)?);

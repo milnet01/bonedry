@@ -1,4 +1,4 @@
-use bonedry_cli::{mcp, BoneDryEngine};
+use bonedry_cli::{mcp, roots, BoneDryEngine};
 use bonedry_core::dsl::{render_gbnf, render_spec, SpecTopic};
 use std::env;
 use std::fs;
@@ -17,7 +17,7 @@ fn print_usage() {
          \tbonedry watch [--strict] [--deny-warnings] [--interval <ms>] [--once] [--in <mesh.glb>] [--out <path> ...] <script.bd>\n\
          \tbonedry inspect [--in <mesh.glb | ->] [-e <code>] [script.bd | -]\n\
          \tbonedry addons\n\
-         \tbonedry mcp\n\
+         \tbonedry mcp [--root <dir> ...]   (every file read or written must be inside a --root)\n\
          Exit codes: 0=ok, 1=parse/eval error, 2=strict lint fail, 3=I/O error"
     );
 }
@@ -48,7 +48,32 @@ fn main() {
             println!("{json}");
         }
         "mcp" => {
-            if let Err(e) = mcp::run_stdio_mcp() {
+            let mut dirs: Vec<PathBuf> = Vec::new();
+            let mut i = 1;
+            while i < args.len() {
+                let value = if args[i] == "--root" {
+                    i += 1;
+                    args.get(i).map(String::as_str)
+                } else if let Some(v) = args[i].strip_prefix("--root=") {
+                    Some(v)
+                } else {
+                    eprintln!("mcp: unknown option '{}'", args[i]);
+                    process::exit(2);
+                };
+                match value.map(roots::parse_root_dir) {
+                    Some(Ok(dir)) => dirs.push(dir),
+                    Some(Err(e)) => {
+                        eprintln!("mcp: {e}");
+                        process::exit(2);
+                    }
+                    None => {
+                        eprintln!("mcp: --root needs a folder");
+                        process::exit(2);
+                    }
+                }
+                i += 1;
+            }
+            if let Err(e) = mcp::run_stdio_mcp(roots::Roots::new(&dirs)) {
                 eprintln!("mcp error: {e}");
                 process::exit(1);
             }

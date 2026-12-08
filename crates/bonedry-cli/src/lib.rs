@@ -4,5 +4,6 @@ mod engine_2d_gamedev;
 mod engine_gamedev;
 mod inspect;
 pub mod mcp;
+pub mod roots;
 
 pub use engine::{BoneDryEngine, EvalOutput};

@@ -37,6 +37,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use crate::roots::Roots;
+
 #[derive(Debug, Clone)]
 pub(crate) struct AssemblyPart {
     part: PartInput,
@@ -123,6 +125,9 @@ pub struct BoneDryEngine {
     /// When true alongside `strict`, lint warnings also fail evaluation with exit code 2.
     pub deny_warnings: bool,
     pub captured_outputs: Vec<ExportArtifact>,
+    /// `bonedry mcp --root` folders: every file read or written must resolve inside one.
+    /// Empty means no limit.
+    pub roots: Roots,
 }
 
 impl Default for BoneDryEngine {
@@ -172,6 +177,7 @@ impl BoneDryEngine {
             memory_only: cfg!(target_arch = "wasm32"),
             deny_warnings: false,
             captured_outputs: Vec::new(),
+            roots: Roots::default(),
         }
     }
 
@@ -213,6 +219,7 @@ impl BoneDryEngine {
                 Some(bd) if p.is_relative() => bd.join(p),
                 _ => p.to_path_buf(),
             };
+            self.roots.check(&full, "input file")?;
             fs::read(&full).map_err(|e| format!("failed to read '{}': {e}", full.display()))
         }
         #[cfg(target_arch = "wasm32")]
@@ -222,12 +229,27 @@ impl BoneDryEngine {
         }
     }
 
+    /// Refuse unless every path is inside the --root folders, so a call that names one bad
+    /// path writes nothing at all. In-memory engines write no files and are not limited.
+    pub(crate) fn check_writes<'a>(
+        &self,
+        paths: impl IntoIterator<Item = &'a Path>,
+    ) -> Result<(), String> {
+        if self.memory_only {
+            return Ok(());
+        }
+        paths
+            .into_iter()
+            .try_for_each(|p| self.roots.check(p, "output path"))
+    }
+
     pub(crate) fn write_artifact(&mut self, art: ExportArtifact) -> Result<String, String> {
         let disp = art.path.display().to_string();
         if self.memory_only {
             self.captured_outputs.push(art);
             return Ok(disp);
         }
+        self.roots.check(&art.path, "output path")?;
         #[cfg(not(target_arch = "wasm32"))]
         {
             if let Some(parent) = art.path.parent() {
@@ -254,6 +276,8 @@ impl BoneDryEngine {
         base_dir: Option<&Path>,
     ) -> Result<EvalOutput, String> {
         let prog = parse_program(code)?;
+        let requested: Vec<PathBuf> = extra_out.iter().map(|p| join_base(p, base_dir)).collect();
+        self.check_writes(requested.iter().map(PathBuf::as_path))?;
         self.store.push_undo();
 
         let result = self.eval_program_inner(&prog, strict, extra_out, base_dir);
@@ -315,6 +339,7 @@ impl BoneDryEngine {
             self.last_telemetry = last_tel;
         }
 
+        self.check_writes(pending_artifacts.iter().map(|a| a.path.as_path()))?;
         for art in pending_artifacts {
             exported_paths.push(self.write_artifact(art)?);
         }
@@ -2766,4 +2791,12 @@ fn build_rest_hold_clip(rig: &RigGraph, duration: f64, fps: f64) -> Clip {
         })
         .collect();
     out
+}
+
+/// A requested path as the engine will open it: relative paths sit under `base_dir`.
+pub(crate) fn join_base(p: &Path, base_dir: Option<&Path>) -> PathBuf {
+    match base_dir {
+        Some(bd) if p.is_relative() => bd.join(p),
+        _ => p.to_path_buf(),
+    }
 }

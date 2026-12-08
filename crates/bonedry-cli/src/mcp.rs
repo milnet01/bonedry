@@ -1,11 +1,14 @@
 use crate::engine::BoneDryEngine;
+use crate::roots::Roots;
 use serde_json::{json, Value};
 use std::io::{self, BufRead, Write};
 use std::path::PathBuf;
 
 /// Run Forma-parity 4-tool stdio JSON-RPC 2.0 MCP server (`eval`, `inspect`, `tx`, `export`).
-pub fn run_stdio_mcp() -> Result<(), String> {
+/// Every file a tool reads or writes must resolve inside `roots`; empty roots limit nothing.
+pub fn run_stdio_mcp(roots: Roots) -> Result<(), String> {
     let mut engine = BoneDryEngine::new();
+    engine.roots = roots;
     let stdin = io::stdin();
     let mut stdout = io::stdout();
 
@@ -130,6 +133,16 @@ pub fn handle_tool_call(engine: &mut BoneDryEngine, params: &Value) -> Result<Va
             if outs.is_empty() {
                 return Err("export requires 'out', 'paths', or 'path'".into());
             }
+            // `paths` is ignored when `out` is given, but every path named is still checked.
+            let named: Vec<PathBuf> = ["out", "paths"]
+                .iter()
+                .filter_map(|k| args[*k].as_array())
+                .flatten()
+                .filter_map(Value::as_str)
+                .chain(args["path"].as_str())
+                .map(PathBuf::from)
+                .collect();
+            engine.check_writes(named.iter().map(PathBuf::as_path))?;
             let paths = engine.export_paths(&outs, None)?;
             Ok(json!({ "exported": paths }))
         }
