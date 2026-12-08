@@ -1,0 +1,8 @@
+{
+    "_comment": "Fork-only, on the ants-integration branch. BoneDry has no upstream roadmap; ours is docs/fork/ROADMAP.md.",
+    "id_format": {
+        "prefix": "BONEDRY"
+    },
+    "roadmap": "docs/fork/ROADMAP.md",
+    "specs_dir": "docs/specs"
+}
