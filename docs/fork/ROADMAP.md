@@ -13,13 +13,13 @@ Work on the milnet01/bonedry fork only (branch ants-integration). Upstream keeps
 
 ## BD01 — Adoption and first fixes
 
-- 🚧 [BONEDRY-0001] **Add a local gate script that pushes run first.**
+- ✅ [BONEDRY-0001] **Add a local gate script that pushes run first.**
   The pre-push hook has no local gate (git config ants.gate.command unset). Add scripts/local-ci.sh running the ci.yml checks, .ants/gate.conf and the git config key, per local-gate.md. Cargo runs with -j 4 under quiet-machine.
   **Layman:** Runs the same checks GitHub runs, on this machine, before anything is pushed.
   Kind: implement.
   Source: user.
 
-- 🚧 [BONEDRY-0002] **Limit `bonedry mcp` file reads and writes to the --root folders.**
+- ✅ [BONEDRY-0002] **Limit `bonedry mcp` file reads and writes to the --root folders.**
   Native bonedry mcp only; the npm wrapper is BONEDRY-0010. eval's out,
   export's out, paths and path, a script's own export(), and every file
   a script loads (load, load_svg, load_anim, load_bvh, policy_rollout,

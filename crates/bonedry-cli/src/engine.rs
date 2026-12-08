@@ -394,7 +394,7 @@ impl BoneDryEngine {
         }
 
         // The script's own export() files, then any CLI/MCP `out=[...]` targets. Every
-        // path is checked before the first write, so a refused or failed call writes nothing.
+        // path is checked before the first write, so a refused call writes nothing.
         let out_arts = if extra_out.is_empty() {
             Vec::new()
         } else {
