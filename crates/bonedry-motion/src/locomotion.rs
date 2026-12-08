@@ -34,6 +34,9 @@ pub struct StrideWheelConfig {
 
 /// Farthest an ankle target may sit from the hip, as a fraction of thigh + shin length.
 const MAX_LEG_REACH: f64 = 0.95;
+/// Most the hips may drop to keep targets in reach, as a fraction of thigh + shin length;
+/// past it the leg straightens at the stride ends instead of the hips sinking to the ground.
+const MAX_HIP_DROP: f64 = 0.35;
 
 fn default_forward() -> Vec3 {
     Vec3::X
@@ -181,10 +184,11 @@ pub fn generate_walk_cycle(
     // Shift phase by +0.25 so u=0 / u=1 seam lies cleanly at mid-stance / mid-swing (zero discontinuity!).
     let leg_groups: [(&[LinkId], Option<LinkId>, f64); 2] = [(&leg_l, foot_l, 0.25), (&leg_r, foot_r, 0.75)];
 
-    // Lower the hips for the whole clip by the least amount that keeps every ankle target within
-    // MAX_LEG_REACH of its leg's length: near full extension two-bone IK swings the knee through
+    // Lower the hips for the whole clip by the least amount (at most MAX_HIP_DROP) that keeps every
+    // ankle target within MAX_LEG_REACH of its leg's length: near full extension two-bone IK swings the knee through
     // tens of degrees per frame, a visible knee snap (BONEDRY-0017).
     let mut hip_drop = 0.0f64;
+    let mut hip_drop_cap = f64::INFINITY;
     for &t in &clip.times {
         let u = (t / duration).clamp(0.0, 1.0);
         let delta = pelvis_pose(u, 0.0).compose(&pelvis_rest.inverse_rigid());
@@ -192,16 +196,19 @@ pub fn generate_walk_cycle(
             if leg_bones.len() >= 2 {
                 let (h0, h1) = rest_segs[leg_bones[0].0];
                 let (s0, s1) = rest_segs[leg_bones[1].0];
-                let reach = MAX_LEG_REACH * ((h1 - h0).length() + (s1 - s0).length());
+                let leg_len = (h1 - h0).length() + (s1 - s0).length();
+                hip_drop_cap = hip_drop_cap.min(MAX_HIP_DROP * leg_len);
+                let reach = MAX_LEG_REACH * leg_len;
                 let d = delta.transform_point(h0) - foot_target(s1, u + phase_off);
                 let horiz_sq = d.x * d.x + d.y * d.y;
-                // A target out of reach sideways cannot be fixed by lowering the hips; IK clamps it.
+                // A target out of reach horizontally cannot be fixed by lowering the hips; IK clamps it.
                 if horiz_sq < reach * reach {
                     hip_drop = hip_drop.max(d.z - (reach * reach - horiz_sq).sqrt());
                 }
             }
         }
     }
+    let hip_drop = hip_drop.min(hip_drop_cap);
 
     for &t in &clip.times {
         let u = (t / duration).clamp(0.0, 1.0);

@@ -45,6 +45,18 @@ fn run(rig: &RigGraph) -> Clip {
     generate_run_cycle_3d(rig, "run", 120.0, 2.5, 1.0, FWD)
 }
 
+/// A stride longer than the legs can take.
+fn long_run(rig: &RigGraph) -> Clip {
+    generate_run_cycle_3d(rig, "long_run", 120.0, 2.5, 1.6, FWD)
+}
+
+/// How far the knee sits in front of the hip-ankle line; 0 for a straight leg.
+fn knee_bend_forward(hip: Vec3, knee: Vec3, ankle: Vec3) -> f64 {
+    let along = (ankle - hip).normalize_or_zero();
+    let v = knee - hip;
+    (v - along * v.dot(along)).dot(FWD)
+}
+
 fn pos(c: &Clip, rig: &RigGraph, name: &str, k: usize) -> Vec3 {
     c.link_tracks[rig.link_id(name).unwrap().0].positions[k]
 }
@@ -84,7 +96,7 @@ fn walk_and_run_step_along_forward() {
             let hip = pos(&clip, &rig, "thigh_L", k);
             let knee = pos(&clip, &rig, "shin_L", k);
             let ankle = pos(&clip, &rig, "foot_L", k);
-            assert!((knee - (hip + ankle) * 0.5).dot(FWD) > 0.0, "{}: knee bends backward at frame {k}", clip.name);
+            assert!(knee_bend_forward(hip, knee, ankle) > 0.0, "{}: knee bends backward at frame {k}", clip.name);
         }
     }
 }
@@ -96,6 +108,22 @@ fn walk_and_run_facing_minus_y_pass_foot_slide_lint() {
     for clip in [walk(&rig), run(&rig)] {
         let rep = lint_rig_and_clip(&rig, Some(&clip), &LintConfig { check_swept_collision: false, ..LintConfig::default() }, &[]);
         assert!(!rep.issues.iter().any(|i| i.code == "FOOT_SLIDE"), "{}:\n{}", clip.name, rep.format_compact());
+    }
+}
+
+/// Too long a stride must not drag the hips to the ground and flip the knees backward.
+#[test]
+fn long_stride_keeps_hips_up_and_knees_forward() {
+    let rig = figure();
+    let clip = long_run(&rig);
+    let rest = |n: &str| rig.links[rig.link_id(n).unwrap().0].rest_world.pos;
+    let leg = (rest("shin_L") - rest("thigh_L")).length() + (rest("foot_L") - rest("shin_L")).length();
+    for k in 0..clip.num_frames() {
+        let hip = pos(&clip, &rig, "thigh_L", k);
+        assert!(rest("thigh_L").z - hip.z < 0.45 * leg, "hips {:.3} m below rest at frame {k}", rest("thigh_L").z - hip.z);
+        let knee = pos(&clip, &rig, "shin_L", k);
+        let ankle = pos(&clip, &rig, "foot_L", k);
+        assert!(knee_bend_forward(hip, knee, ankle) > -1e-6, "knee bends backward at frame {k}");
     }
 }
 
@@ -136,7 +164,7 @@ fn walk_has_no_knee_snap() {
 /// Bounds the run's mid-swing thigh whip (about 21 degrees per step, BONEDRY-0018);
 /// the straight-leg lock itself is `walk_and_run_never_pull_a_leg_straight`'s.
 #[test]
-fn run_has_no_knee_snap() {
+fn run_leg_turn_is_bounded() {
     let rig = figure();
     assert_leg_turns_under(&rig, &run(&rig), 25.0);
 }

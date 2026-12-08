@@ -1,6 +1,6 @@
 <!-- ants-roadmap-format: 1 -->
 <!-- Generated from the Ants Terminal roadmap store. Edit it with roadmap_log; hand edits are discarded by the next write. -->
-<!-- ants-roadmap-id-high-water: BONEDRY=21 -->
+<!-- ants-roadmap-id-high-water: BONEDRY=23 -->
 # BoneDry (fork) — Roadmap
 
 Work on the milnet01/bonedry fork only (branch ants-integration). Upstream keeps no roadmap.
@@ -201,6 +201,10 @@ Work on the milnet01/bonedry fork only (branch ants-integration). Upstream keeps
   degrees per 1/120 s step mid-swing. Run-only strict lint fails on
   LDLJ jerk (shin, foot, toe) and a loop-seam jump on the right leg; the
   old run failed LDLJ on the shins too.
+  Vestige measurement of b418395 (2026-12-08): no blocking findings; the
+  run foot is planted 70 of 121 samples (58%), so it reads as a crouched
+  jog; a hard cut idle->run jumps 0.31 m in one frame (was 0.25), a 0.25
+  s crossfade gives 0.026 m.
   **Layman:** The run animation crouches low and flicks its legs too fast in the middle of each stride.
   Kind: fix.
   Source: review.
@@ -228,3 +232,24 @@ Work on the milnet01/bonedry fork only (branch ants-integration). Upstream keeps
   **Layman:** BoneDry's quality check looks at only the first animation in a multi-animation file.
   Kind: fix.
   Source: review.
+
+- 📋 [BONEDRY-0022] **Generate a motion-matching clip library on one skeleton.**
+  User decision 2026-12-08: motion matching is split. Vestige runs the
+  per-frame search; BoneDry makes the clips and their fingerprints.
+  The library needs walks and runs at several speeds, turns, starts,
+  stops and strafes with one consistent posture, so jumps between clips
+  do not bob. Needs BONEDRY-0018 (run posture) and 0021 (lint every clip).
+  **Layman:** Make the large set of movement clips (speeds, turns, starts, stops, sidesteps) a motion-matching game picks from.
+  Kind: feature.
+  Source: user.
+
+- 📋 [BONEDRY-0023] **Bake per-frame motion-matching fingerprints into the exported file.**
+  User decision 2026-12-08 (fast, efficient, accurate). Per frame:
+  foot positions and velocities and hip velocity relative to the root,
+  future root positions and facing at fixed times; per-feature mean and
+  spread for normalising; clip and frame index; tags (stop, turn) to
+  filter; optionally a search tree. The file format is shared with
+  Vestige, so it gets a spec reviewed before either side builds it.
+  **Layman:** Pre-compute what the game compares each frame, so its search is fast and accurate.
+  Kind: feature.
+  Source: user.
