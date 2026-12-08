@@ -26,7 +26,9 @@ rig = skeleton("figure")
   | bind_skin(mesh="body", res=48, mode="cor")
 // walk_cycle and run_cycle set each clip's length to stride / speed; animate's duration is ignored.
 // run_cycle raises speed to at least 1.5 and stride to at least 0.8.
+// Walk and run are baked at 120 Hz: an engine blends each joint between keys, which
+// swings a planted foot through an arc; at 30 Hz it sank up to 4 cm (BONEDRY-0013).
 idle = rig | animate(name="idle", duration=2.0, fps=30, loop=true) | idle_breathe(amp=1.0)
-walk = rig | animate(name="walk", duration=1.2, fps=30, loop=true) | walk_cycle(stride=0.5, speed=0.6)
-run = rig | animate(name="run", duration=0.6, fps=30, loop=true) | run_cycle(stride=1.0, speed=2.5)
+walk = rig | animate(name="walk", duration=1.2, fps=120, loop=true) | walk_cycle(stride=0.5, speed=0.6)
+run = rig | animate(name="run", duration=0.6, fps=120, loop=true) | run_cycle(stride=1.0, speed=2.5)
 pack = pack_clips([idle, walk, run])
