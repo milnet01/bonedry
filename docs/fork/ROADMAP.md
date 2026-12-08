@@ -1,6 +1,6 @@
 <!-- ants-roadmap-format: 1 -->
 <!-- Generated from the Ants Terminal roadmap store. Edit it with roadmap_log; hand edits are discarded by the next write. -->
-<!-- ants-roadmap-id-high-water: BONEDRY=10 -->
+<!-- ants-roadmap-id-high-water: BONEDRY=12 -->
 # BoneDry (fork) — Roadmap
 
 Work on the milnet01/bonedry fork only (branch ants-integration). Upstream keeps no roadmap.
@@ -61,12 +61,19 @@ Work on the milnet01/bonedry fork only (branch ants-integration). Upstream keeps
 
 ## BD02 — What Vestige needs
 
-- 📋 [BONEDRY-0005] **Skin a Vestige .glb model and load the result in Vestige.**
+- ✅ [BONEDRY-0005] **Skin a Vestige .glb model and load the result in Vestige.**
   Must-have (Vestige reply 2026-12-08). BoneDry already has bind_skin
   and glTF skins export (JOINTS_0, WEIGHTS_0, inverseBindMatrices).
   The work is end to end: load a Vestige .glb, bind, export, and
   confirm Vestige's importer plays it. Which model is the user's choice
   (Vestige question 1, still open).
+  User chose RiggedFigure (2026-12-08): skeleton removed, rebuilt with
+  bone() at the original joint spots, bind_skin(mode="cor"), walk_cycle
+  clip. Bind pose matches the original mesh exactly. Sent to Vestige to
+  load.
+  Vestige confirmed 2026-12-08 (headless, its own loader and
+  SkeletonAnimator): 19 joints, 1.45 m upright, feet on the ground,
+  clean loop, no warnings. Script: docs/fork/vestige/figure_walk.bd.
   **Layman:** Give one of Vestige's models a skeleton that moves its mesh, and check Vestige shows it right.
   Kind: feature.
   Source: user.
@@ -103,3 +110,15 @@ Work on the milnet01/bonedry fork only (branch ants-integration). Upstream keeps
   **Layman:** Choose whether BoneDry may read and write the shared 3D asset folder as well as the project folder.
   Kind: chore.
   Source: user.
+
+- 📋 [BONEDRY-0011] **Make actuate() on a ball joint move it, or refuse it.**
+  bone() joins bones with ball joints (j_<bone>). actuate() accepts one, but the XPBD solver (crates/bonedry-solve/src/xpbd.rs) drives only hinge and slider joints, so the clip comes out frozen with no warning (found 2026-12-08 on BONEDRY-0005). Upstream PR candidate.
+  **Layman:** Asking BoneDry to bend a character bone silently does nothing.
+  Kind: fix.
+  Source: planned.
+
+- 📋 [BONEDRY-0012] **Find why retarget() of RiggedFigure's own walk gives a still clip.**
+  rig | retarget(load_anim("RiggedFigure.glb")) onto a bone() skeleton exports 39 frames with no motion and no warning (2026-12-08). Likely unmatched bone names; it should say so. Matters for 0006 if clips come from mocap.
+  **Layman:** Copying an existing animation onto a BoneDry skeleton silently gives a figure that stands still.
+  Kind: fix.
+  Source: planned.
