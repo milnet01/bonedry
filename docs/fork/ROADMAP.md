@@ -201,7 +201,7 @@ Work on the milnet01/bonedry fork only (branch ants-integration). Upstream keeps
   Kind: fix.
   Source: review.
 
-- 🚧 [BONEDRY-0018] **Give run_cycle a flight phase so the run neither crouches nor whips its legs.**
+- ✅ [BONEDRY-0018] **Give run_cycle a flight phase so the run neither crouches nor whips its legs.**
   Found fixing BONEDRY-0015/0017 (2026-12-08): run_cycle reuses the walk's
   50% stance, so a 1 m stride makes the planted foot travel +-25 cm under
   the hip. To keep legs off full extension the hips now sit 10-21 cm low
@@ -219,6 +219,9 @@ Work on the milnet01/bonedry fork only (branch ants-integration). Upstream keeps
   turn 6.5 deg per 1/120 s step (was 21), run alone passes strict lint
   (was 9 warnings); walk byte-identical. footstep events now fire on
   touchdown. Awaiting Vestige's check.
+  Shipped 2026-12-17. Vestige: nothing breaks; no BoneDry clip is
+  imported there yet, and its footsteps come from physics, not clip
+  events. Its visual check waits for the run's import.
   **Layman:** The run animation crouches low and flicks its legs too fast in the middle of each stride.
   Kind: fix.
   Source: review.
