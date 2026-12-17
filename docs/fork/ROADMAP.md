@@ -1,6 +1,6 @@
 <!-- ants-roadmap-format: 1 -->
 <!-- Generated from the Ants Terminal roadmap store. Edit it with roadmap_log; hand edits are discarded by the next write. -->
-<!-- ants-roadmap-id-high-water: BONEDRY=23 -->
+<!-- ants-roadmap-id-high-water: BONEDRY=24 -->
 # BoneDry (fork) — Roadmap
 
 Work on the milnet01/bonedry fork only (branch ants-integration). Upstream keeps no roadmap.
@@ -201,7 +201,7 @@ Work on the milnet01/bonedry fork only (branch ants-integration). Upstream keeps
   Kind: fix.
   Source: review.
 
-- 📋 [BONEDRY-0018] **Give run_cycle a flight phase so the run neither crouches nor whips its legs.**
+- 🚧 [BONEDRY-0018] **Give run_cycle a flight phase so the run neither crouches nor whips its legs.**
   Found fixing BONEDRY-0015/0017 (2026-12-08): run_cycle reuses the walk's
   50% stance, so a 1 m stride makes the planted foot travel +-25 cm under
   the hip. To keep legs off full extension the hips now sit 10-21 cm low
@@ -213,6 +213,12 @@ Work on the milnet01/bonedry fork only (branch ants-integration). Upstream keeps
   run foot is planted 70 of 121 samples (58%), so it reads as a crouched
   jog; a hard cut idle->run jumps 0.31 m in one frame (was 0.25), a 0.25
   s crossfade gives 0.026 m.
+  Built 2026-12-17 (2e260a5): StrideWheelConfig.stance_fraction;
+  run_cycle stance 0.25, step 0.11 m, bounce 0.025 m. Figure run: hips
+  0.58-0.61 m (were 0.47-0.58), both feet up 37% of frames, worst leg
+  turn 6.5 deg per 1/120 s step (was 21), run alone passes strict lint
+  (was 9 warnings); walk byte-identical. footstep events now fire on
+  touchdown. Awaiting Vestige's check.
   **Layman:** The run animation crouches low and flicks its legs too fast in the middle of each stride.
   Kind: fix.
   Source: review.
@@ -262,3 +268,9 @@ Work on the milnet01/bonedry fork only (branch ants-integration). Upstream keeps
   **Layman:** Label each clip (stop, turn, start, do-not-jump-here) so the game picks the right moments.
   Kind: feature.
   Source: user.
+
+- 📋 [BONEDRY-0024] **Check that the 2D run_cycle's footstep events fire when each foot lands.**
+  Found in the BONEDRY-0018 review (2026-12-17): crates/bonedry-motion/src/d2/gamedev2d.rs puts footstep_L at 25% and footstep_R at 75% of the clip, the times the 3D run had wrong (footstep_L fired when the right foot landed). Not yet checked against generate_walk_cycle_2d's leg phases.
+  **Layman:** In 2D runs the footstep sound may play for the wrong foot.
+  Kind: fix.
+  Source: review.
