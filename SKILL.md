@@ -24,26 +24,38 @@ Define a BoneDry product for a procedural rig, an imported Forma/Hullyeah assemb
 
 ## Quick Setup (CLI & MCP)
 
+Prefer the **native binary** (~3× faster cold start, ~16× less RAM than WASM, writes outputs directly to the local workspace):
+
 ```bash
-# Native binary (build once, ~1 MB)
+# Option 1 (fastest): Prebuilt native binary from GitHub Releases
+# Archives: bonedry-macos-arm64.tar.gz | bonedry-macos-x86_64.tar.gz | bonedry-linux-x86_64.tar.gz | bonedry-linux-arm64.tar.gz | bonedry-windows-x86_64.zip
+curl -fsSL https://github.com/wrong-nebula/bonedry/releases/latest/download/bonedry-macos-arm64.tar.gz | tar -xz -C ~/.local/bin bonedry
+bonedry --version
+
+# Option 2: Build native binary from source (~1.5 MB)
+cargo install --git https://github.com/wrong-nebula/bonedry.git --locked bonedry-cli
+# Or from a local checkout:
 cargo build --release -p bonedry-cli
 
-# Zero-dependency WASM CLI & MCP (Node >= 20, byte-for-byte identical to Native)
+# Option 3: Zero-dependency WASM CLI & MCP (Node >= 18, byte-for-byte identical to Native)
+npx -y bonedry-3d eval -e '...' --out preview.png
+# Or from a local checkout:
 node npm/bin/bonedry.mjs eval -e '...' --out preview.png
 node npm/bin/bonedry-mcp.mjs   # stdio MCP server: eval, inspect, tx, export
 ```
 
-MCP server configuration (`mcp.json`):
+MCP server configuration (`mcp.json`, native binary preferred):
 ```json
 {
   "mcpServers": {
     "bonedry": {
-      "command": "node",
-      "args": ["/path/to/bonedry/npm/bin/bonedry-mcp.mjs"]
+      "command": "bonedry",
+      "args": ["mcp"]
     }
   }
 }
 ```
+*(If using the WASM fallback instead of the native binary, use `"command": "npx", "args": ["-y", "-p", "bonedry-3d", "bonedry-mcp"]` or `"command": "node", "args": ["/path/to/bonedry/npm/bin/bonedry-mcp.mjs"]`.)*
 
 ## Ecosystem Interop: Forma → Hullyeah → BoneDry
 
@@ -82,7 +94,7 @@ BoneDry shares Forma and Hullyeah's exact Z-up/glTF coordinate contract, `UCX_<p
 2. **Build or Load Geometry:** Use `load("assembly.glb")` / `load()` (for `--in`), or built-in primitives (`part_box`, `part_cyl`, `part_gear`, `part_capsule`, `biped_rig`, `tree_rig`).
 3. **Define Kinematics / Skinning:**
    - **Mechanical / Robotics:** `rig_from_parts(root=..., density=...) | joint(...) | loop_connect(...) | gear_couple(...) | piston(...) | tendon(...)`
-   - **Organic / Foliage:** `biped_rig(...)`, `tree_rig(...)`, or `skeleton() | bone(...) | bind_skin(mesh=..., res=48, mode="cor") | bake_twist_bones(...)`
+   - **Organic / Foliage:** `biped_rig(...)`, `tree_rig(...)`, or `skeleton() | bone(...) | bind_skin(mesh=..., res=48, mode="cor") | bake_twist_bones(...)`. Before a game-engine export (engines play back plain LBS), `refine_skin(gate=true)` smooths the weights and keeps the result only if fragility, ARAP and area distortion all drop and motion stays within ±5%. The outcome is reported under `skin_refine` in the eval output.
 4. **Animate, Prevent Collisions & Lint in One Turn:**
    Pipe into `animate(...) | actuate(...)` / `ik_track(..., avoid_collisions=true)` / `explode(...)` / `turntable(...)` / `walk_cycle(...)` / `wind_sway(...)` / `policy_rollout("policy.bdpol.json", ...)` / `policy_blend("policy.bdpol.json", duration=4.0, blend=0.25, return_home=true)` / `transition(clip_a, clip_b, duration=0.25)` / `avoid_collisions(margin=0.004, mode="auto"|"solver"|"project", swept=true)` / `secondary_chain(...)` / `smooth(halflife=...)` / `lint(swept_collision=true)` and export both `preview.png` / `.telemetry.png` and target formats in the same `eval(out=[...])` call.
    - Tip: Use `loop_connect("name", a="l1", b="l2", at=(x,y,z))` with world pin coordinates for closed loops, and `actuate("j", from=0, to=360)` with `loop=true` (auto-enables `continuous=true`).

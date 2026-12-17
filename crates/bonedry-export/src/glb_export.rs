@@ -280,6 +280,15 @@ pub fn export_glb_bytes(rig: &RigGraph, clip: Option<&Clip>) -> Result<Vec<u8>, 
     let mut link_node_idx: Vec<usize> = Vec::with_capacity(rig.links.len());
     let parent_link = tree_parents(rig);
 
+    // Record each link's kinematic-tree parent as metadata for external graders. Upstream's
+    // rule, not tree_parents(): it also names a parent the node hierarchy leaves flat.
+    let mut tree_parent: Vec<Option<usize>> = vec![None; rig.links.len()];
+    for j in rig.joints.iter().filter(|j| !j.is_loop_closure) {
+        if let Some(slot) = tree_parent.get_mut(j.child.0) {
+            *slot = Some(j.parent.0);
+        }
+    }
+
     for (li, link) in rig.links.iter().enumerate() {
         let local = match parent_link[li] {
             Some(p) => local_in(&rig.links[p].rest_world, &link.rest_world),
@@ -293,6 +302,9 @@ pub fn export_glb_bytes(rig: &RigGraph, clip: Option<&Clip>) -> Result<Vec<u8>, 
             "rotation": local_y.rot.to_xyzw_f32(),
             "scale": [local_y.scale.x as f32, local_y.scale.y as f32, local_y.scale.z as f32]
         });
+        if let Some(p) = tree_parent[li].and_then(|p| rig.links.get(p)) {
+            node["extras"] = json!({ "bonedry_parent": p.name });
+        }
 
         if let Some(ref mesh) = link.mesh {
             let pos_data: Vec<[f32; 3]> = mesh
@@ -833,7 +845,7 @@ pub fn export_glb_bytes(rig: &RigGraph, clip: Option<&Clip>) -> Result<Vec<u8>, 
     let mut gltf = json!({
         "asset": {
             "version": "2.0",
-            "generator": "BoneDry 0.1.0"
+            "generator": concat!("BoneDry ", env!("CARGO_PKG_VERSION"))
         },
         "scene": 0,
         "scenes": [{ "name": rig.name, "nodes": [0] }],

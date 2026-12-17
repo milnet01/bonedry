@@ -73,7 +73,8 @@ Models had **zero pretraining exposure** to `BoneDry-Pipe` (given only `bonedry 
 
 ### 3D & 2D XPBD Clothing & Hair Physics
 
-- Müller/Macklin XPBD garment and hair simulation (`cloth_cape`, `cloth_skirt`, `cloth_panel`, `cloth_hair`, `cloth_sim`) with structural stretch, cross-hinge bending, 2D triangle area preservation, aerodynamic drag/lift + wind gusts + locomotion slipstream, body-capsule & floor collisions with Coulomb friction, and seamless periodic loop warm-up.
+- Müller/Macklin XPBD garment and hair simulation (`cloth_cape`, `cloth_skirt`, `cloth_panel`, `cloth_hair`, `cloth_sim`) with structural stretch, cross-hinge bending, 2D triangle area preservation, aerodynamic drag/lift + wind gusts + locomotion slipstream, swept 3D body-capsule contacts, floor collisions with Coulomb friction, and seamless periodic loop warm-up.
+- 3D `cloth_sim` checks folds and layers together using a CPU implementation of [tinyNeDO’s Planar-DAT contact step](https://github.com/wrong-nebula/tinyNeDO/blob/main/shaders/planar_dat.wgsl), based on [NeDO](https://github.com/zhojyu/nedo). It limits vertex–triangle and edge–edge crossings during each XPBD substep. Start with separated panels. The contact step cannot reliably untangle an already intersecting mesh. Setting `collide_body=false` disables body capsules and keeps cloth contacts active.
 - Double-sided Z-buffered 3D & 2D software rendering, plus animated exports to **glTF 2.0 morph targets** (`.glb`), **OpenUSD `points.timeSamples`** (`.usda`), **Spine 4.2 `deform` timelines** (`.spine.json`), **Godot 4 `Polygon2D` tracks** (`.godot2d.tscn`), and **SMIL `.anim.svg`**.
 
 <p align="center">

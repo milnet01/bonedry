@@ -7,8 +7,8 @@
 #   scripts/local-ci.sh --docs       documentation-only push: nothing CI runs reads those files
 #
 # Off CI it re-runs itself under quiet-machine and builds with 4 jobs unless
-# CARGO_BUILD_JOBS says otherwise. The oracle step needs uv; it fetches pygltflib,
-# trimesh and tiktoken on first run.
+# CARGO_BUILD_JOBS says otherwise. The test and oracle steps need uv; it fetches
+# the Python packages ci.yml installs on first run.
 set -Eeuo pipefail
 
 cd "$(dirname "$0")/.."
@@ -24,12 +24,16 @@ fi
 OUT=$PWD/target/local-ci
 REMAP="--remap-path-prefix=$HOME=/home --remap-path-prefix=$PWD=/src"
 
+# The test and oracle steps run under uv, so the python3 the oracle tests call has
+# ci.yml's packages; without them those tests skip instead of failing.
+PYDEPS=(--python 3.12 --with pygltflib --with trimesh --with tiktoken --with numpy --with scipy)
+
 # panic = "abort" in the release profile makes cargo build every dependency twice
 # for a test run (tests need unwind). bonedry-puffer is also a cdylib, so its two
 # builds share one file name and the wrong one can be linked (BONEDRY-0003).
 # Tests unwind anyway, so building everything that way changes no test.
 step_test() {
-    CARGO_PROFILE_RELEASE_PANIC=unwind cargo test --workspace --release
+    CARGO_PROFILE_RELEASE_PANIC=unwind uv run "${PYDEPS[@]}" cargo test --workspace --release
 }
 
 step_nofeat() {
@@ -72,7 +76,7 @@ step_budget() {
 }
 
 step_oracle() {
-    uv run --python 3.12 --with pygltflib --with trimesh --with tiktoken python bench/verify_external.py
+    uv run "${PYDEPS[@]}" python bench/verify_external.py
 }
 
 step_parity() {
