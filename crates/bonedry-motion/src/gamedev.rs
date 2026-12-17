@@ -151,6 +151,9 @@ pub fn generate_idle_breathe_3d(
     clip
 }
 
+/// Fraction of a run stride each foot is on the ground.
+const RUN_STANCE: f64 = 0.25;
+
 /// Generate an athletic 3D run cycle with forward lean and automatic footstep gameplay events.
 #[must_use]
 pub fn generate_run_cycle_3d(
@@ -168,24 +171,31 @@ pub fn generate_run_cycle_3d(
         &StrideWheelConfig {
             speed_mps: speed.max(1.5),
             stride_length_m: stride.max(0.8),
-            step_height_m: 0.16,
-            bounce_m: 0.055,
+            // Higher lift makes the knee jerk mid-swing (LDLJ lint).
+            step_height_m: 0.11,
+            // A higher bounce lifts the hips in flight while the leading foot reaches forward,
+            // and the hip drop that keeps that leg bent then crouches the whole run (BONEDRY-0018).
+            bounce_m: 0.025,
             lean_gain: 0.14,
             arm_swing_rad: 0.78,
             forward,
+            // Each foot down 25% of the stride, so both feet are off the ground twice per cycle;
+            // a longer stance shortens the swing and the knee jerks (BONEDRY-0018).
+            stance_fraction: RUN_STANCE,
             ..StrideWheelConfig::default()
         },
     );
-    clip.events.push(AnimEvent {
-        time: clip.duration * 0.25,
-        name: "footstep_L".into(),
-        value: Some("run".into()),
-    });
-    clip.events.push(AnimEvent {
-        time: clip.duration * 0.75,
-        name: "footstep_R".into(),
-        value: Some("run".into()),
-    });
+    // Events in time order, each on the frame its foot lands.
+    let [left, right] = crate::locomotion::touchdown_phases(RUN_STANCE);
+    let mut steps = [("footstep_L", left), ("footstep_R", right)];
+    steps.sort_by(|a, b| a.1.total_cmp(&b.1));
+    for (name, at) in steps {
+        clip.events.push(AnimEvent {
+            time: clip.duration * at,
+            name: name.into(),
+            value: Some("run".into()),
+        });
+    }
     clip
 }
 

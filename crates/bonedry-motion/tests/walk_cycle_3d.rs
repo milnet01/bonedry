@@ -125,7 +125,7 @@ fn long_stride_keeps_hips_up_and_knees_forward() {
         let ankle = pos(&clip, &rig, "foot_L", k);
         assert!(knee_bend_forward(hip, knee, ankle) > -1e-6, "knee bends backward at frame {k}");
     }
-    // 25.5 degrees per step measured; the uncapped drop flipped knees at 70-170.
+    // 8.2 degrees per step measured; the uncapped drop flipped knees at 70-170.
     assert_leg_turns_under(&rig, &clip, 30.0);
 }
 
@@ -163,10 +163,55 @@ fn walk_has_no_knee_snap() {
     assert_leg_turns_under(&rig, &walk(&rig), 10.0);
 }
 
-/// Bounds the run's mid-swing thigh whip (about 21 degrees per step, BONEDRY-0018);
-/// the straight-leg lock itself is `walk_and_run_never_pull_a_leg_straight`'s.
+/// A run has flight: for part of each stride both feet are off the ground, each foot is
+/// down well under half the cycle, and the hips stay near standing height (BONEDRY-0018).
+#[test]
+fn run_has_flight_and_stays_upright() {
+    let rig = figure();
+    let clip = run(&rig);
+    let n = clip.num_frames();
+    let z = |name: &str| -> Vec<f64> { (0..n).map(|k| pos(&clip, &rig, name, k).z).collect() };
+    let (zl, zr) = (z("foot_L"), z("foot_R"));
+    let ground = zl.iter().chain(zr.iter()).cloned().fold(f64::MAX, f64::min);
+    let down = |v: f64| v < ground + 0.002;
+    let planted = zl.iter().filter(|&&v| down(v)).count() as f64 / n as f64;
+    let flight = (0..n).filter(|&k| !down(zl[k]) && !down(zr[k])).count() as f64 / n as f64;
+    eprintln!("run: foot_L planted {:.0}% of frames, both feet up {:.0}%", 100.0 * planted, 100.0 * flight);
+    assert!(planted < 0.42, "foot_L planted {:.0}% of the cycle", 100.0 * planted);
+    assert!(flight > 0.15, "both feet up only {:.0}% of the cycle", 100.0 * flight);
+    // Some drop is unavoidable: this leg is already at 97.6% reach standing. Measured 19%.
+    let rest = |n: &str| rig.links[rig.link_id(n).unwrap().0].rest_world.pos;
+    let leg = (rest("shin_L") - rest("thigh_L")).length() + (rest("foot_L") - rest("shin_L")).length();
+    let low = (0..n).map(|k| pos(&clip, &rig, "hips", k).z).fold(f64::MAX, f64::min);
+    let sink = (rest("hips").z - low) / leg;
+    eprintln!("run: hips lowest {low:.3} m, {:.0}% of leg length below standing", 100.0 * sink);
+    assert!(sink < 0.22, "hips sink {:.0}% of leg length below standing", 100.0 * sink);
+}
+
+/// Each footstep event fires on the frame its foot lands.
+#[test]
+fn run_footsteps_fire_when_the_foot_lands() {
+    let rig = figure();
+    let clip = run(&rig);
+    let n = clip.num_frames();
+    for s in ["L", "R"] {
+        let z: Vec<f64> = (0..n).map(|k| pos(&clip, &rig, &format!("foot_{s}"), k).z).collect();
+        let ground = z.iter().cloned().fold(f64::MAX, f64::min);
+        let down = |k: usize| z[k] < ground + 1e-4;
+        // The first frame on the ground after one in the air, wrapping round the loop.
+        let lands = (0..n - 1).find(|&k| down(k) && !down((k + n - 2) % (n - 1))).expect("foot lands");
+        let ev = clip.events.iter().find(|e| e.name == format!("footstep_{s}")).expect("footstep event");
+        let dt = (ev.time - clip.times[lands]).abs();
+        let dt = dt.min(clip.duration - dt);
+        assert!(dt <= 1.0 / 120.0 + 1e-9, "footstep_{s} at {:.3} s, foot lands at {:.3} s", ev.time, clip.times[lands]);
+    }
+    assert!(clip.events.windows(2).all(|w| w[0].time <= w[1].time), "events out of time order");
+}
+
+/// Bounds the run's mid-swing thigh whip (BONEDRY-0018); the straight-leg lock itself is
+/// `walk_and_run_never_pull_a_leg_straight`'s.
 #[test]
 fn run_leg_turn_is_bounded() {
     let rig = figure();
-    assert_leg_turns_under(&rig, &run(&rig), 25.0);
+    assert_leg_turns_under(&rig, &run(&rig), 12.0);
 }

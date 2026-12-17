@@ -238,6 +238,7 @@ fn overgrowth_walk_cycle_zero_foot_slide_and_gltf_skins_export() {
         arm_swing_rad: 0.40,
         secondary_halflife: 0.08,
         forward: Vec3::X,
+        stance_fraction: 0.5,
     };
     let clip = generate_walk_cycle(&rig, "walk", 60.0, &cfg);
 

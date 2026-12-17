@@ -2295,6 +2295,7 @@ impl BoneDryEngine {
                     arm_swing_rad: 0.42,
                     secondary_halflife: sec_hl,
                     forward: forward_kw(&call.args, "walk_cycle")?,
+                    stance_fraction: 0.5,
                 };
                 let clip = generate_walk_cycle(&rig, name.clone(), fps, &cfg);
                 let duration = clip.duration;

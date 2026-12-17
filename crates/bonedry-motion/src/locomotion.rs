@@ -30,6 +30,10 @@ pub struct StrideWheelConfig {
     /// Horizontal direction the character faces and walks toward; +X unless the rig faces elsewhere.
     #[serde(default = "default_forward")]
     pub forward: Vec3,
+    /// Fraction of the cycle each foot is on the ground (duty factor), clamped to 0.2-0.8 (NaN
+    /// reads as 0.5). Below 0.5 both feet leave the ground mid-stride, as in a run.
+    #[serde(default = "default_stance_fraction")]
+    pub stance_fraction: f64,
 }
 
 /// Farthest an ankle target may sit from the hip, as a fraction of thigh + shin length.
@@ -40,6 +44,29 @@ const MAX_HIP_DROP: f64 = 0.35;
 
 fn default_forward() -> Vec3 {
     Vec3::X
+}
+
+fn default_stance_fraction() -> f64 {
+    0.5
+}
+
+/// Leg phase at clip phase 0, left then right: a leg's phase is the clip's plus its offset, so
+/// the legs run half a cycle apart. Each foot's stance is centred on leg phase 0.25.
+const LEG_PHASE_OFFSET: [f64; 2] = [0.25, 0.75];
+
+/// `stance_fraction` as the generator uses it.
+fn stance_beta(stance_fraction: f64) -> f64 {
+    if stance_fraction.is_nan() {
+        0.5
+    } else {
+        stance_fraction.clamp(0.2, 0.8)
+    }
+}
+
+/// Clip phase in [0, 1) at which the left and the right foot land.
+pub(crate) fn touchdown_phases(stance_fraction: f64) -> [f64; 2] {
+    let beta = stance_beta(stance_fraction);
+    LEG_PHASE_OFFSET.map(|off| (0.25 - 0.5 * beta - off).rem_euclid(1.0))
 }
 
 impl Default for StrideWheelConfig {
@@ -53,6 +80,7 @@ impl Default for StrideWheelConfig {
             arm_swing_rad: 0.42,
             secondary_halflife: 0.09,
             forward: Vec3::X,
+            stance_fraction: 0.5,
         }
     }
 }
@@ -81,7 +109,7 @@ fn align_bone_rot(rest_rot: Quat, rest_dir_world: Vec3, new_dir_world: Vec3) -> 
 /// Overgrowth-style surveyor-wheel stride-synced locomotion generator driven by Spore semantic bone
 /// tags (`pelvis`, `spine`, `chest`, `head`, `leg_L`/`leg_R`, `foot_L`/`foot_R`, `arm_L`/`arm_R`, `tail`).
 ///
-/// During stance phase (`u in [0, 0.5]`), every planted foot translates backward at **exact `-speed_mps`**
+/// During stance (`stance_fraction` of the cycle, centred on leg phase 0.25; see `LEG_PHASE_OFFSET`), every planted foot translates backward at **exact `-speed_mps`**
 /// relative to the character frame — guaranteeing **zero travel-cancelled foot sliding** at any velocity!
 pub fn generate_walk_cycle(
     rig: &RigGraph,
@@ -136,23 +164,33 @@ pub fn generate_walk_cycle(
         .map(|l| rig.bone_segment_world(l.id))
         .collect();
 
-    // Precompute stance distance = 0.5 * stride (duty factor beta = 0.5)
-    let stance_dist = 0.5 * stride;
-    let stance_dur = 0.5 * duration;
-    let swing_dur = 0.5 * duration;
+    // Duty factor beta: each foot is down for beta of the cycle and covers beta * stride.
+    let beta = stance_beta(cfg.stance_fraction);
+    let stance_dist = beta * stride;
+    let stance_dur = beta * duration;
+    let swing_dur = (1.0 - beta) * duration;
+    // Leg phase -> (in stance, progress s in [0, 1] through that stance or swing). Stance is
+    // centred on leg phase 0.25 whatever beta is, so mid-stance, the seam and the pelvis bounce
+    // stay where a beta = 0.5 walk puts them.
+    let leg_phase = |phase_u: f64| -> (bool, f64) {
+        let v = (phase_u - (0.25 - 0.5 * beta)).rem_euclid(1.0);
+        if v < beta {
+            (true, v / beta)
+        } else {
+            (false, (v - beta) / (1.0 - beta))
+        }
+    };
     // Derivative wrt normalized swing phase `s in [0, 1]` at liftoff & touchdown: dx/ds = -speed * swing_dur
     let end_slope = -speed * swing_dur;
 
     let foot_target = |rest_ankle: Vec3, phase_u: f64| -> Vec3 {
-        let u = phase_u.rem_euclid(1.0);
-        if u < 0.5 {
+        let (stance, s) = leg_phase(phase_u);
+        if stance {
             // Stance phase: constant ground Z, exact constant backward velocity `-speed`
-            let s = u / 0.5;
             let along = 0.5 * stance_dist - speed * (stance_dur * s);
             rest_ankle + fwd * along
         } else {
             // Swing phase: C^2 quintic Hermite horizontal arc + smooth low-harmonic sin^2 lift
-            let s = (u - 0.5) / 0.5;
             let along = quintic_hermite(-0.5 * stance_dist, end_slope, 0.5 * stance_dist, end_slope, s);
             let lift = cfg.step_height_m * (PI * s).sin().powi(2);
             rest_ankle + fwd * along + Vec3::Z * lift
@@ -165,7 +203,7 @@ pub fn generate_walk_cycle(
         parent_of[j.child.0] = Some(j.parent);
     }
 
-    // Pelvis bounce (double frequency, lowest at mid-stance / double-support) + forward lean + hip sway
+    // Pelvis bounce (double frequency, lowest at each foot's mid-stance) + forward lean + hip sway
     let pelvis_pose = |u: f64, drop: f64| -> Transform {
         let bounce = -cfg.bounce_m * (4.0 * PI * u).cos();
         let sway_y = 0.018 * (2.0 * PI * u).sin();
@@ -182,7 +220,7 @@ pub fn generate_walk_cycle(
     };
 
     // Shift phase by +0.25 so u=0 / u=1 seam lies cleanly at mid-stance / mid-swing (zero discontinuity!).
-    let leg_groups: [(&[LinkId], Option<LinkId>, f64); 2] = [(&leg_l, foot_l, 0.25), (&leg_r, foot_r, 0.75)];
+    let leg_groups: [(&[LinkId], Option<LinkId>, f64); 2] = [(&leg_l, foot_l, LEG_PHASE_OFFSET[0]), (&leg_r, foot_r, LEG_PHASE_OFFSET[1])];
 
     // Lower the hips for the whole clip by the least amount (at most MAX_HIP_DROP) that keeps
     // every ankle target within MAX_LEG_REACH of its leg's length: near full extension two-bone
@@ -267,12 +305,11 @@ pub fn generate_walk_cycle(
                 posed[shin.0] = true;
 
                 if let Some(fid) = foot_opt {
-                    let u_leg = (u + phase_off).rem_euclid(1.0);
                     // Flat during stance (0 deg pitch), C^1-smooth toe-off/heel-strike during swing
-                    let foot_pitch = if u_leg < 0.5 {
+                    let (in_stance, s) = leg_phase(u + phase_off);
+                    let foot_pitch = if in_stance {
                         0.0
                     } else {
-                        let s = (u_leg - 0.5) / 0.5;
                         let env = (PI * s).sin().powi(2);
                         0.16 * env * (2.0 * PI * s).sin()
                     };
