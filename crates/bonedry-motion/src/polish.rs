@@ -56,7 +56,8 @@ pub fn apply_foot_lock_3d(rig: &RigGraph, clip: &mut Clip, stance_thresh_m: f64)
             .collect();
 
         // Compute locked target per stance interval (anchor at start of stance, accounting for declared speed)
-        let speed_x = clip.declared_speed_mps.unwrap_or(0.0);
+        // An in-place clip moves the world backward at its travel velocity.
+        let velocity = clip.in_place_velocity();
         let mut target_pos: Vec<Option<Vec3>> = vec![None; nf];
         let mut fi = 0;
         while fi < nf {
@@ -73,17 +74,12 @@ pub fn apply_foot_lock_3d(rig: &RigGraph, clip: &mut Clip, stance_thresh_m: f64)
             let t0 = clip.times[start];
             for (k, slot) in target_pos.iter_mut().enumerate().take(end).skip(start) {
                 let dt = clip.times[k] - t0;
-                // In-place clips with declared_speed_mps move the world backward at -speed_x
-                let expected_x = if clip.root_motion_mode == bonedry_core::RootMotionMode::Extract {
-                    anchor.x
-                } else {
-                    anchor.x - speed_x * dt
-                };
-                *slot = Some(Vec3::new(expected_x, anchor.y, rest_ft_z));
+                let expected = anchor - velocity * dt;
+                *slot = Some(Vec3::new(expected.x, expected.y, rest_ft_z));
             }
         }
 
-        // Solve 2-bone analytic leg IK toward each locked foot target with knee pointing +X
+        // Solve 2-bone analytic leg IK toward each locked foot target with the knee bending forward
         for (fi, tgt_opt) in target_pos.iter().enumerate().take(nf) {
             let Some(tgt) = *tgt_opt else { continue };
             let hip = clip.link_tracks[th_ti].positions[fi];
@@ -95,9 +91,9 @@ pub fn apply_foot_lock_3d(rig: &RigGraph, clip: &mut Clip, stance_thresh_m: f64)
             }
             let cos_a = ((l1 * l1 + dist * dist - l2 * l2) / (2.0 * l1 * dist)).clamp(-1.0, 1.0);
             let sin_a = (1.0 - cos_a * cos_a).max(0.0).sqrt();
-            let pole_hint = Vec3::X; // knees bend forward (+X)
+            let pole_hint = clip.travel_dir();
             let pole = (pole_hint - dir * pole_hint.dot(dir)).normalize_or_zero();
-            let pole = if pole.length_sq() > 1e-4 { pole } else { Vec3::X };
+            let pole = if pole.length_sq() > 1e-4 { pole } else { pole_hint };
             let knee = hip + dir * (l1 * cos_a) + pole * (l1 * sin_a);
             let u_dir = (knee - hip).normalize_or_zero();
             let l_dir = (tgt - knee).normalize_or_zero();

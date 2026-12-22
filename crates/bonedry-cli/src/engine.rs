@@ -1155,6 +1155,22 @@ impl BoneDryEngine {
                 }
                 Ok(RuntimeVal::Rig(rig))
             }
+            "turn" => {
+                let yaw = get_pos_or_kw(&call.args, 0, "yaw").ok_or("turn() requires yaw in degrees, e.g. turn(-90)")?.as_f64()?;
+                let by = Transform::from_pos_rot(Vec3::ZERO, Quat::from_axis_angle(Vec3::Z, yaw.to_radians()));
+                let mut val = self.finalize_val(input);
+                match &mut val {
+                    RuntimeVal::Rig(rig) => rig.turn(&by),
+                    RuntimeVal::ClipBuilder { rig, clip, .. } => {
+                        rig.turn(&by);
+                        if let Some(c) = clip {
+                            c.turn(&by);
+                        }
+                    }
+                    _ => return Err("turn() requires a 3D rig or clip".into()),
+                }
+                Ok(val)
+            }
             "equip" => {
                 let mut rig = expect_rig(input, "equip()")?;
                 let preset = get_pos_or_kw(&call.args, 0, "preset")

@@ -681,3 +681,85 @@ walk = hero | animate(name="walk", duration=1.0, fps=60, loop=true) | walk_cycle
     let travel = keys.last().unwrap()[0] - keys[0][0];
     assert!((travel - 0.9).abs() < 1e-3, "one stride moves the hips {travel} m, not 0.9");
 }
+
+/// How far the pelvis goes, first key to last, in animation `anim`.
+fn pelvis_travel(glb: &[u8], gltf: &serde_json::Value, anim: usize) -> [f32; 3] {
+    let pelvis = gltf["nodes"].as_array().unwrap().iter().position(|n| n["name"] == "pelvis").unwrap();
+    let anim = &gltf["animations"][anim];
+    let hips = anim["channels"].as_array().unwrap().iter()
+        .find(|c| c["target"]["node"] == pelvis && c["target"]["path"] == "translation").unwrap();
+    let sampler = &anim["samplers"][hips["sampler"].as_u64().unwrap() as usize];
+    let keys = read_f32(glb, gltf, &sampler["output"], 3);
+    [0, 1, 2].map(|k| keys.last().unwrap()[k] - keys[0][k])
+}
+
+#[test]
+fn a_turned_pack_faces_and_travels_along_gltf_z_in_every_clip() {
+    let script = |last: &str| format!(
+        "rig = biped_rig(\"hero\", res=16, cor=false) | {FACE}\n\
+         idle = rig | animate(name=\"idle\", duration=1.0, fps=30, loop=true) | idle_breathe()\n\
+         walk = rig | animate(name=\"walk\", fps=120, loop=true) | walk_cycle(stride=0.9, speed=1.2) | root_motion(\"extract\")\n\
+         run = rig | animate(name=\"run\", fps=120, loop=true) | run_cycle(stride=1.25, speed=3.0) | root_motion(\"extract\")\n\
+         pack = pack_clips([idle, walk, run]){last}\n"
+    );
+    let bytes = |script: &str| {
+        let mut engine = BoneDryEngine::new();
+        engine.memory_only = true;
+        let out = engine.eval_script(script, false, &[PathBuf::from("out.glb")], None).unwrap();
+        assert!(!format!("{:?}", out.lint).contains("FOOT_SLIDE"), "{:?}", out.lint);
+        engine.take_captured_outputs().remove(0).bytes
+    };
+    let (plain, turned) = (bytes(&script("")), bytes(&script(" | turn(-90)")));
+    let (g0, g1) = (parse_glb_json(&plain), parse_glb_json(&turned));
+
+    for (anim, stride) in [(0, 0.0), (1, 0.9), (2, 1.25)] {
+        let [x, _, z] = pelvis_travel(&turned, &g1, anim);
+        assert!(x.abs() < 1e-3 && (z - stride).abs() < 1e-3, "clip {anim} travels ({x}, {z}), not {stride} along +Z");
+    }
+    // glTF +X becomes +Z in the vertices and face shapes themselves, not only in a parent node.
+    let rows = |glb: &[u8], g: &serde_json::Value| {
+        let prim = &g["meshes"].as_array().unwrap().iter().find(|m| m.get("weights").is_some()).unwrap()["primitives"][0];
+        [&prim["attributes"]["POSITION"], &prim["attributes"]["NORMAL"], &prim["targets"][0]["POSITION"], &prim["targets"][2]["POSITION"]]
+            .map(|a| read_f32(glb, g, a, 3))
+    };
+    for (a, b) in rows(&plain, &g0).iter().zip(rows(&turned, &g1)) {
+        for (p, q) in a.iter().zip(&b) {
+            let want = [-p[2], p[1], p[0]];
+            assert!((0..3).all(|k| (want[k] - q[k]).abs() < 1e-5), "{p:?} turned to {q:?}");
+        }
+    }
+    assert!(g1["nodes"][0].get("rotation").is_none(), "the root node carries no turn");
+}
+
+#[test]
+fn root_motion_and_foot_lock_follow_the_clips_travel_direction() {
+    for stages in ["root_motion(\"extract\")", "foot_lock()", "foot_lock() | root_motion(\"extract\")", "root_motion(\"extract\") | foot_lock()"] {
+        let script = |forward: &str, last: &str| format!(
+            "rig = biped_rig(\"hero\", res=16, cor=false){last}\n\
+             walk = rig | animate(name=\"walk\", fps=120, loop=true) | walk_cycle(stride=0.9, speed=1.2, forward={forward}) | {stages}\n"
+        );
+        let run = |script: &str| {
+            let mut engine = BoneDryEngine::new();
+            engine.memory_only = true;
+            let out = engine.eval_script(script, false, &[PathBuf::from("out.glb")], None).unwrap();
+            assert!(!format!("{:?}", out.lint).contains("FOOT_SLIDE"), "{stages}: {:?}", out.lint);
+            engine.take_captured_outputs().remove(0).bytes
+        };
+        let turned = run(&script("(0,-1,0)", " | turn(-90)"));
+        let gltf = parse_glb_json(&turned);
+        let [x, _, z] = pelvis_travel(&turned, &gltf, 0);
+        let want = if stages.contains("extract") { 0.9 } else { 0.0 };
+        assert!(x.abs() < 1e-3 && (z - want).abs() < 1e-3, "{stages}: travels ({x}, {z}), not {want} along +Z");
+    }
+}
+
+#[test]
+fn turn_refuses_a_missing_angle_or_input() {
+    for (script, want) in [
+        ("rig = biped_rig(\"h\", res=16, cor=false) | turn()\n", "requires yaw in degrees"),
+        ("a = assembly() | part_box(\"b\", size=(1,1,1)) | turn(90)\n", "requires a 3D rig or clip"),
+    ] {
+        let err = eval_glb(script).unwrap_err();
+        assert!(err.contains(want), "{err}");
+    }
+}

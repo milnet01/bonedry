@@ -87,6 +87,7 @@ pub fn retarget_clip_3d(
     out.events = src_clip.events.clone();
     out.tags = src_clip.tags.clone();
     out.root_motion_mode = src_clip.root_motion_mode;
+    out.declared_travel_dir = src_clip.declared_travel_dir;
 
     let nf = out.times.len();
     if nf == 0 || dst_rig.links.is_empty() {
@@ -269,7 +270,8 @@ pub fn retarget_clip_3d(
 }
 
 /// Retarget a 3D `src_clip` onto a 2D side-scroller `dst_rig` (`+X` forward, `+Y` up)
-/// by projecting 3D Y-axis pitch deltas & XZ root motion proportionally onto the 2D skeleton.
+/// by projecting pitch deltas & root motion proportionally onto the 2D skeleton, seen from the
+/// side of the way the clip travels.
 #[must_use]
 pub fn retarget_clip_3d_to_2d(
     src_rig: &RigGraph,
@@ -301,6 +303,7 @@ pub fn retarget_clip_3d_to_2d(
             parent_of[j.child.0] = Some(j.parent);
         }
     }
+    let fwd = src_clip.travel_dir();
     let scale_ratio = (find_hip_height_2d(dst_rig) / find_hip_height_3d(src_rig)).clamp(0.2, 5.0);
     if let Some(spd) = src_clip.declared_speed_mps {
         out.declared_speed_mps = Some(spd * scale_ratio);
@@ -327,6 +330,7 @@ pub fn retarget_clip_3d_to_2d(
         fn eval_2d(
             id: LinkId,
             fi: usize,
+            fwd: Vec3,
             scale_ratio: f64,
             src_rig: &RigGraph,
             src_clip: &Clip,
@@ -361,14 +365,15 @@ pub fn retarget_clip_3d_to_2d(
                 } else {
                     (Vec3::Z, 0.0)
                 };
-                // Project Z-up 3D pitch about +Y onto 2D CCW angle (-pitch)
-                -(axis.y * ang)
+                // Project Z-up 3D pitch about the character's left onto 2D CCW angle (-pitch)
+                -(axis.dot(Vec3::Z.cross(fwd)) * ang)
             });
 
             let tf = if let Some(pid) = parent_of[id.0] {
                 eval_2d(
                     pid,
                     fi,
+                    fwd,
                     scale_ratio,
                     src_rig,
                     src_clip,
@@ -398,7 +403,7 @@ pub fn retarget_clip_3d_to_2d(
                             .map(|l| l.rest_world.pos)
                             .unwrap_or(tr.positions[0]);
                         let d3 = (tr.positions[fi] - sp0) * scale_ratio;
-                        Vec2::new(d3.x, d3.z)
+                        Vec2::new(d3.dot(fwd), d3.z)
                     })
                     .unwrap_or(Vec2::ZERO);
                 let ang = dl.rest_world.rot.angle() + pitch_delta.unwrap_or(0.0);
@@ -412,6 +417,7 @@ pub fn retarget_clip_3d_to_2d(
             eval_2d(
                 LinkId(i),
                 fi,
+                fwd,
                 scale_ratio,
                 src_rig,
                 src_clip,

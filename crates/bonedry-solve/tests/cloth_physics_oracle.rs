@@ -1,5 +1,5 @@
 use bonedry_bind::{build_biped_2d, build_standard_biped_rig, GvbConfig};
-use bonedry_core::{Clip, Clip2D, ClothGarment3D, ClothMaterial, Vec2, Vec3};
+use bonedry_core::{Clip, Clip2D, ClothGarment3D, ClothMaterial, Quat, RootMotionMode, Transform, Vec2, Vec3};
 use bonedry_solve::{simulate_cloth_2d, simulate_cloth_3d, ClothSim2DConfig, ClothSim3DConfig};
 
 #[test]
@@ -128,4 +128,36 @@ fn cloth_2d_xpbd_flared_cloak_wind_area_and_loop_closure() {
         .map(|(&a, &b)| a.distance(b))
         .fold(0.0f64, f64::max);
     assert!(max_seam < 1e-5, "2D looped cloth seam mismatch: {max_seam}");
+}
+
+/// A one second travelling clip with a cape, turned by `yaw` degrees before the cloth is simulated.
+fn cape_in_travel(yaw: f64, mode: RootMotionMode, speed: f64) -> Vec<Vec3> {
+    let mut rig = build_standard_biped_rig("hero", &GvbConfig { resolution: 16, ..GvbConfig::default() }).unwrap();
+    let chest = rig.link_id("chest").unwrap();
+    rig.cloths.push(ClothGarment3D::make_cape_3d(
+        "cape", chest, rig.links[chest.0].rest_world, Vec3::new(-0.10, 0.0, 1.44), 0.38, 0.64, 0.92, 5, 6,
+        [1.0; 4], ClothMaterial::cape(),
+    ));
+    let mut clip = Clip::new("travel", 1.0, 20.0, false);
+    clip.declared_speed_mps = Some(speed);
+    clip.root_motion_mode = mode;
+    let by = Transform::from_pos_rot(Vec3::ZERO, Quat::from_axis_angle(Vec3::Z, yaw.to_radians()));
+    rig.turn(&by);
+    clip.turn(&by);
+    let cfg = ClothSim3DConfig { gust_amp: 0.0, collide_body: false, ..ClothSim3DConfig::default() };
+    simulate_cloth_3d(&rig, &mut clip, &cfg);
+    let back = by.inverse_rigid();
+    clip.cloth_tracks[0].frames.last().unwrap().iter().map(|&p| back.transform_point(p)).collect()
+}
+
+#[test]
+fn cloth_feels_the_wind_of_travel_from_the_way_the_clip_goes() {
+    let apart = |a: &[Vec3], b: &[Vec3]| a.iter().zip(b).map(|(p, q)| p.distance(*q)).fold(0.0, f64::max);
+    let (still, plus_x) = (cape_in_travel(0.0, RootMotionMode::None, 0.0), cape_in_travel(0.0, RootMotionMode::None, 4.0));
+    assert!(apart(&still, &plus_x) > 0.05, "4 m/s must move the cape for this test to mean anything");
+    let turned = cape_in_travel(-90.0, RootMotionMode::None, 4.0);
+    assert!(apart(&plus_x, &turned) < 1e-3, "the cape streams {} m differently along -Y", apart(&plus_x, &turned));
+    // Extracted poses travel themselves: adding the declared speed would count it twice.
+    let extracted = cape_in_travel(0.0, RootMotionMode::Extract, 4.0);
+    assert!(apart(&still, &extracted) < 1e-9);
 }

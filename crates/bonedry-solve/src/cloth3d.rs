@@ -297,8 +297,8 @@ pub fn simulate_cloth_3d(rig: &RigGraph, clip: &mut Clip, cfg: &ClothSim3DConfig
     let dt_frame = (clip.duration / ((n_frames - 1).max(1) as f64)).max(1e-5);
     let h = dt_frame / (substeps as f64);
 
-    // Character travel slipstream (walking +X creates apparent wind along -X!)
-    let travel_wind = Vec3::new(-clip.declared_speed_mps.unwrap_or(0.0), 0.0, 0.0);
+    // Character travel slipstream: apparent wind against the way an in-place clip travels.
+    let travel_wind = -clip.in_place_velocity();
 
     // Pre-sample rig poses for every clip frame
     let frame_poses: Vec<Vec<Transform>> = (0..n_frames)

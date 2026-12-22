@@ -172,6 +172,7 @@ pub const OPERATOR_NAMES: &[&str] = &[
     "transition",
     "transition_2d",
     "tree_rig",
+    "turn",
     "turntable",
     "two_hand_grip",
     "units",
@@ -262,6 +263,7 @@ Combat, Layering, Traversal & Cleanliness:
   two_hand_grip(arm="left") | look_at(target=(x,y,z), weight=1.0) | foot_lock(thresh=0.05) | polish_motion(passes=4)
   jump_arc(height=0.65, forward=0.6) | dodge_roll(dir=(1,0,0), distance=1.35) | crouch_walk(speed=0.9) | strafe_pack(eight_way=false)
   quadruped_rig("wolf") | quadruped_gait("trot"|"gallop", speed=4.2) | scale_rig(0.65)
+  turn(-90)  // finished 3D rig, clip or pack, degrees about Z, last stage; -90 takes a +X character to glTF +Z
 
 Ragdoll, Synced Duels, Facial, Props & Engine Packs:
   ragdoll_death(at=0.15, duration=0.85, impulse=(-3.0,0.2,1.5))

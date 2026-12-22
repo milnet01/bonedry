@@ -1,6 +1,6 @@
 use crate::LintConfig;
 use bonedry_bind::deform_skinned_mesh;
-use bonedry_core::{Clip, LintIssue, LintReport, LintSeverity, RigGraph, RootMotionMode, Vec3};
+use bonedry_core::{Clip, LintIssue, LintReport, LintSeverity, RigGraph};
 
 /// Organic character & skinning lint (`animsmith` + `ReConForM`):
 /// - Travel-cancelled `FOOT_SLIDE` and `FLOOR_PENETRATION`
@@ -68,16 +68,7 @@ pub fn check_organic_and_skinning(rig: &RigGraph, clip: Option<&Clip>, cfg: &Lin
                 .fold(f64::INFINITY, f64::min);
             let stance_z_max = ground_foot_z + (0.03f64).max(0.01 * char_h);
             // In-place cycles move a planted foot backward at the declared travel speed.
-            let travel_dir = c
-                .declared_travel_dir
-                .map(|d| Vec3::new(d.x, d.y, 0.0).normalize_or_zero())
-                .unwrap_or(Vec3::X);
-            // root_motion("extract") has already moved the clip, so there it must stand still.
-            let speed = match c.root_motion_mode {
-                RootMotionMode::Extract => 0.0,
-                _ => c.declared_speed_mps.unwrap_or(0.0),
-            };
-            let travel = travel_dir * speed;
+            let travel = c.in_place_velocity();
 
             for fl in foot_links {
                 let Some(tr) = c.link_tracks.iter().find(|tr| tr.link_id == fl.id) else {

@@ -462,6 +462,29 @@ impl RigGraph {
         self.contact_excludes.contains(&pair)
     }
 
+    /// Move the whole rest pose by the rigid `by`: links, skinned meshes with their bind pose,
+    /// cloth and hair. Whatever is stored in a link's own frame moves with the link.
+    pub fn turn(&mut self, by: &Transform) {
+        for l in &mut self.links {
+            l.rest_world = by.compose(&l.rest_world);
+        }
+        for sm in &mut self.skinned_meshes {
+            // glTF ignores a skinned mesh's own transform, so the vertices take it and the turn.
+            let world = by.compose(&std::mem::take(&mut sm.rest_world));
+            sm.mesh = Arc::new(sm.mesh.transformed(&world));
+            for (ib, l) in sm.inverse_bind_transforms.iter_mut().zip(&sm.joint_links) {
+                *ib = self.links[l.0].rest_world.inverse_rigid();
+            }
+            for c in sm.cor_centers.iter_mut().flatten() {
+                *c = world.transform_point(*c);
+            }
+        }
+        let cloth = self.cloths.iter_mut().map(|c| &mut c.rest_positions);
+        for p in cloth.chain(self.grooms.iter_mut().flat_map(|g| &mut g.guide_rest_cvs)).flatten() {
+            *p = by.transform_point(*p);
+        }
+    }
+
     pub fn total_mass(&self) -> f64 {
         self.links.iter().map(|l| l.inertial.mass).sum()
     }

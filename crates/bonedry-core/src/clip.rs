@@ -30,7 +30,7 @@ pub struct Clip {
     pub fps: f64,
     pub looped: bool,
     pub declared_speed_mps: Option<f64>,
-    /// Horizontal direction of `declared_speed_mps` travel; +X when absent.
+    /// Horizontal direction the character faces and `declared_speed_mps` travels; +X when absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub declared_travel_dir: Option<Vec3>,
     pub times: Vec<f64>,
@@ -102,6 +102,41 @@ impl Clip {
             facial: None,
             max_loop_residual_m: 0.0,
             peak_joint_torques: Vec::new(),
+        }
+    }
+
+    /// Horizontal unit vector the character faces and travels along; +X unless declared.
+    pub fn travel_dir(&self) -> Vec3 {
+        let d = self.declared_travel_dir.map_or(Vec3::X, |d| Vec3::new(d.x, d.y, 0.0).normalize_or_zero());
+        if d == Vec3::ZERO { Vec3::X } else { d }
+    }
+
+    /// Declared travel the poses do not contain. An in-place cycle moves a planted foot back at
+    /// this velocity; after `root_motion("extract")` the poses travel themselves, so it is zero.
+    pub fn in_place_velocity(&self) -> Vec3 {
+        match self.root_motion_mode {
+            RootMotionMode::Extract => Vec3::ZERO,
+            _ => self.travel_dir() * self.declared_speed_mps.unwrap_or(0.0),
+        }
+    }
+
+    /// Move this clip and its packed clips by the rigid `by`; see [`crate::RigGraph::turn`].
+    pub fn turn(&mut self, by: &Transform) {
+        self.declared_travel_dir = Some(by.transform_dir(self.travel_dir()));
+        for tr in &mut self.link_tracks {
+            for p in &mut tr.positions {
+                *p = by.transform_point(*p);
+            }
+            for r in &mut tr.rotations {
+                *r = by.rot.mul(*r);
+            }
+        }
+        let cloth = self.cloth_tracks.iter_mut().map(|t| &mut t.frames);
+        for p in cloth.chain(self.groom_tracks.iter_mut().map(|t| &mut t.frames)).flatten().flatten() {
+            *p = by.transform_point(*p);
+        }
+        for c in &mut self.packed_clips {
+            c.turn(by);
         }
     }
 

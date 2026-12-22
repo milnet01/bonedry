@@ -559,6 +559,8 @@ pub fn apply_additive_layer_3d(
 
 /// Apply game-engine root-motion mode (`Extract` bakes world travel onto all links; `InPlace` locks XY drift).
 pub fn apply_root_motion_3d(rig: &RigGraph, clip: &mut Clip, mode: RootMotionMode) {
+    // Read before the mode changes: a clip already extracted has no travel left to add.
+    let velocity = clip.in_place_velocity();
     clip.root_motion_mode = mode;
     let n = clip.num_frames();
     if n == 0 || clip.link_tracks.is_empty() {
@@ -567,18 +569,17 @@ pub fn apply_root_motion_3d(rig: &RigGraph, clip: &mut Clip, mode: RootMotionMod
     match mode {
         RootMotionMode::None => {}
         RootMotionMode::Extract => {
-            let speed = clip.declared_speed_mps.unwrap_or(0.0);
-            if speed.abs() > 1e-6 {
+            if velocity != Vec3::ZERO {
                 for tr in &mut clip.link_tracks {
                     for (fi, pos) in tr.positions.iter_mut().enumerate() {
-                        pos.x += speed * clip.times[fi];
+                        *pos += velocity * clip.times[fi];
                     }
                 }
                 for ct in &mut clip.cloth_tracks {
                     for (fi, frame) in ct.frames.iter_mut().enumerate() {
-                        let dx = speed * clip.times[fi];
+                        let d = velocity * clip.times[fi];
                         for p in frame {
-                            p.x += dx;
+                            *p += d;
                         }
                     }
                 }

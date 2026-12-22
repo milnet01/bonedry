@@ -690,18 +690,8 @@ impl BoneDryEngine {
             }
 
             "root_motion" => {
-                let finalized = self.finalize_val(input);
-                let RuntimeVal::ClipBuilder {
-                    rig,
-                    name,
-                    duration,
-                    fps,
-                    looped,
-                    actuates,
-                    mut clip,
-                    lint_cfg: lc,
-                } = finalized
-                else {
+                let mut val = self.finalize_val(input);
+                let RuntimeVal::ClipBuilder { rig, clip, .. } = &mut val else {
                     return Err("root_motion() must follow a 3D clip stage".into());
                 };
                 let mode = match get_pos_or_kw(&call.args, 0, "mode")
@@ -713,19 +703,10 @@ impl BoneDryEngine {
                     Some("none") => RootMotionMode::None,
                     Some(o) => return Err(format!("invalid root_motion mode '{o}'")),
                 };
-                if let Some(ref mut c) = clip {
-                    apply_root_motion_3d(&rig, c, mode);
+                if let Some(c) = clip {
+                    apply_root_motion_3d(rig, c, mode);
                 }
-                Ok(RuntimeVal::ClipBuilder {
-                    rig,
-                    name,
-                    duration,
-                    fps,
-                    looped,
-                    actuates,
-                    clip,
-                    lint_cfg: lc,
-                })
+                Ok(val)
             }
 
             "event" => {
@@ -1336,18 +1317,8 @@ impl BoneDryEngine {
             }
 
             "foot_lock" => {
-                let finalized = self.finalize_val(input);
-                let RuntimeVal::ClipBuilder {
-                    rig,
-                    name,
-                    duration,
-                    fps,
-                    looped,
-                    actuates,
-                    mut clip,
-                    lint_cfg: lc,
-                } = finalized
-                else {
+                let mut val = self.finalize_val(input);
+                let RuntimeVal::ClipBuilder { rig, clip, .. } = &mut val else {
                     return Err("foot_lock() must follow a 3D clip stage".into());
                 };
                 let thresh = get_kw(&call.args, "thresh")
@@ -1355,53 +1326,25 @@ impl BoneDryEngine {
                     .transpose()?
                     .unwrap_or(0.05)
                     * sc;
-                if let Some(ref mut c) = clip {
-                    apply_foot_lock_3d(&rig, c, thresh);
+                if let Some(c) = clip {
+                    apply_foot_lock_3d(rig, c, thresh);
                 }
-                Ok(RuntimeVal::ClipBuilder {
-                    rig,
-                    name,
-                    duration,
-                    fps,
-                    looped,
-                    actuates,
-                    clip,
-                    lint_cfg: lc,
-                })
+                Ok(val)
             }
 
             "polish_motion" => {
-                let finalized = self.finalize_val(input);
-                let RuntimeVal::ClipBuilder {
-                    rig,
-                    name,
-                    duration,
-                    fps,
-                    looped,
-                    actuates,
-                    mut clip,
-                    lint_cfg: lc,
-                } = finalized
-                else {
+                let mut val = self.finalize_val(input);
+                let RuntimeVal::ClipBuilder { rig, clip, .. } = &mut val else {
                     return Err("polish_motion() must follow a 3D clip stage".into());
                 };
                 let passes = get_pos_or_kw(&call.args, 0, "passes")
                     .map(|v| v.as_f64())
                     .transpose()?
                     .unwrap_or(4.0) as usize;
-                if let Some(ref mut c) = clip {
-                    apply_motion_polish_3d(&rig, c, passes);
+                if let Some(c) = clip {
+                    apply_motion_polish_3d(rig, c, passes);
                 }
-                Ok(RuntimeVal::ClipBuilder {
-                    rig,
-                    name,
-                    duration,
-                    fps,
-                    looped,
-                    actuates,
-                    clip,
-                    lint_cfg: lc,
-                })
+                Ok(val)
             }
 
             "ragdoll_death" => {
