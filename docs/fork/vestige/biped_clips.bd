@@ -1,0 +1,10 @@
+// BONEDRY-0023: tagged sample clips on BoneDry's own generated biped, for Vestige's public repo.
+// Nothing here comes from a third-party model, so the .glb may be redistributed.
+//   bonedry eval --strict --deny-warnings --out biped_clips.glb biped_clips.bd
+// Each clip's tags are in animations[i].extras.bonedry.tags (seconds on that clip's own time axis).
+// 120 Hz keys keep planted feet from sinking between keys (BONEDRY-0013).
+rig = biped_rig("sample_biped", res=32, mode="cor")
+idle = rig | animate(name="idle", duration=2.0, fps=30, loop=true) | idle_breathe(amp=1.0) | tag("idle")
+walk = rig | animate(name="walk", fps=120, loop=true) | walk_cycle(stride=0.9, speed=1.2) | tag("locomotion")
+run = rig | animate(name="run", fps=120, loop=true) | run_cycle(stride=1.25, speed=3.0) | tag("locomotion")
+pack = pack_clips([idle, walk, run])

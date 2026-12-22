@@ -165,6 +165,7 @@ pub const OPERATOR_NAMES: &[&str] = &[
     "strafe_pack",
     "swap_slot",
     "swing_attack",
+    "tag",
     "tendon",
     "transform_constraint",
     "transition",
@@ -267,6 +268,7 @@ Ragdoll, Synced Duels, Facial, Props & Engine Packs:
   blink_cycle(interval=2.6, duration=0.18) | lip_sync("Hold the line!", at=0.05, cps=12)
   event("vfx_slash", at=0.28, value="impact") | hitbox("slash", bone="forearm_R", from=0.18, to=0.35, radius=0.22, damage=30, kind="hitbox"|"hurtbox"|"iframe")
   swap_slot("slot_head", at=0.16, attachment="battle_cry") | root_motion("extract"|"in_place") | pack_clips([slash, idle, walk, run])
+  tag("locomotion"|"idle"|"turning"|"stopping"|"starting"|"jumping"|"do_not_enter", from=0.2, to=0.6)  // .glb motion-matching tags; default whole clip; put it last
   state_machine(entry="idle", transitions=[("idle","run",0.15,"speed>0.5")])
   load_anim("mocap.glb") | load_bvh("walk.bvh", scale=0.01, up="y") | clean_mocap(denoise=2, foot_lock=true, ground_z=0) | retarget(src_clip, foot_lock=true)
   stepped(fps=12, keep_root_smooth=true) | squash_stretch(amount=0.22, at=0.35) | hitstop(at=0.28, frames=3, shake=0.015) | jiggle_bone("chest", stiffness=75, damping=5.5)

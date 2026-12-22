@@ -444,3 +444,113 @@ fn gamedev_foot_lock_custom_equip_ragdoll_death_pair_scene_and_facial() {
     assert!(slots.contains_key("a_slot_eyes"), "expected blink slot swap in 2D pair_scene");
     assert!(slots.contains_key("a_slot_mouth"), "expected lip_sync mouth viseme slot swap in 2D pair_scene");
 }
+
+/// Evaluate `script` in memory and return the glTF JSON of its `.glb`.
+fn eval_glb(script: &str) -> Result<serde_json::Value, String> {
+    let mut engine = BoneDryEngine::new();
+    engine.memory_only = true;
+    engine.eval_script(script, false, &[PathBuf::from("out.glb")], None)?;
+    Ok(parse_glb_json(&engine.take_captured_outputs()[0].bytes))
+}
+
+const TAG_RIG: &str = r#"
+rig = biped_rig("hero", res=16, cor=false)
+idle = rig | animate(name="idle", duration=2.0, fps=30, loop=true) | idle_breathe(amp=1.0)
+"#;
+
+#[test]
+fn packing_a_pack_keeps_its_inner_clips() {
+    let gltf = eval_glb(&format!(
+        "{TAG_RIG}strafe = rig | animate(name=\"strafe\", duration=0.8, fps=30, loop=true) | strafe_pack()\n\
+         pack = pack_clips([idle, strafe])\n"
+    ))
+    .unwrap();
+    let names: Vec<&str> =
+        gltf["animations"].as_array().unwrap().iter().map(|a| a["name"].as_str().unwrap()).collect();
+    assert_eq!(names, ["idle", "strafe_fwd", "strafe_back", "strafe_left", "strafe_right"]);
+
+    let script_2d = r#"
+hero = biped_2d("hero")
+idle = hero | animate(name="idle", duration=1.0, fps=30, loop=true) | idle_breathe()
+run = hero | animate(name="run", duration=0.7, fps=30, loop=true) | run_cycle(speed=3.2)
+walk = hero | animate(name="walk", duration=1.0, fps=30, loop=true) | walk_cycle()
+moves = pack_clips([walk, run])
+pack = pack_clips([idle, moves])
+"#;
+    let mut engine = BoneDryEngine::new();
+    engine.memory_only = true;
+    engine.eval_script(script_2d, false, &[PathBuf::from("out.spine.json")], None).unwrap();
+    let spine: serde_json::Value = serde_json::from_slice(&engine.take_captured_outputs()[0].bytes).unwrap();
+    let anims = spine["animations"].as_object().unwrap();
+    assert!(["idle", "walk", "run"].iter().all(|n| anims.contains_key(*n)), "got {:?}", anims.keys());
+}
+
+#[test]
+fn clip_tags_are_written_into_each_glb_animation() {
+    let gltf = eval_glb(&format!(
+        "{TAG_RIG}{}",
+        r#"
+idle_t = idle | tag("idle") | tag("do_not_enter", from=0.5, to=1.0)
+run = rig | animate(name="run", fps=30, loop=true) | run_cycle(speed=3.0, stride=1.0) | tag("turning", from=0.25, to=0.125)
+strafe = rig | animate(name="strafe", duration=0.8, fps=30, loop=true) | strafe_pack() | tag("locomotion")
+pack = pack_clips([idle_t, run, strafe, idle])
+"#
+    ))
+    .unwrap();
+    let anims = gltf["animations"].as_array().unwrap();
+    assert_eq!(anims.len(), 7);
+    let tags = |i: usize| anims[i]["extras"]["bonedry"]["tags"].clone();
+    // The end of a whole-clip tag must reach the last key as the file stores it (f32),
+    // or an engine reading "end excluded" drops the last frame.
+    let last_key = |i: usize| {
+        let input = anims[i]["samplers"][0]["input"].as_u64().unwrap() as usize;
+        gltf["accessors"][input]["max"][0].as_f64().unwrap()
+    };
+    assert_eq!(
+        tags(0),
+        serde_json::json!([
+            { "tag": "idle", "start": 0.0, "end": last_key(0) },
+            { "tag": "do_not_enter", "start": 0.5, "end": 1.0 }
+        ])
+    );
+    assert_eq!(
+        tags(1),
+        serde_json::json!([
+            { "tag": "turning", "start": 0.25, "end": last_key(1) },
+            { "tag": "turning", "start": 0.0, "end": 0.125 }
+        ]),
+        "a range across the loop seam is written as two ranges"
+    );
+    for i in 2..6 {
+        assert_eq!(
+            tags(i),
+            serde_json::json!([{ "tag": "locomotion", "start": 0.0, "end": last_key(i) }]),
+            "tag() on a pack covers every clip whole"
+        );
+    }
+    assert!(anims[6].get("extras").is_none(), "an untagged clip gains no extras");
+}
+
+#[test]
+fn a_tag_that_would_mean_nothing_is_refused() {
+    for (stage, want) in [
+        (r#"tag("dancing")"#, "unknown tag 'dancing'"),
+        (r#"tag("turning", from=2.5)"#, "from=2.5 is outside"),
+        (r#"tag("turning", from=-0.1)"#, "from=-0.1 is outside"),
+        (r#"tag("turning", from=0.5, to=0.5)"#, "covers no time"),
+        (r#"tag("turning", to=-1)"#, "to=-1 is before"),
+        (r#"tag("turning", to=sqrt(-1))"#, "not a finite number"),
+        (r#"tag("turning", start=0.2, end=0.6)"#, "takes one name"),
+        (r#"tag("turning", 0.2, 0.6)"#, "takes one name"),
+    ] {
+        let err = eval_glb(&format!("{TAG_RIG}out = idle | {stage}\n")).unwrap_err();
+        assert!(err.contains(want), "{stage}: {err}");
+    }
+    let one_shot = "slash = rig | animate(name=\"s\", duration=0.6, fps=30) | swing_attack() | tag(\"turning\", from=0.4, to=0.2)\n";
+    let err = eval_glb(&format!("{TAG_RIG}{one_shot}")).unwrap_err();
+    assert!(err.contains("does not loop"), "{err}");
+    let err = eval_glb(&format!("{TAG_RIG}p = pack_clips([idle, idle]) | tag(\"idle\", from=0.1)\n")).unwrap_err();
+    assert!(err.contains("before pack_clips()"), "{err}");
+    let err = eval_glb(&format!("{TAG_RIG}p = rig | animate(name=\"a\") | tag(\"idle\")\n")).unwrap_err();
+    assert!(err.contains("must follow"), "{err}");
+}

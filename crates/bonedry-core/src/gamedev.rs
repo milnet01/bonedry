@@ -39,6 +39,19 @@ pub struct AnimEvent {
     pub value: Option<String>,
 }
 
+/// Names an engine's motion-matching search accepts in a [`ClipTag`].
+pub const CLIP_TAG_NAMES: [&str; 7] =
+    ["locomotion", "idle", "turning", "stopping", "starting", "jumping", "do_not_enter"];
+
+/// A labelled time range of a clip, for an engine's motion-matching search.
+/// `start` is included; `end` is excluded unless it reaches the clip's last key.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ClipTag {
+    pub tag: String,
+    pub start: f64,
+    pub end: f64,
+}
+
 /// Gameplay collision window kind for combat animations.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]

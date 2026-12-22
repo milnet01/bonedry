@@ -1377,6 +1377,7 @@ pub fn resolve_clip_collisions(
     // Reconstruct exact FK Clip + measure final clearance
     let mut out = Clip::new(clip.name.clone(), clip.duration, clip.fps, clip.looped);
     out.times = clip.times.clone();
+    out.tags = clip.tags.clone();
     let mut tracks: Vec<LinkTrack> = rig
         .links
         .iter()

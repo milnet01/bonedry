@@ -836,6 +836,15 @@ pub fn export_glb_bytes(rig: &RigGraph, clip: Option<&Clip>) -> Result<Vec<u8>, 
                     }
                 });
             }
+            if !c.tags.is_empty() {
+                // f32 like the time keys, so a tag ending on the last key reaches it exactly.
+                let tags: Vec<Value> = c
+                    .tags
+                    .iter()
+                    .map(|t| json!({ "tag": t.tag, "start": t.start as f32, "end": t.end as f32 }))
+                    .collect();
+                anim_json["extras"]["bonedry"]["tags"] = json!(tags);
+            }
             animations.push(anim_json);
         }
     }

@@ -85,6 +85,7 @@ pub fn retarget_clip_3d(
     let mut out = Clip::new(name, src_clip.duration, src_clip.fps, src_clip.looped);
     out.times = src_clip.times.clone();
     out.events = src_clip.events.clone();
+    out.tags = src_clip.tags.clone();
     out.root_motion_mode = src_clip.root_motion_mode;
 
     let nf = out.times.len();

@@ -1137,8 +1137,11 @@ pub(crate) fn eval_gamedev_call_2d(
                 return Err("pack_clips(): at least one clip is required".into());
             }
             let (rig, mut primary, lc) = gathered.remove(0);
-            for (_, extra, _) in gathered {
+            // Keep packs one level deep: export and lint read only that far.
+            for (_, mut extra, _) in gathered {
+                let inner = std::mem::take(&mut extra.packed_clips);
                 primary.packed_clips.push(extra);
+                primary.packed_clips.extend(inner);
             }
             let pname = primary.name.clone();
             let pdur = primary.duration;

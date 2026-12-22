@@ -1,6 +1,7 @@
 use crate::cloth::{ClothTrack3D, GroomTrack3D};
 use crate::gamedev::{
-    AnimEvent, FacialTrack, HitboxWindow3D, RootMotionMode, SmearArc3D, StateMachineSpec,
+    AnimEvent, ClipTag, FacialTrack, HitboxWindow3D, RootMotionMode, SmearArc3D, StateMachineSpec,
+    CLIP_TAG_NAMES,
 };
 use crate::math::{Aabb, Quat, Transform, Vec3};
 use crate::rig::{JointId, LinkId, RigGraph};
@@ -52,6 +53,9 @@ pub struct Clip {
     pub hitboxes: Vec<HitboxWindow3D>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub smear_arcs: Vec<SmearArc3D>,
+    /// Labelled time ranges for motion matching, exported in glTF `extras.bonedry.tags`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<ClipTag>,
     #[serde(default)]
     pub root_motion_mode: RootMotionMode,
     /// Additional clips bundled via `pack_clips([...])` for multi-clip engine export.
@@ -91,6 +95,7 @@ impl Clip {
             events: Vec::new(),
             hitboxes: Vec::new(),
             smear_arcs: Vec::new(),
+            tags: Vec::new(),
             root_motion_mode: RootMotionMode::None,
             packed_clips: Vec::new(),
             state_machine: None,
@@ -112,6 +117,44 @@ impl Clip {
             out.push(c);
         }
         out
+    }
+
+    /// Tag `[from, to)` of this clip, by default all of it. On a looping clip `from` may be
+    /// later than `to`: the range then crosses the loop's seam and is stored as two.
+    pub fn add_tag(&mut self, tag: &str, from: Option<f64>, to: Option<f64>) -> Result<(), String> {
+        if !CLIP_TAG_NAMES.contains(&tag) {
+            return Err(format!("unknown tag '{tag}' (expected {})", CLIP_TAG_NAMES.join(", ")));
+        }
+        let (Some(&first), Some(&last)) = (self.times.first(), self.times.last()) else {
+            return Err(format!("clip '{}' has no frames to tag", self.name));
+        };
+        if to.is_some_and(|t| !t.is_finite()) {
+            return Err("to= is not a finite number".into());
+        }
+        let start = from.unwrap_or(first);
+        let end = to.unwrap_or(last).min(last);
+        if !(first..last).contains(&start) {
+            return Err(format!("from={start} is outside clip '{}' ({first}..{last} s)", self.name));
+        }
+        if end < first {
+            return Err(format!("to={end} is before clip '{}' starts ({first} s)", self.name));
+        }
+        if start == end {
+            return Err(format!("from={start}, to={end} covers no time"));
+        }
+        if start > end && !self.looped {
+            return Err(format!("from={start} is after to={end}, and clip '{}' does not loop", self.name));
+        }
+        let mut push = |start, end| self.tags.push(ClipTag { tag: tag.to_string(), start, end });
+        if start < end {
+            push(start, end);
+        } else {
+            push(start, last);
+            if first < end {
+                push(first, end);
+            }
+        }
+        Ok(())
     }
 
     pub fn sample_link_pose(&self, link_id: LinkId, t: f64) -> Option<Transform> {

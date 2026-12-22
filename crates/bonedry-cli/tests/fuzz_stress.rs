@@ -538,6 +538,7 @@ fn fuzz_swept_ccd_against_dense_substep_ground_truth() {
             events: Vec::new(),
             hitboxes: Vec::new(),
             smear_arcs: Vec::new(),
+            tags: Vec::new(),
             root_motion_mode: bonedry_core::RootMotionMode::None,
             packed_clips: Vec::new(),
             state_machine: None,

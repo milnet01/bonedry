@@ -36,6 +36,7 @@ pub(crate) fn is_gamedev_3d_op(name: &str) -> bool {
             | "additive_layer"
             | "root_motion"
             | "event"
+            | "tag"
             | "hitbox"
             | "pack_clips"
             | "look_at"
@@ -772,6 +773,46 @@ impl BoneDryEngine {
                 })
             }
 
+            "tag" => {
+                let RuntimeVal::ClipBuilder {
+                    rig,
+                    name,
+                    duration,
+                    fps,
+                    looped,
+                    actuates,
+                    clip: Some(mut clip),
+                    lint_cfg,
+                } = self.finalize_val(input)
+                else {
+                    return Err("tag() must follow a 3D motion stage such as walk_cycle()".into());
+                };
+                let tag = get_pos_or_kw(&call.args, 0, "name").ok_or("tag() requires a tag name")?.as_str()?;
+                let from = get_kw(&call.args, "from").map(|v| v.as_f64()).transpose()?;
+                let to = get_kw(&call.args, "to").map(|v| v.as_f64()).transpose()?;
+                // An ignored argument would silently tag the whole clip.
+                if call.args.len() != 1 + usize::from(from.is_some()) + usize::from(to.is_some()) {
+                    return Err("tag() takes one name, and from=<seconds> and to=<seconds>".into());
+                }
+                if !clip.packed_clips.is_empty() && (from.is_some() || to.is_some()) {
+                    return Err("tag(): use from/to on each clip before pack_clips(); on a pack, tag() covers every clip whole".into());
+                }
+                for c in &mut clip.packed_clips {
+                    c.add_tag(tag, None, None).map_err(|e| format!("tag(): {e}"))?;
+                }
+                clip.add_tag(tag, from, to).map_err(|e| format!("tag(): {e}"))?;
+                Ok(RuntimeVal::ClipBuilder {
+                    rig,
+                    name,
+                    duration,
+                    fps,
+                    looped,
+                    actuates,
+                    clip: Some(clip),
+                    lint_cfg,
+                })
+            }
+
             "hitbox" => {
                 let finalized = self.finalize_val(input);
                 let RuntimeVal::ClipBuilder {
@@ -887,8 +928,11 @@ impl BoneDryEngine {
                     return Err("pack_clips(): at least one clip is required".into());
                 }
                 let (rig, mut primary, lc) = gathered.remove(0);
-                for (_, extra, _) in gathered {
+                // Keep packs one level deep: export and lint read only that far.
+                for (_, mut extra, _) in gathered {
+                    let inner = std::mem::take(&mut extra.packed_clips);
                     primary.packed_clips.push(extra);
+                    primary.packed_clips.extend(inner);
                 }
                 let pname = primary.name.clone();
                 let pdur = primary.duration;

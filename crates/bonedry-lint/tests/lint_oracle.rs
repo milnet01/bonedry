@@ -115,6 +115,7 @@ fn rotational_conservative_advancement_catches_midframe_tunneling_collision() {
         events: Vec::new(),
         hitboxes: Vec::new(),
         smear_arcs: Vec::new(),
+        tags: Vec::new(),
         root_motion_mode: bonedry_core::RootMotionMode::None,
         packed_clips: Vec::new(),
         state_machine: None,

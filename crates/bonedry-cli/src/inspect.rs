@@ -241,6 +241,7 @@ impl BoneDryEngine {
                     "frames": c.num_frames(),
                     "events": c.events.len(),
                     "hitboxes": c.hitboxes.len(),
+                    "tags": c.tags.len(),
                     "packed_clips": c.packed_clips.len(),
                     "looped": c.looped,
                     "max_loop_residual_m": c.max_loop_residual_m
