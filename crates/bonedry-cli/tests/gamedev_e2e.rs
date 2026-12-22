@@ -393,8 +393,8 @@ fn gamedev_foot_lock_custom_equip_ragdoll_death_pair_scene_and_facial() {
             .as_array()
             .unwrap()
             .iter()
-            .any(|m| m["extras"]["targetNames"] == serde_json::json!(["blink", "jaw_open", "smile"])),
-        "expected glTF 2.0 facial morph targetNames [blink, jaw_open, smile]"
+            .any(|m| m["extras"]["targetNames"] == serde_json::json!(FACE_SHAPES)),
+        "expected glTF 2.0 facial morph targetNames {FACE_SHAPES:?}"
     );
     assert!(
         c_gltf["animations"][0]["channels"]
@@ -553,4 +553,131 @@ fn a_tag_that_would_mean_nothing_is_refused() {
     assert!(err.contains("before pack_clips()"), "{err}");
     let err = eval_glb(&format!("{TAG_RIG}p = rig | animate(name=\"a\") | tag(\"idle\")\n")).unwrap_err();
     assert!(err.contains("must follow"), "{err}");
+}
+
+/// Read accessor `i` of a `.glb` as f32 rows of `width`.
+fn read_f32(glb: &[u8], gltf: &serde_json::Value, i: &serde_json::Value, width: usize) -> Vec<Vec<f32>> {
+    let acc = &gltf["accessors"][i.as_u64().unwrap() as usize];
+    let view = &gltf["bufferViews"][acc["bufferView"].as_u64().unwrap() as usize];
+    let json_len = u32::from_le_bytes(glb[12..16].try_into().unwrap()) as usize;
+    let start = 28 + json_len + view["byteOffset"].as_u64().unwrap() as usize;
+    let count = acc["count"].as_u64().unwrap() as usize;
+    glb[start..start + count * width * 4]
+        .chunks(4 * width)
+        .map(|row| row.chunks(4).map(|b| f32::from_le_bytes(b.try_into().unwrap())).collect())
+        .collect()
+}
+
+const FACE_SHAPES: [&str; 5] = ["eyeBlinkLeft", "eyeBlinkRight", "jawOpen", "mouthSmileLeft", "mouthSmileRight"];
+
+const FACE: &str = r#"face(eyes=[(0.087, 0.05, 1.635), (0.087, -0.05, 1.635)], eye_size=(0.05, 0.03), mouth=(0.1, 0.0, 1.55), mouth_size=(0.06, 0.02))"#;
+
+#[test]
+fn marked_face_moves_only_the_face_and_follows_the_blink() {
+    let script = format!(
+        "rig = biped_rig(\"hero\", res=16, cor=false) | {FACE} | scale_rig(2.0)\n\
+         clip = rig | animate(name=\"talk\", duration=1.0, fps=30, loop=true) | idle_breathe() \
+         | blink_cycle(interval=1.0, duration=0.2, phase=0.9) | lip_sync(\"aaa\", at=0.3)\n"
+    );
+    let mut engine = BoneDryEngine::new();
+    engine.memory_only = true;
+    let out = engine.eval_script(&script, false, &[PathBuf::from("out.glb")], None).unwrap();
+    assert!(!format!("{:?}", out.lint).contains("FACE_NOT_MARKED"));
+    let glb = engine.take_captured_outputs().remove(0).bytes;
+    let gltf = parse_glb_json(&glb);
+
+    let mesh_i = gltf["meshes"].as_array().unwrap().iter().position(|m| m.get("weights").is_some()).unwrap();
+    let mesh = &gltf["meshes"][mesh_i];
+    assert_eq!(mesh["extras"]["targetNames"], serde_json::json!(FACE_SHAPES));
+    let prim = &mesh["primitives"][0];
+    let rest = read_f32(&glb, &gltf, &prim["attributes"]["POSITION"], 3);
+    for (t, name) in FACE_SHAPES.iter().enumerate() {
+        let offsets = read_f32(&glb, &gltf, &prim["targets"][t]["POSITION"], 3);
+        let moved: Vec<usize> = (0..rest.len()).filter(|&i| offsets[i].iter().any(|v| v.abs() > 1e-6)).collect();
+        assert!(!moved.is_empty(), "{name} moves nothing");
+        // glTF is Y-up; the figure is twice its usual size, so its head starts at 2.8 m.
+        assert!(moved.iter().all(|&i| rest[i][1] > 2.8), "{name} moves something below the head");
+        let normals = read_f32(&glb, &gltf, &prim["targets"][t]["NORMAL"], 3);
+        assert_eq!(normals.len(), rest.len());
+        assert!(normals.iter().any(|n| n.iter().any(|v| v.abs() > 1e-4)), "{name} leaves the light as it was");
+    }
+    // The left eye is on the character's left: +Y in BoneDry, -Z in glTF.
+    let left = read_f32(&glb, &gltf, &prim["targets"][0]["POSITION"], 3);
+    assert!((0..rest.len()).filter(|&i| left[i][1].abs() > 1e-6).all(|i| rest[i][2] < 0.0));
+    // An eye's centre vertex drops to the lid line: 0.4 of the half opening, doubled by scale_rig.
+    let blink = read_f32(&glb, &gltf, &prim["targets"][0]["POSITION"], 3);
+    let drop = blink.iter().map(|o| o[1]).fold(0.0, f32::min);
+    assert!((drop + 0.012).abs() < 0.0015, "blink lowers the eye's middle by {drop}");
+
+    let anim = &gltf["animations"][0];
+    let channel = anim["channels"].as_array().unwrap().iter().find(|c| c["target"]["path"] == "weights").unwrap();
+    let node = channel["target"]["node"].as_u64().unwrap() as usize;
+    assert_eq!(gltf["nodes"][node]["mesh"], mesh_i, "the weights drive the mesh with the shapes");
+    let sampler = &anim["samplers"][channel["sampler"].as_u64().unwrap() as usize];
+    let weights = read_f32(&glb, &gltf, &sampler["output"], 1);
+    assert_eq!(weights.len(), 31 * 5);
+    let peak = |t: usize| weights.iter().skip(t).step_by(5).map(|w| w[0]).fold(0.0, f32::max);
+    assert!(peak(0) > 0.8 && peak(0) == peak(1), "blink {} and {}", peak(0), peak(1));
+    assert!(peak(2) > 0.5 && peak(3) > 0.1 && peak(3) == peak(4), "jaw {} smile {}", peak(2), peak(3));
+}
+
+#[test]
+fn an_unmarked_face_gets_no_shapes_and_a_warning() {
+    let clip = r#"clip = rig | animate(name="b", duration=1.0, fps=30, loop=true) | idle_breathe() | blink_cycle(interval=0.5) | lip_sync("a")"#;
+    let mut engine = BoneDryEngine::new();
+    engine.memory_only = true;
+    let script = format!("rig = biped_rig(\"hero\", res=16, cor=false)\n{clip}\n");
+    let out = engine.eval_script(&script, false, &[PathBuf::from("out.glb")], None).unwrap();
+    let lint = format!("{:?}", out.lint);
+    assert!(lint.contains("mark the eyes") && lint.contains("mark the mouth"), "got {lint}");
+    let gltf = parse_glb_json(&engine.take_captured_outputs()[0].bytes);
+
+    let eyes_only = r#"face(eyes=[(0.087, 0.05, 1.635)], eye_size=(0.05, 0.03))"#;
+    let script = format!("rig = biped_rig(\"hero\", res=16, cor=false) | {eyes_only}\n{clip}\n");
+    let lint = format!("{:?}", BoneDryEngine::new().eval_script(&script, false, &[], None).unwrap().lint);
+    assert!(!lint.contains("mark the eyes") && lint.contains("mark the mouth"), "got {lint}");
+    assert!(gltf["meshes"].as_array().unwrap().iter().all(|m| m.get("weights").is_none()));
+}
+
+#[test]
+fn face_marks_that_miss_the_mesh_are_refused() {
+    for (face, want) in [
+        ("face()", "requires eyes"),
+        ("face(eyes=[(0.1, 0.05, 1.6)])", "requires eye_size"),
+        ("face(mouth=(0.1, 0, 1.55), mouth_size=(0.06, 0))", "above zero"),
+        ("face(eyes=[(0.087, 0.05, 1.635), (0.9, 0, 1.6)], eye_size=(0.05, 0.03))", "no mesh vertex near eye 2"),
+        ("face(mouth=(0.1, 0, 2.55), mouth_size=(0.06, 0.02))", "no mesh vertex below the mouth"),
+    ] {
+        let err = eval_glb(&format!("rig = biped_rig(\"h\", res=16, cor=false) | {face}\n")).unwrap_err();
+        assert!(err.contains(want), "{face}: {err}");
+    }
+}
+
+#[test]
+fn a_travelling_walk_passes_the_foot_slide_check_and_carries_the_hips() {
+    let script = r#"
+rig = biped_rig("hero", res=16, cor=false)
+walk = rig | animate(name="walk", fps=120, loop=true) | walk_cycle(stride=0.9, speed=1.2) | root_motion("extract")
+"#;
+    let mut engine = BoneDryEngine::new();
+    engine.memory_only = true;
+    let out = engine.eval_script(script, false, &[PathBuf::from("out.glb")], None).unwrap();
+    assert!(!format!("{:?}", out.lint).contains("FOOT_SLIDE"), "a planted foot stands still: {:?}", out.lint);
+    let walk_2d = r#"
+hero = biped_2d("hero")
+walk = hero | animate(name="walk", duration=1.0, fps=60, loop=true) | walk_cycle() | root_motion("extract")
+"#;
+    let lint = BoneDryEngine::new().eval_script(walk_2d, false, &[], None).unwrap().lint;
+    assert!(!format!("{lint:?}").contains("FOOT_SLIDE"), "2D: {lint:?}");
+
+    let glb = engine.take_captured_outputs().remove(0).bytes;
+    let gltf = parse_glb_json(&glb);
+    let pelvis = gltf["nodes"].as_array().unwrap().iter().position(|n| n["name"] == "pelvis").unwrap();
+    let anim = &gltf["animations"][0];
+    let hips = anim["channels"].as_array().unwrap().iter()
+        .find(|c| c["target"]["node"] == pelvis && c["target"]["path"] == "translation").unwrap();
+    let sampler = &anim["samplers"][hips["sampler"].as_u64().unwrap() as usize];
+    let keys = read_f32(&glb, &gltf, &sampler["output"], 3);
+    let travel = keys.last().unwrap()[0] - keys[0][0];
+    assert!((travel - 0.9).abs() < 1e-3, "one stride moves the hips {travel} m, not 0.9");
 }

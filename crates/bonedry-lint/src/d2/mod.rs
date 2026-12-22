@@ -5,8 +5,8 @@ use crate::{merge_pack_reports, LintConfig};
 use bonedry_bind::deform_skinned_mesh_2d;
 use bonedry_core::d2::angle_diff;
 use bonedry_core::{
-    Clip2D, JointKind2D, LinkId, LintIssue, LintReport, LintRuleAddon, LintSeverity, Rig2D, Rot2,
-    SweptCollision, Transform2D, Vec2, Vec3,
+    Clip2D, JointKind2D, LinkId, LintIssue, LintReport, LintRuleAddon, LintSeverity, Rig2D,
+    RootMotionMode, Rot2, SweptCollision, Transform2D, Vec2, Vec3,
 };
 use bonedry_solve::{link_pair_distance_2d, ColliderSet2D};
 use std::f64::consts::PI;
@@ -278,7 +278,11 @@ fn check_organic_and_skinning_2d(
 
     // 1. Travel-cancelled 2D foot slide (locomotion clips only; skip on free-fall physics simulations)
     if cfg.check_foot_slide && !c.is_physics_sim {
-        let travel_vx = c.declared_speed_mps.unwrap_or(0.0);
+        // root_motion("extract") has already moved the clip, so there it must stand still.
+        let travel_vx = match c.root_motion_mode {
+            RootMotionMode::Extract => 0.0,
+            _ => c.declared_speed_mps.unwrap_or(0.0),
+        };
         let foot_links: Vec<LinkId> = rig
             .links
             .iter()

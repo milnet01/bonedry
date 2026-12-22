@@ -94,7 +94,7 @@ Models had **zero pretraining exposure** to `BoneDry-Pipe` (given only `bonedry 
 ### Multi-Character Synced Duels, Ragdoll Collapse & Facial Animation
 
 - Compose multi-character scenes with `pair_scene(..., sync_hitbox=true)` so Character B's velocity-matched XPBD `ragdoll_death(...)` collapse triggers automatically at Character A's exact active weapon hitbox timestamp — in both 3D and 2D (including mirrored facing-left rigs).
-- Author procedural facial animation with `blink_cycle(...)` and `lip_sync("For honor!", ...)` exporting to glTF 2.0 facial morph targets (3D) and viseme slot swaps (2D), alongside `cloth_hair` XPBD ponytails.
+- Author procedural facial animation with `blink_cycle(...)` and `lip_sync("For honor!", ...)` exporting to glTF 2.0 facial morph targets (3D, on the eye and mouth areas `face(...)` marks) and viseme slot swaps (2D), alongside `cloth_hair` XPBD ponytails.
 
 <p align="center">
   <img src="assets/readme_synced_duels.png" alt="BoneDry 3D & 2D Multi-Character Synced Duels with Velocity-Matched Ragdoll Collapse and Facial Visemes" width="100%" />

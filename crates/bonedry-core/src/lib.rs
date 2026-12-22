@@ -4,6 +4,7 @@ pub mod cloth;
 pub mod d2;
 pub mod dsl;
 pub mod dsl_spec;
+pub mod face;
 pub mod gamedev;
 pub mod math;
 pub mod mesh;
@@ -18,6 +19,7 @@ pub use clip::{Clip, JointTrack, LinkTrack};
 pub use cloth::{
     ClothGarment3D, ClothMaterial, ClothPin3D, ClothTrack3D, GroomCurves3D, GroomTrack3D,
 };
+pub use face::FaceMarks;
 pub use gamedev::{
     AnimEvent, ClipTag, EquippedProp2D, EquippedProp3D, FacialTrack, HitboxKind, HitboxWindow2D,
     HitboxWindow3D, RootMotionMode, SlotSwap2D, SmearArc2D, SmearArc3D, Socket2D, Socket3D,
@@ -31,7 +33,7 @@ pub use d2::{
     TransformConstraint2D, Vec2,
 };
 pub use math::{Aabb, DMat, Mat3, Quat, ThinSvd, Transform, Vec3};
-pub use mesh::{Axis, MaterialPbr, TriMesh};
+pub use mesh::{Axis, MaterialPbr, MorphTarget, TriMesh};
 pub use rig::{
     ActuatorSpec, DeformMode, EqualityConstraint, Joint, JointId, JointKind, Link, LinkId,
     MassProperties, PistonSpec, RigGraph, SkinBinding, SkinnedMesh, TendonSpec,

@@ -198,7 +198,7 @@ pub struct StateMachineSpec {
 }
 
 /// Per-frame procedural facial animation track (blinks, jaw/viseme lip-sync, expression).
-/// Exported as glTF 2.0 morph targets (`blink`, `jaw_open`, `smile`) in 3D and `SlotSwap2D` + live face overlays in 2D.
+/// Drives the morph targets a 3D mesh gets from [`crate::face::FaceMarks`], and `SlotSwap2D` + live face overlays in 2D.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct FacialTrack {
     /// Per-frame eye-blink closure weight in `[0.0, 1.0]`.

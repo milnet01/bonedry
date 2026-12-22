@@ -75,6 +75,7 @@ pub const OPERATOR_NAMES: &[&str] = &[
     "explode",
     "export",
     "extrude_3d",
+    "face",
     "foot_lock",
     "gear_couple",
     "groom_curves",
@@ -265,6 +266,7 @@ Combat, Layering, Traversal & Cleanliness:
 Ragdoll, Synced Duels, Facial, Props & Engine Packs:
   ragdoll_death(at=0.15, duration=0.85, impulse=(-3.0,0.2,1.5))
   pair_scene(clip_a, clip_b, offset_a=(-0.6,0,0), yaw_a=0, offset_b=(0.7,0,0), yaw_b=180, sync_hitbox=true)
+  face(eyes=[(x,y,z),(x,y,z)], eye_size=(w,h), mouth=(x,y,z), mouth_size=(w,drop), forward=(1,0,0))  // 3D: after bind_skin; gives the mesh the shapes blink_cycle/lip_sync drive
   blink_cycle(interval=2.6, duration=0.18) | lip_sync("Hold the line!", at=0.05, cps=12)
   event("vfx_slash", at=0.28, value="impact") | hitbox("slash", bone="forearm_R", from=0.18, to=0.35, radius=0.22, damage=30, kind="hitbox"|"hurtbox"|"iframe")
   swap_slot("slot_head", at=0.16, attachment="battle_cry") | root_motion("extract"|"in_place") | pack_clips([slash, idle, walk, run])

@@ -39,6 +39,13 @@ impl Default for MaterialPbr {
     }
 }
 
+/// A named shape a mesh can blend towards: one offset per vertex, in the mesh's own space.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct MorphTarget {
+    pub name: String,
+    pub offsets: Vec<Vec3>,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct TriMesh {
     pub name: String,
@@ -46,9 +53,19 @@ pub struct TriMesh {
     pub normals: Vec<Vec3>,
     pub indices: Vec<[u32; 3]>,
     pub material: MaterialPbr,
+    /// Shapes written as glTF morph targets.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub morphs: Vec<MorphTarget>,
 }
 
 impl TriMesh {
+    /// Scale the mesh and its morph shapes about its origin.
+    pub fn scale_by(&mut self, factor: f64) {
+        for p in self.positions.iter_mut().chain(self.morphs.iter_mut().flat_map(|m| &mut m.offsets)) {
+            *p *= factor;
+        }
+    }
+
     pub fn new(name: impl Into<String>, positions: Vec<Vec3>, indices: Vec<[u32; 3]>) -> Self {
         let mut mesh = Self {
             name: name.into(),
@@ -56,6 +73,7 @@ impl TriMesh {
             normals: Vec::new(),
             indices,
             material: MaterialPbr::default(),
+            morphs: Vec::new(),
         };
         mesh.recompute_normals();
         mesh
@@ -133,19 +151,17 @@ impl TriMesh {
     }
 
     pub fn transformed(&self, tf: &Transform) -> Self {
-        let positions = self.positions.iter().map(|&p| tf.transform_point(p)).collect();
-        let normals = self
-            .normals
-            .iter()
-            .map(|&n| tf.transform_dir(n).normalize_or_zero())
-            .collect();
-        Self {
-            name: self.name.clone(),
-            positions,
-            normals,
-            indices: self.indices.clone(),
-            material: self.material.clone(),
+        let mut out = self.clone();
+        for p in &mut out.positions {
+            *p = tf.transform_point(*p);
         }
+        for n in &mut out.normals {
+            *n = tf.transform_dir(*n).normalize_or_zero();
+        }
+        for o in out.morphs.iter_mut().flat_map(|m| &mut m.offsets) {
+            *o = tf.transform_dir(o.comp_mul(tf.scale));
+        }
+        out
     }
 
     /// Watertight box centered at origin with dimensions `(sx, sy, sz)`.

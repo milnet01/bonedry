@@ -5,7 +5,7 @@ pub mod organic;
 pub mod smoothness;
 pub mod swept_ccd;
 
-use bonedry_core::{Clip, LintReport, LintRuleAddon, RigGraph};
+use bonedry_core::{Clip, LintIssue, LintReport, LintRuleAddon, LintSeverity, RigGraph};
 
 #[derive(Debug, Clone)]
 pub struct LintConfig {
@@ -101,6 +101,24 @@ fn lint_one_clip(
     if let Some(c) = clip {
         if cfg.check_hygiene {
             report.merge(hygiene::check_track_hygiene(c));
+            if let Some(fac) = &c.facial {
+                let tracks = [
+                    (&fac.blink_weights, "eyeBlink", "blink_cycle moves nothing: mark the eyes with face()"),
+                    (&fac.jaw_open, "jawOpen", "lip_sync moves nothing: mark the mouth with face()"),
+                ];
+                for (weights, shape, message) in tracks {
+                    if weights.iter().any(|&w| w > 0.0) && !rig.has_face_shape(shape) {
+                        report.push(LintIssue {
+                            severity: LintSeverity::Warning,
+                            code: "FACE_NOT_MARKED".into(),
+                            message: message.into(),
+                            time_range: None,
+                            links: Vec::new(),
+                            contact_point: None,
+                        });
+                    }
+                }
+            }
         }
         if cfg.check_loops || cfg.check_ldlj || cfg.check_joint_limits {
             report.merge(smoothness::check_smoothness_and_limits(rig, c, cfg));

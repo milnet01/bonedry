@@ -1,0 +1,7 @@
+// BONEDRY-0007: blink and lip-sync on BoneDry's generated biped, for Vestige to load.
+// The biped's head is a plain capsule with few vertices, so this shows the format working,
+// not a good-looking face.
+//   bonedry eval --strict --deny-warnings --out biped_face.glb biped_face.bd
+rig = biped_rig("face_biped", res=32, mode="cor")
+  | face(eyes=[(0.087, 0.05, 1.635), (0.087, -0.05, 1.635)], eye_size=(0.05, 0.03), mouth=(0.1, 0.0, 1.55), mouth_size=(0.06, 0.02))
+talk = rig | animate(name="talk", duration=2.0, fps=30, loop=true) | idle_breathe(amp=1.0) | blink_cycle(interval=2.0, duration=0.18, phase=1.0) | lip_sync("hello there", at=0.3, cps=10)

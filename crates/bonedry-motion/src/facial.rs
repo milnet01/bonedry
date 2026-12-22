@@ -87,7 +87,7 @@ pub fn apply_blink_cycle_3d(clip: &mut Clip, interval_s: f64, blink_dur_s: f64, 
     fill_blinks(fac, &clip.times, interval_s, blink_dur_s, phase_s);
 }
 
-/// Apply text-driven viseme lip-sync to a 3D `Clip` (exported as glTF `jaw_open`/`smile` morphs).
+/// Apply text-driven viseme lip-sync to a 3D `Clip` (exported as glTF `jawOpen` and `mouthSmile*` weights).
 pub fn apply_lip_sync_3d(clip: &mut Clip, text: &str, start_time: f64, chars_per_sec: f64) {
     let nf = clip.num_frames();
     let fac = ensure_facial(&mut clip.facial, nf);

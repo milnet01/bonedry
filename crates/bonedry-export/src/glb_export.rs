@@ -1,6 +1,6 @@
 use crate::coords::{z_up_to_gltf_quat, z_up_to_gltf_transform, z_up_to_gltf_vec3};
 use bonedry_core::{
-    Clip, ExportArtifact, ExportContext, ExporterAddon, LinkTrack, Quat, RigGraph, Transform, Vec3,
+    Clip, ExportArtifact, ExportContext, ExporterAddon, LinkTrack, MaterialPbr, Quat, RigGraph, Transform, TriMesh, Vec3,
 };
 use serde_json::{json, Value};
 
@@ -252,6 +252,57 @@ fn track_world(track: Option<&LinkTrack>, rest: Transform, f: usize) -> Transfor
     }
 }
 
+/// Write `mesh`'s vertices; returns the POSITION and NORMAL accessors.
+fn push_vertices(bin: &mut BinBuilder, mesh: &TriMesh) -> (usize, usize) {
+    let pos: Vec<[f32; 3]> = mesh.positions.iter().map(|&p| z_up_to_gltf_vec3(p).to_f32_array()).collect();
+    let nrm: Vec<[f32; 3]> =
+        mesh.normals.iter().map(|&n| z_up_to_gltf_vec3(n).normalize_or_zero().to_f32_array()).collect();
+    (bin.push_vec3_f32(&pos, Some(34962), true), bin.push_vec3_f32(&nrm, Some(34962), false))
+}
+
+fn material_json(m: &MaterialPbr) -> Value {
+    json!({
+        "name": m.name,
+        "pbrMetallicRoughness": {
+            "baseColorFactor": m.base_color,
+            "metallicFactor": m.metallic,
+            "roughnessFactor": m.roughness
+        }
+    })
+}
+
+/// Per-vertex change of `rest`'s normals when `offsets` are applied, so light follows the shape.
+/// Where a shape flattens the skin (a shut eye) the new normal means nothing and is left out.
+fn normal_offsets(rest: &TriMesh, offsets: &[Vec3]) -> Vec<Vec3> {
+    let moved = rest.positions.iter().zip(offsets).map(|(&p, &o)| p + o).collect();
+    let bent = TriMesh::new("", moved, rest.indices.clone());
+    let change = |(&a, &b): (&Vec3, &Vec3)| if a.dot(b) > 0.2 { b - a } else { Vec3::ZERO };
+    rest.normals.iter().zip(&bent.normals).map(change).collect()
+}
+
+/// Write `src`'s morph shapes into glTF mesh `mesh`, all at weight 0. Returns whether it has any.
+fn add_morph_targets(bin: &mut BinBuilder, mesh: &mut Value, src: &TriMesh) -> bool {
+    if src.morphs.is_empty() {
+        return false;
+    }
+    // Normals worked out the same way for both, so only the shape makes a difference.
+    let rest = TriMesh::new("", src.positions.clone(), src.indices.clone());
+    let mut push = |offsets: &[Vec3], minmax| {
+        let rows: Vec<[f32; 3]> = offsets.iter().map(|&o| z_up_to_gltf_vec3(o).to_f32_array()).collect();
+        bin.push_vec3_f32(&rows, Some(34962), minmax)
+    };
+    let targets: Vec<Value> = src
+        .morphs
+        .iter()
+        .map(|m| json!({ "POSITION": push(&m.offsets, true), "NORMAL": push(&normal_offsets(&rest, &m.offsets), false) }))
+        .collect();
+    let names: Vec<&str> = src.morphs.iter().map(|m| m.name.as_str()).collect();
+    mesh["primitives"][0]["targets"] = json!(targets);
+    mesh["weights"] = json!(vec![0.0f32; names.len()]);
+    mesh["extras"] = json!({ "targetNames": names });
+    true
+}
+
 fn push_child(nodes: &mut [Value], parent: usize, child: usize) {
     if let Some(arr) = nodes[parent].get_mut("children").and_then(|v| v.as_array_mut()) {
         arr.push(json!(child));
@@ -279,6 +330,7 @@ pub fn export_glb_bytes(rig: &RigGraph, clip: Option<&Clip>) -> Result<Vec<u8>, 
 
     let mut link_node_idx: Vec<usize> = Vec::with_capacity(rig.links.len());
     let parent_link = tree_parents(rig);
+    let mut face_nodes: Vec<usize> = Vec::new(); // nodes whose mesh has face shapes
 
     // Record each link's kinematic-tree parent as metadata for external graders. Upstream's
     // rule, not tree_parents(): it also names a parent the node hierarchy leaves flat.
@@ -307,29 +359,11 @@ pub fn export_glb_bytes(rig: &RigGraph, clip: Option<&Clip>) -> Result<Vec<u8>, 
         }
 
         if let Some(ref mesh) = link.mesh {
-            let pos_data: Vec<[f32; 3]> = mesh
-                .positions
-                .iter()
-                .map(|&p| z_up_to_gltf_vec3(p).to_f32_array())
-                .collect();
-            let nrm_data: Vec<[f32; 3]> = mesh
-                .normals
-                .iter()
-                .map(|&n| z_up_to_gltf_vec3(n).normalize_or_zero().to_f32_array())
-                .collect();
-            let pos_acc = bin.push_vec3_f32(&pos_data, Some(34962), true);
-            let nrm_acc = bin.push_vec3_f32(&nrm_data, Some(34962), false);
+            let (pos_acc, nrm_acc) = push_vertices(&mut bin, mesh);
             let idx_acc = bin.push_indices_u32(&mesh.indices);
 
             let mat_idx = materials.len();
-            materials.push(json!({
-                "name": mesh.material.name,
-                "pbrMetallicRoughness": {
-                    "baseColorFactor": mesh.material.base_color,
-                    "metallicFactor": mesh.material.metallic,
-                    "roughnessFactor": mesh.material.roughness
-                }
-            }));
+            materials.push(material_json(&mesh.material));
 
             let mesh_idx = meshes.len();
             meshes.push(json!({
@@ -344,6 +378,9 @@ pub fn export_glb_bytes(rig: &RigGraph, clip: Option<&Clip>) -> Result<Vec<u8>, 
                 }]
             }));
             node["mesh"] = json!(mesh_idx);
+            if add_morph_targets(&mut bin, &mut meshes[mesh_idx], mesh) {
+                face_nodes.push(nodes.len());
+            }
         }
 
         let ni = nodes.len();
@@ -355,18 +392,7 @@ pub fn export_glb_bytes(rig: &RigGraph, clip: Option<&Clip>) -> Result<Vec<u8>, 
             let mut ucx_children: Vec<usize> = Vec::with_capacity(link.collision_hulls.len());
             for (hi, hull) in link.collision_hulls.iter().enumerate() {
                 let h_name = format!("UCX_{}_{:02}", link.name, hi);
-                let pos_data: Vec<[f32; 3]> = hull
-                    .positions
-                    .iter()
-                    .map(|&p| z_up_to_gltf_vec3(p).to_f32_array())
-                    .collect();
-                let nrm_data: Vec<[f32; 3]> = hull
-                    .normals
-                    .iter()
-                    .map(|&n| z_up_to_gltf_vec3(n).normalize_or_zero().to_f32_array())
-                    .collect();
-                let pos_acc = bin.push_vec3_f32(&pos_data, Some(34962), true);
-                let nrm_acc = bin.push_vec3_f32(&nrm_data, Some(34962), false);
+                let (pos_acc, nrm_acc) = push_vertices(&mut bin, hull);
                 let idx_acc = bin.push_indices_u32(&hull.indices);
 
                 let hull_mesh_idx = meshes.len();
@@ -400,33 +426,13 @@ pub fn export_glb_bytes(rig: &RigGraph, clip: Option<&Clip>) -> Result<Vec<u8>, 
     // Milestone 2: Export glTF 2.0 `skins` (`JOINTS_0`, `WEIGHTS_0`, `inverseBindMatrices`)
     let mut skins: Vec<Value> = Vec::new();
     for sm in &rig.skinned_meshes {
-        let pos_data: Vec<[f32; 3]> = sm
-            .mesh
-            .positions
-            .iter()
-            .map(|&p| z_up_to_gltf_vec3(p).to_f32_array())
-            .collect();
-        let nrm_data: Vec<[f32; 3]> = sm
-            .mesh
-            .normals
-            .iter()
-            .map(|&n| z_up_to_gltf_vec3(n).normalize_or_zero().to_f32_array())
-            .collect();
-        let pos_acc = bin.push_vec3_f32(&pos_data, Some(34962), true);
-        let nrm_acc = bin.push_vec3_f32(&nrm_data, Some(34962), false);
+        let (pos_acc, nrm_acc) = push_vertices(&mut bin, &sm.mesh);
         let jnt_acc = bin.push_vec4_u16(&sm.joints, Some(34962));
         let wgt_acc = bin.push_vec4_f32(&sm.weights, Some(34962));
         let idx_acc = bin.push_indices_u32(&sm.mesh.indices);
 
         let mat_idx = materials.len();
-        materials.push(json!({
-            "name": sm.mesh.material.name,
-            "pbrMetallicRoughness": {
-                "baseColorFactor": sm.mesh.material.base_color,
-                "metallicFactor": sm.mesh.material.metallic,
-                "roughnessFactor": sm.mesh.material.roughness
-            }
-        }));
+        materials.push(material_json(&sm.mesh.material));
 
         let mesh_idx = meshes.len();
         meshes.push(json!({
@@ -471,6 +477,9 @@ pub fn export_glb_bytes(rig: &RigGraph, clip: Option<&Clip>) -> Result<Vec<u8>, 
         }));
 
         let sm_node_idx = nodes.len();
+        if add_morph_targets(&mut bin, &mut meshes[mesh_idx], &sm.mesh) {
+            face_nodes.push(sm_node_idx);
+        }
         nodes.push(json!({
             "name": sm.name,
             "mesh": mesh_idx,
@@ -487,18 +496,7 @@ pub fn export_glb_bytes(rig: &RigGraph, clip: Option<&Clip>) -> Result<Vec<u8>, 
             cloth.rest_positions.clone(),
             cloth.triangles.clone(),
         );
-        let pos_data: Vec<[f32; 3]> = rest_mesh
-            .positions
-            .iter()
-            .map(|&p| z_up_to_gltf_vec3(p).to_f32_array())
-            .collect();
-        let nrm_data: Vec<[f32; 3]> = rest_mesh
-            .normals
-            .iter()
-            .map(|&n| z_up_to_gltf_vec3(n).normalize_or_zero().to_f32_array())
-            .collect();
-        let pos_acc = bin.push_vec3_f32(&pos_data, Some(34962), true);
-        let nrm_acc = bin.push_vec3_f32(&nrm_data, Some(34962), false);
+        let (pos_acc, nrm_acc) = push_vertices(&mut bin, &rest_mesh);
         let idx_acc = bin.push_indices_u32(&cloth.triangles);
 
         let mat_idx = materials.len();
@@ -607,30 +605,10 @@ pub fn export_glb_bytes(rig: &RigGraph, clip: Option<&Clip>) -> Result<Vec<u8>, 
         let Some(&p_node) = link_node_idx.get(prop.parent.0) else {
             continue;
         };
-        let pos_data: Vec<[f32; 3]> = prop
-            .mesh
-            .positions
-            .iter()
-            .map(|&p| z_up_to_gltf_vec3(p).to_f32_array())
-            .collect();
-        let nrm_data: Vec<[f32; 3]> = prop
-            .mesh
-            .normals
-            .iter()
-            .map(|&n| z_up_to_gltf_vec3(n).normalize_or_zero().to_f32_array())
-            .collect();
-        let pos_acc = bin.push_vec3_f32(&pos_data, Some(34962), true);
-        let nrm_acc = bin.push_vec3_f32(&nrm_data, Some(34962), false);
+        let (pos_acc, nrm_acc) = push_vertices(&mut bin, &prop.mesh);
         let idx_acc = bin.push_indices_u32(&prop.mesh.indices);
         let mat_idx = materials.len();
-        materials.push(json!({
-            "name": prop.mesh.material.name,
-            "pbrMetallicRoughness": {
-                "baseColorFactor": prop.mesh.material.base_color,
-                "metallicFactor": prop.mesh.material.metallic,
-                "roughnessFactor": prop.mesh.material.roughness
-            }
-        }));
+        materials.push(material_json(&prop.mesh.material));
         let mesh_idx = meshes.len();
         meshes.push(json!({
             "name": prop.name,
@@ -757,67 +735,24 @@ pub fn export_glb_bytes(rig: &RigGraph, clip: Option<&Clip>) -> Result<Vec<u8>, 
                 }
             }
 
-            // Emit glTF 2.0 facial morph targets (`blink`, `jaw_open`, `smile`) if `c.facial` is present
-            if let Some(ref fac) = c.facial {
-                if !fac.blink_weights.is_empty() && !meshes.is_empty() {
-                    // Attach 3 facial morph targets to the first skinned mesh (or head link mesh) once
-                    let target_mesh_and_node = rig
-                        .link_id("head")
-                        .and_then(|hid| {
-                            let ni = *link_node_idx.get(hid.0)?;
-                            let mi = nodes[ni].get("mesh").and_then(|v| v.as_u64())? as usize;
-                            Some((mi, ni))
-                        })
-                        .or_else(|| {
-                            nodes.iter().enumerate().find_map(|(ni, n)| {
-                                n.get("skin")?;
-                                let mi = n.get("mesh").and_then(|v| v.as_u64())? as usize;
-                                Some((mi, ni))
-                            })
-                        });
-                    if let Some((mi, ni)) = target_mesh_and_node {
-                        if meshes[mi]["primitives"][0].get("targets").is_none() {
-                            let pos_acc_i = meshes[mi]["primitives"][0]["attributes"]["POSITION"]
-                                .as_u64()
-                                .unwrap_or(0) as usize;
-                            let vcount = bin.accessors[pos_acc_i]["count"].as_u64().unwrap_or(0) as usize;
-                            if vcount > 0 {
-                                let d_blink = vec![[0.0_f32, -0.004, 0.0]; vcount];
-                                let d_jaw = vec![[0.0_f32, -0.012, 0.004]; vcount];
-                                let d_smile = vec![[0.006_f32, 0.004, 0.002]; vcount];
-                                let a0 = bin.push_vec3_f32(&d_blink, Some(34962), true);
-                                let a1 = bin.push_vec3_f32(&d_jaw, Some(34962), true);
-                                let a2 = bin.push_vec3_f32(&d_smile, Some(34962), true);
-                                meshes[mi]["primitives"][0]["targets"] = json!([
-                                    { "POSITION": a0 },
-                                    { "POSITION": a1 },
-                                    { "POSITION": a2 }
-                                ]);
-                                meshes[mi]["weights"] = json!([0.0, 0.0, 0.0]);
-                                meshes[mi]["extras"] = json!({ "targetNames": ["blink", "jaw_open", "smile"] });
-                            }
-                        }
-                        if meshes[mi]["primitives"][0].get("targets").is_some() {
-                            let nf = c.times.len();
-                            let mut w_flat = Vec::with_capacity(nf * 3);
-                            for fi in 0..nf {
-                                w_flat.push(*fac.blink_weights.get(fi).unwrap_or(&0.0));
-                                w_flat.push(*fac.jaw_open.get(fi).unwrap_or(&0.0));
-                                w_flat.push(*fac.mouth_smile.get(fi).unwrap_or(&0.0));
-                            }
-                            let w_acc = bin.push_f32_scalars(&w_flat, false);
-                            let s_w = samplers.len();
-                            samplers.push(json!({
-                                "input": time_acc,
-                                "interpolation": "LINEAR",
-                                "output": w_acc
-                            }));
-                            channels.push(json!({
-                                "sampler": s_w,
-                                "target": { "node": ni, "path": "weights" }
-                            }));
-                        }
+            // Drive the face shapes face() generated: one weights track, shared by every mesh with them.
+            if let (Some(fac), false) = (&c.facial, face_nodes.is_empty()) {
+                // Same order as bonedry_core::face::FACE_SHAPE_NAMES; both sides move together.
+                let (blink, jaw, smile) = (&fac.blink_weights, &fac.jaw_open, &fac.mouth_smile);
+                let mut w_flat = Vec::with_capacity(nf * 5);
+                for fi in 0..nf {
+                    for track in [blink, blink, jaw, smile, smile] {
+                        w_flat.push(*track.get(fi).unwrap_or(&0.0));
                     }
+                }
+                let w_acc = bin.push_f32_scalars(&w_flat, false);
+                let s_w = samplers.len();
+                samplers.push(json!({ "input": time_acc, "interpolation": "LINEAR", "output": w_acc }));
+                for &ni in &face_nodes {
+                    channels.push(json!({
+                        "sampler": s_w,
+                        "target": { "node": ni, "path": "weights" }
+                    }));
                 }
             }
 

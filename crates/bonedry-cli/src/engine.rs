@@ -9,7 +9,7 @@ use bonedry_bind::{
 use bonedry_core::dsl::{parse_program, Arg, CallExpr, PipeExpr, Stmt, Value};
 use bonedry_core::{
     Axis, Clip, Clip2D, DeformMode, DrawOrderEvent2D, EqualityConstraint, EqualityConstraint2D,
-    EquippedProp3D, ExportArtifact, ExportContext, JointKind, Link, LinkId, LinkTrack, LintReport,
+    EquippedProp3D, ExportArtifact, ExportContext, FaceMarks, JointKind, Link, LinkId, LinkTrack, LintReport,
     PistonSpec, Quat, Rig2D, RigGraph, SceneDomain, SkinBinding, Socket3D, TendonSpec, Transform,
     TriMesh, TxStore, Vec3,
 };
@@ -1132,18 +1132,14 @@ impl BoneDryEngine {
                     }
                     if let Some(ref m) = l.mesh {
                         let mut nm = (**m).clone();
-                        for p in &mut nm.positions {
-                            *p = *p * factor;
-                        }
+                        nm.scale_by(factor);
                         l.mesh = Some(Arc::new(nm));
                     }
                 }
                 for sm in &mut rig.skinned_meshes {
                     sm.rest_world.pos = sm.rest_world.pos * factor;
                     let mut nm = (*sm.mesh).clone();
-                    for p in &mut nm.positions {
-                        *p = *p * factor;
-                    }
+                    nm.scale_by(factor);
                     sm.mesh = Arc::new(nm);
                     for ib in &mut sm.inverse_bind_transforms {
                         ib.pos = ib.pos * factor;
@@ -1308,6 +1304,34 @@ impl BoneDryEngine {
                     local_rot,
                     scale,
                 });
+                Ok(RuntimeVal::Rig(rig))
+            }
+            "face" => {
+                let mut rig = expect_rig(input, "face()")?;
+                let size = |key: &str, default: Option<(f64, f64)>| -> Result<(f64, f64), String> {
+                    let Some(v) = get_kw(&call.args, key) else {
+                        return default.ok_or_else(|| format!("face() requires {key}=(width, height)"));
+                    };
+                    let (w, h) = v.as_pair_f64()?;
+                    if !(w > 0.0 && h > 0.0 && (w + h).is_finite()) {
+                        return Err(format!("face(): {key} must be two sizes above zero, got ({w}, {h})"));
+                    }
+                    Ok((w * sc, h * sc))
+                };
+                let eyes = parse_vec3_list(get_kw(&call.args, "eyes"), sc)?;
+                let mouth = get_kw(&call.args, "mouth").map(|v| v.as_vec3()).transpose()?.map(|p| p * sc);
+                if eyes.is_empty() && mouth.is_none() {
+                    return Err("face() requires eyes=[(x,y,z), ...] or mouth=(x,y,z)".into());
+                }
+                // A size is needed only with its area; the stand-in is never read.
+                let marks = FaceMarks {
+                    forward: forward_kw(&call.args, "face")?,
+                    eye_size: size("eye_size", eyes.is_empty().then_some((1.0, 1.0)))?,
+                    mouth_size: size("mouth_size", mouth.is_none().then_some((1.0, 1.0)))?,
+                    eyes,
+                    mouth,
+                };
+                rig.mark_face(&marks).map_err(|e| format!("face(): {e}; mark points on the skin, after any bind_skin()"))?;
                 Ok(RuntimeVal::Rig(rig))
             }
             "biped_rig" => {
@@ -2784,7 +2808,7 @@ fn expect_rig(val: RuntimeVal, op: &str) -> Result<RigGraph, String> {
     }
 }
 
-/// `forward=(x,y,z)` of walk_cycle / run_cycle: the way the character faces, +X if absent.
+/// `forward=(x,y,z)` of walk_cycle / run_cycle / face: the way the character faces, +X if absent.
 /// Only its horizontal part counts, so a vertical or zero direction is refused.
 pub(crate) fn forward_kw(args: &[Arg], fname: &str) -> Result<Vec3, String> {
     let Some(v) = get_kw(args, "forward") else {
