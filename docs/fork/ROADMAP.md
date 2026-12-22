@@ -277,6 +277,15 @@ Work on the milnet01/bonedry fork only (branch ants-integration). Upstream keeps
   Vestige asked 2026-12-22 (its 3D_E-1248): its runtime holds a per-frame
   bitmask of locomotion, idle, turning, stopping, starting, jumping and
   do-not-enter. It also wants a small redistributable sample pack.
+  Format agreed with Vestige 2026-12-22, no sidecar:
+  animations[i].extras.bonedry.tags = [{"tag","start","end"}]. Names:
+  locomotion, idle, turning, stopping, starting, jumping, do_not_enter.
+  Seconds on the animation's own time axis, start included, end excluded; an
+  end at or past the last key includes the last frame. Overlaps combine. A
+  range across a loop's seam is written as two ranges. Vestige skips, with a
+  warning, an unknown name, a non-finite number or end <= start.
+  Sample for its public repo: BoneDry's generated biped with walk, run, idle
+  and strafe first; turns, starts and stops follow BONEDRY-0022.
   **Layman:** Label each clip (stop, turn, start, do-not-jump-here) so the game picks the right moments.
   Kind: feature.
   Source: user.
