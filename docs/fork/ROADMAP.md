@@ -1,6 +1,6 @@
 <!-- ants-roadmap-format: 1 -->
 <!-- Generated from the Ants Terminal roadmap store. Edit it with roadmap_log; hand edits are discarded by the next write. -->
-<!-- ants-roadmap-id-high-water: BONEDRY=30 -->
+<!-- ants-roadmap-id-high-water: BONEDRY=31 -->
 # BoneDry (fork) — Roadmap
 
 Work on the milnet01/bonedry fork only (branch ants-integration). Upstream keeps no roadmap.
@@ -243,11 +243,13 @@ Work on the milnet01/bonedry fork only (branch ants-integration). Upstream keeps
   Kind: fix.
   Source: review.
 
-- 📋 [BONEDRY-0020] **Make root motion, cloth wind, foot-lock polish and retarget use the clip's travel direction.**
+- ✅ [BONEDRY-0020] **Make root motion, cloth wind, foot-lock polish and retarget use the clip's travel direction.**
   Clip.declared_travel_dir (added for BONEDRY-0015) is read only by the
   FOOT_SLIDE lint. These still assume travel along +X:
   crates/bonedry-core/src/gamedev.rs root-motion bake, cloth3d.rs travel
   wind, polish.rs foot lock, retarget.rs (copies speed, not direction).
+  Shipped 2026-12-23 (1b9c3e9). Cloth simulated after root_motion("extract")
+  no longer feels the travel twice.
   **Layman:** Some BoneDry features still assume every character walks along the same axis.
   Kind: fix.
   Source: review.
@@ -337,7 +339,7 @@ Work on the milnet01/bonedry fork only (branch ants-integration). Upstream keeps
   Kind: fix.
   Source: review.
 
-- 📋 [BONEDRY-0028] **Export the generated biped facing glTF +Z.**
+- ✅ [BONEDRY-0028] **Export the generated biped facing glTF +Z.**
   Vestige request 2026-12-22, not urgent: glTF 2.0 says an asset's front
   faces +Z; biped_rig faces +X. Vestige measures heading from +Z and
   mirrors left and right across X = 0. Turn the mesh, joints, inverse
@@ -345,6 +347,11 @@ Work on the milnet01/bonedry fork only (branch ants-integration). Upstream keeps
   along +Z. An option is enough if the samples biped_clips.bd and
   biped_face.bd use it. root_motion("extract") travels only along +X, so
   BONEDRY-0020 comes first or with it. Tell Vestige when it is in.
+  Shipped 2026-12-23 (1b9c3e9): turn(-90) as the last stage of a rig, clip or
+  pack turns mesh, face shapes, joints, bind pose, cloth and clips. An option:
+  characters still face +X without it. biped_clips.bd and biped_face.bd use it;
+  measured pelvis travel +Z 0.9 m (walk) and 1.25 m (run). Vestige has not
+  loaded them yet.
   **Layman:** Make BoneDry's own characters face the way other 3D programs expect, so games do not see them walking sideways.
   Kind: feature.
   Source: vestige-request-2026-12-22.
@@ -362,6 +369,18 @@ Work on the milnet01/bonedry fork only (branch ants-integration). Upstream keeps
   (2026-12-22). BONEDRY-0007 makes the blink, jaw and smile shapes. The
   native binary is 3,120 bytes under its size budget as of c57f4cd, so
   room must be found first.
+  2026-12-23 (1b9c3e9): 632 bytes under budget. Room can come from
+  engine_gamedev.rs: root_motion, foot_lock and polish_motion now edit the clip
+  in place instead of rebuilding it, and other stages there still rebuild it.
   **Layman:** More mouth and eyebrow movements, so speech and expressions look richer.
   Kind: feature.
   Source: vestige-request-2026-12-22.
+
+- 📋 [BONEDRY-0031] **Keep a clip's travel direction when a .glb is loaded back.**
+  Found in the BONEDRY-0028 review. The exporter does not write
+  declared_travel_dir and import_glb_animated_bytes does not set it, so
+  load_anim reads every clip as travelling along +X. On a turned clip a 3D to
+  2D retarget and foot_lock then use the wrong axis. SKILL.md states the limit.
+  **Layman:** An animation saved facing one way and loaded again is treated as if it walked along the old axis.
+  Kind: fix.
+  Source: review-2026-12-22.
