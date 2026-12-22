@@ -100,6 +100,9 @@ Work on the milnet01/bonedry fork only (branch ants-integration). Upstream keeps
   channel are exported, but each target moves every vertex of the mesh by the
   same offset (glb_export.rs), so the whole head or body shifts and no eyelid
   or mouth moves. The work is real face shapes, not only a playback check.
+  User decided 2026-12-22: BoneDry generates the face shapes from eye and
+  mouth areas the script marks. Reusing shapes already in a model may come
+  later. Build after BONEDRY-0023.
   **Layman:** Faces that blink and mouths that move with speech.
   Kind: feature.
   Source: user.
@@ -286,6 +289,7 @@ Work on the milnet01/bonedry fork only (branch ants-integration). Upstream keeps
   warning, an unknown name, a non-finite number or end <= start.
   Sample for its public repo: BoneDry's generated biped with walk, run, idle
   and strafe first; turns, starts and stops follow BONEDRY-0022.
+  User decided 2026-12-22: build this next, before BONEDRY-0007.
   **Layman:** Label each clip (stop, turn, start, do-not-jump-here) so the game picks the right moments.
   Kind: feature.
   Source: user.
