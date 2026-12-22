@@ -1,6 +1,6 @@
 <!-- ants-roadmap-format: 1 -->
 <!-- Generated from the Ants Terminal roadmap store. Edit it with roadmap_log; hand edits are discarded by the next write. -->
-<!-- ants-roadmap-id-high-water: BONEDRY=26 -->
+<!-- ants-roadmap-id-high-water: BONEDRY=27 -->
 # BoneDry (fork) — Roadmap
 
 Work on the milnet01/bonedry fork only (branch ants-integration). Upstream keeps no roadmap.
@@ -269,7 +269,7 @@ Work on the milnet01/bonedry fork only (branch ants-integration). Upstream keeps
   Kind: feature.
   Source: user.
 
-- 📋 [BONEDRY-0023] **Write motion-matching tags into each exported clip.**
+- ✅ [BONEDRY-0023] **Write motion-matching tags into each exported clip.**
   User decision 2026-12-08, on Vestige's advice: no baked fingerprints.
   Vestige's MotionDatabase extracts features at load (27 floats, search
   every 0.1 s, KD-tree built at load), so baking them would duplicate
@@ -290,6 +290,9 @@ Work on the milnet01/bonedry fork only (branch ants-integration). Upstream keeps
   Sample for its public repo: BoneDry's generated biped with walk, run, idle
   and strafe first; turns, starts and stops follow BONEDRY-0022.
   User decided 2026-12-22: build this next, before BONEDRY-0007.
+  Shipped 2026-12-22 (a42774a): tag("turning", from=, to=) in scripts.
+  Sample: docs/fork/vestige/biped_clips.bd (idle, walk, run). Strafe is left
+  out until BONEDRY-0027.
   **Layman:** Label each clip (stop, turn, start, do-not-jump-here) so the game picks the right moments.
   Kind: feature.
   Source: user.
@@ -309,11 +312,24 @@ Work on the milnet01/bonedry fork only (branch ants-integration). Upstream keeps
   Kind: fix.
   Source: review.
 
-- 📋 [BONEDRY-0026] **Keep the inner clips when a pack is packed again.**
+- ✅ [BONEDRY-0026] **Keep the inner clips when a pack is packed again.**
   Found in the BONEDRY-0021 review (2026-12-22): pack_clips keeps an inner
   pack nested, but all_clips() goes one level deep, so its extra clips are
   neither linted nor exported, with no warning. strafe_pack also returns a
   pack.
+  Shipped 2026-12-22 (a42774a), 3D and 2D: pack_clips flattens an inner
+  pack.
   **Layman:** Putting one bundle of animations inside another silently loses some of them.
+  Kind: fix.
+  Source: review.
+
+- 📋 [BONEDRY-0027] **Make strafe_pack step in the direction each clip names.**
+  Found 2026-12-22 building the BONEDRY-0023 sample: in the exported .glb every
+  strafe clip's feet travel forward and back only, and back, left and right pull
+  the knee and ankle 12-30 cm off their bones. generate_strafe_pack_3d
+  (crates/bonedry-motion/src/traversal.rs) turns the leg bones of a forward walk
+  but does not move them. Then add strafe to docs/fork/vestige/biped_clips.bd;
+  BONEDRY-0022 needs it too.
+  **Layman:** The sidestep and backward-walk animations really walk forward, and the legs come apart at the knees.
   Kind: fix.
   Source: review.
