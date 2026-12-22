@@ -75,4 +75,11 @@ fn swept_ccd_2d_catches_mid_frame_tunneling_and_clean_clip_is_zero_token() {
     let clean_rep = lint_rig_and_clip_2d(&rig, Some(&clean_clip), &LintConfig::default(), &[]);
     assert!(clean_rep.is_clean(), "Clean 2D clip should produce 0 tokens, got: {}", clean_rep.format_compact());
     assert!(clean_rep.format_compact().is_empty());
+
+    // Packed behind the clean clip, the tunneling clip is linted too and named.
+    clean_clip.packed_clips.push(tunnel_clip);
+    let pack_rep = lint_rig_and_clip_2d(&rig, Some(&clean_clip), &LintConfig::default(), &[]);
+    assert!(pack_rep.has_errors(), "a collision in a packed 2D clip must be an error");
+    assert!(pack_rep.format_compact().contains("clip 'tunnel': "), "{}", pack_rep.format_compact());
+    assert!(pack_rep.collisions.is_empty(), "previews draw collisions on the first clip only");
 }

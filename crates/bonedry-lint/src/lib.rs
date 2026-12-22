@@ -52,8 +52,45 @@ impl Default for LintConfig {
     }
 }
 
-/// Run full deterministic 0-token-when-clean lint suite (plus any registered addon lint rules).
+/// Run full deterministic 0-token-when-clean lint suite (plus any registered addon lint rules)
+/// on the clip and every clip packed behind it.
 pub fn lint_rig_and_clip(
+    rig: &RigGraph,
+    clip: Option<&Clip>,
+    cfg: &LintConfig,
+    addon_rules: &[Box<dyn LintRuleAddon>],
+) -> LintReport {
+    match clip {
+        Some(c) if !c.packed_clips.is_empty() => {
+            let rig_only = lint_one_clip(rig, None, cfg, addon_rules);
+            let clips = c.all_clips();
+            let reports = clips.iter().map(|&c| (c.name.as_str(), lint_one_clip(rig, Some(c), cfg, addon_rules)));
+            merge_pack_reports(rig_only, reports.collect())
+        }
+        _ => lint_one_clip(rig, clip, cfg, addon_rules),
+    }
+}
+
+/// Join a pack's reports, first clip first. Each clip's issues name the clip; issues about the
+/// rig alone (`rig_only`, the lint without a clip) appear once.
+pub(crate) fn merge_pack_reports(rig_only: LintReport, clips: Vec<(&str, LintReport)>) -> LintReport {
+    let mut report = rig_only.clone();
+    for (i, (name, mut rep)) in clips.into_iter().enumerate() {
+        rep.issues
+            .retain(|a| !rig_only.issues.iter().any(|b| a.code == b.code && a.message == b.message));
+        for issue in &mut rep.issues {
+            issue.message = format!("clip '{name}': {}", issue.message);
+        }
+        // Previews draw only the first clip and place `collisions` by its time.
+        if i > 0 {
+            rep.collisions.clear();
+        }
+        report.merge(rep);
+    }
+    report
+}
+
+fn lint_one_clip(
     rig: &RigGraph,
     clip: Option<&Clip>,
     cfg: &LintConfig,

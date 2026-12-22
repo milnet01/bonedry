@@ -1,5 +1,7 @@
 use bonedry_bind::{bind_rigid_assembly, PartInput};
-use bonedry_core::{Clip, LinkTrack, Quat, Transform, TriMesh, Vec3};
+use bonedry_core::{
+    Clip, LinkTrack, LintIssue, LintReport, LintRuleAddon, LintSeverity, Quat, RigGraph, Transform, TriMesh, Vec3,
+};
 use bonedry_lint::{
     check_swept_collisions, lint_rig_and_clip, repair_quat_hemisphere, LintConfig,
 };
@@ -138,4 +140,70 @@ fn rotational_conservative_advancement_catches_midframe_tunneling_collision() {
     let rep_clear = check_swept_collisions(&rig, &clip, 1e-4);
     assert!(rep_clear.is_clean(), "unexpected collision on clear swing");
     assert!(rep_clear.format_compact().is_empty());
+}
+
+/// A rule about the rig alone, like the UE5 and USD addon rules: it reports the same issue for every clip.
+struct RigOnlyRule;
+
+impl LintRuleAddon for RigOnlyRule {
+    fn id(&self) -> &str {
+        "test.rig_only"
+    }
+
+    fn check(&self, _rig: &RigGraph, _clip: Option<&Clip>) -> LintReport {
+        let mut rep = LintReport::default();
+        rep.push(LintIssue {
+            severity: LintSeverity::Warning,
+            code: "RIG_ONLY".into(),
+            message: "rig problem".into(),
+            time_range: None,
+            links: Vec::new(),
+            contact_point: None,
+        });
+        rep
+    }
+}
+
+#[test]
+fn lints_every_packed_clip_and_names_it() {
+    let part = |name: &str, x: f64| PartInput {
+        name: name.into(),
+        mesh: Arc::new(TriMesh::make_box(name, 0.1, 0.1, 0.1)),
+        rest_world: Transform::from_pos(Vec3::new(x, 0.0, 0.0)),
+        tags: Vec::new(),
+    };
+    let rig = bind_rigid_assembly("pack", &[part("post", 0.0), part("ball", -0.5)], Some("post"), 2700.0).unwrap();
+    // The ball crosses the plane of the post at height z: z = 0 hits it, z = 1 passes over.
+    let sweep = |name: &str, z: f64| {
+        let mut clip = Clip::new(name, 0.2, 5.0, false);
+        clip.times = vec![0.0, 0.2];
+        for (link, positions) in [
+            ("post", vec![Vec3::ZERO; 2]),
+            ("ball", vec![Vec3::new(-0.5, 0.0, z), Vec3::new(0.5, 0.0, z)]),
+        ] {
+            clip.link_tracks.push(LinkTrack {
+                link_id: rig.link_id(link).unwrap(),
+                link_name: link.into(),
+                positions,
+                rotations: vec![Quat::IDENTITY; 2],
+                scales: vec![Vec3::ONE; 2],
+            });
+        }
+        clip
+    };
+    let mut pack = sweep("clear", 1.0);
+    pack.packed_clips = vec![sweep("hit_a", 0.0), sweep("hit_b", 0.0)];
+
+    let rep = lint_rig_and_clip(&rig, Some(&pack), &LintConfig::default(), &[Box::new(RigOnlyRule)]);
+    let text = rep.format_compact();
+    assert!(rep.has_errors(), "a collision in a packed clip must be an error: {text}");
+    assert!(text.contains("clip 'hit_a': ") && text.contains("clip 'hit_b': "), "{text}");
+    assert!(!text.contains("clip 'clear': "), "{text}");
+    assert_eq!(text.matches("rig problem").count(), 1, "rig issues are reported once: {text}");
+    assert!(rep.collisions.is_empty(), "previews draw collisions on the first clip only");
+
+    // A clip on its own keeps its messages unprefixed.
+    let alone = lint_rig_and_clip(&rig, Some(&sweep("hit", 0.0)), &LintConfig::default(), &[]);
+    assert!(alone.has_errors() && !alone.format_compact().contains("clip 'hit'"));
+    assert!(!alone.collisions.is_empty());
 }

@@ -1,7 +1,7 @@
 //! 0-Token-When-Clean 2D Deterministic Lint & Exact 2D Rotational Conservative Advancement (RCA)
 //! Swept Collision Detection.
 
-use crate::LintConfig;
+use crate::{merge_pack_reports, LintConfig};
 use bonedry_bind::deform_skinned_mesh_2d;
 use bonedry_core::d2::angle_diff;
 use bonedry_core::{
@@ -11,9 +11,27 @@ use bonedry_core::{
 use bonedry_solve::{link_pair_distance_2d, ColliderSet2D};
 use std::f64::consts::PI;
 
-/// Run full deterministic 0-token-when-clean 2D lint suite (plus addon rules).
+/// Run full deterministic 0-token-when-clean 2D lint suite (plus addon rules) on the clip and
+/// every clip packed behind it.
 #[must_use]
 pub fn lint_rig_and_clip_2d(
+    rig: &Rig2D,
+    clip: Option<&Clip2D>,
+    cfg: &LintConfig,
+    addon_rules: &[Box<dyn LintRuleAddon>],
+) -> LintReport {
+    match clip {
+        Some(c) if !c.packed_clips.is_empty() => {
+            let rig_only = lint_one_clip_2d(rig, None, cfg, addon_rules);
+            let clips = c.all_clips();
+            let reports = clips.iter().map(|&c| (c.name.as_str(), lint_one_clip_2d(rig, Some(c), cfg, addon_rules)));
+            merge_pack_reports(rig_only, reports.collect())
+        }
+        _ => lint_one_clip_2d(rig, clip, cfg, addon_rules),
+    }
+}
+
+fn lint_one_clip_2d(
     rig: &Rig2D,
     clip: Option<&Clip2D>,
     cfg: &LintConfig,
