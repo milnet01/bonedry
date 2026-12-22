@@ -1,6 +1,6 @@
 <!-- ants-roadmap-format: 1 -->
 <!-- Generated from the Ants Terminal roadmap store. Edit it with roadmap_log; hand edits are discarded by the next write. -->
-<!-- ants-roadmap-id-high-water: BONEDRY=27 -->
+<!-- ants-roadmap-id-high-water: BONEDRY=30 -->
 # BoneDry (fork) — Roadmap
 
 Work on the milnet01/bonedry fork only (branch ants-integration). Upstream keeps no roadmap.
@@ -92,7 +92,7 @@ Work on the milnet01/bonedry fork only (branch ants-integration). Upstream keeps
   Kind: feature.
   Source: user.
 
-- 📋 [BONEDRY-0007] **Blink and lip-sync as glTF morph targets Vestige plays.**
+- ✅ [BONEDRY-0007] **Blink and lip-sync as glTF morph targets Vestige plays.**
   Must-have. BoneDry has blink_cycle and lip_sync (facial.rs); check
   they export as morph targets with WEIGHTS channels. Vestige reads up
   to 8 targets per mesh.
@@ -103,6 +103,9 @@ Work on the milnet01/bonedry fork only (branch ants-integration). Upstream keeps
   User decided 2026-12-22: BoneDry generates the face shapes from eye and
   mouth areas the script marks. Reusing shapes already in a model may come
   later. Build after BONEDRY-0023.
+  Shipped 2026-12-22 (c57f4cd): face(eyes=, mouth=) in scripts makes
+  eyeBlinkLeft/Right, jawOpen and mouthSmileLeft/Right, with normals.
+  Sample: docs/fork/vestige/biped_face.bd. Vestige has not loaded it yet.
   **Layman:** Faces that blink and mouths that move with speech.
   Kind: feature.
   Source: user.
@@ -333,3 +336,32 @@ Work on the milnet01/bonedry fork only (branch ants-integration). Upstream keeps
   **Layman:** The sidestep and backward-walk animations really walk forward, and the legs come apart at the knees.
   Kind: fix.
   Source: review.
+
+- 📋 [BONEDRY-0028] **Export the generated biped facing glTF +Z.**
+  Vestige request 2026-12-22, not urgent: glTF 2.0 says an asset's front
+  faces +Z; biped_rig faces +X. Vestige measures heading from +Z and
+  mirrors left and right across X = 0. Turn the mesh, joints, inverse
+  bind matrices and clips, not only a parent node, so the pelvis travels
+  along +Z. An option is enough if the samples biped_clips.bd and
+  biped_face.bd use it. root_motion("extract") travels only along +X, so
+  BONEDRY-0020 comes first or with it. Tell Vestige when it is in.
+  **Layman:** Make BoneDry's own characters face the way other 3D programs expect, so games do not see them walking sideways.
+  Kind: feature.
+  Source: vestige-request-2026-12-22.
+
+- 📋 [BONEDRY-0029] **Add footstep events to walk_cycle.**
+  run_cycle writes footstep_L and footstep_R when each foot lands
+  (BONEDRY-0018); walk_cycle writes none. 3D first; 2D run timing is
+  BONEDRY-0024.
+  **Layman:** Walking animations should say when each foot lands, as running ones already do, so a game can play the sound.
+  Kind: feature.
+  Source: vestige-request-2026-12-22.
+
+- 📋 [BONEDRY-0030] **Generate mouthClose, mouthFunnel, mouthPucker and browInnerUp face shapes.**
+  Vestige looks these ARKit names up too and says they can wait
+  (2026-12-22). BONEDRY-0007 makes the blink, jaw and smile shapes. The
+  native binary is 3,120 bytes under its size budget as of c57f4cd, so
+  room must be found first.
+  **Layman:** More mouth and eyebrow movements, so speech and expressions look richer.
+  Kind: feature.
+  Source: vestige-request-2026-12-22.
