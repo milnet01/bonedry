@@ -1,6 +1,6 @@
 <!-- ants-roadmap-format: 1 -->
 <!-- Generated from the Ants Terminal roadmap store. Edit it with roadmap_log; hand edits are discarded by the next write. -->
-<!-- ants-roadmap-id-high-water: BONEDRY=24 -->
+<!-- ants-roadmap-id-high-water: BONEDRY=26 -->
 # BoneDry (fork) — Roadmap
 
 Work on the milnet01/bonedry fork only (branch ants-integration). Upstream keeps no roadmap.
@@ -96,6 +96,10 @@ Work on the milnet01/bonedry fork only (branch ants-integration). Upstream keeps
   Must-have. BoneDry has blink_cycle and lip_sync (facial.rs); check
   they export as morph targets with WEIGHTS channels. Vestige reads up
   to 8 targets per mesh.
+  Found 2026-12-22: targets blink, jaw_open and smile and their weights
+  channel are exported, but each target moves every vertex of the mesh by the
+  same offset (glb_export.rs), so the whole head or body shifts and no eyelid
+  or mouth moves. The work is real face shapes, not only a playback check.
   **Layman:** Faces that blink and mouths that move with speech.
   Kind: feature.
   Source: user.
@@ -242,10 +246,12 @@ Work on the milnet01/bonedry fork only (branch ants-integration). Upstream keeps
   Kind: fix.
   Source: review.
 
-- 📋 [BONEDRY-0021] **Lint every clip in pack_clips, not only the first.**
+- ✅ [BONEDRY-0021] **Lint every clip in pack_clips, not only the first.**
   Found 2026-12-08: figure_clips.bd passed --strict --deny-warnings while
   its walk and run, linted alone, failed (LDLJ jerk on the shins). The
   report names only the first clip (idle).
+  Shipped 2026-12-22 (9794836), 3D and 2D; each warning names its clip.
+  figure_clips.bd passes strict lint on idle, walk and run.
   **Layman:** BoneDry's quality check looks at only the first animation in a multi-animation file.
   Kind: fix.
   Source: review.
@@ -268,6 +274,9 @@ Work on the milnet01/bonedry fork only (branch ants-integration). Upstream keeps
   with time ranges (stop, turn, start, strafe, loop / no-loop, not
   searchable) in glTF extras on each animation, in the .glb. Revisit
   baking only if a measured load time calls for it.
+  Vestige asked 2026-12-22 (its 3D_E-1248): its runtime holds a per-frame
+  bitmask of locomotion, idle, turning, stopping, starting, jumping and
+  do-not-enter. It also wants a small redistributable sample pack.
   **Layman:** Label each clip (stop, turn, start, do-not-jump-here) so the game picks the right moments.
   Kind: feature.
   Source: user.
@@ -275,5 +284,23 @@ Work on the milnet01/bonedry fork only (branch ants-integration). Upstream keeps
 - 📋 [BONEDRY-0024] **Check that the 2D run_cycle's footstep events fire when each foot lands.**
   Found in the BONEDRY-0018 review (2026-12-17): crates/bonedry-motion/src/d2/gamedev2d.rs puts footstep_L at 25% and footstep_R at 75% of the clip, the times the 3D run had wrong (footstep_L fired when the right foot landed). Not yet checked against generate_walk_cycle_2d's leg phases.
   **Layman:** In 2D runs the footstep sound may play for the wrong foot.
+  Kind: fix.
+  Source: review.
+
+- 📋 [BONEDRY-0025] **Stop jump_arc and dodge_roll sliding the feet, and dodge_roll jerking.**
+  Found 2026-12-22 by BONEDRY-0021: packed in the two knight examples, 3D
+  jump_arc slides a foot at up to 0.75 m/s and dodge_roll at 1.97 m/s with
+  jerk spikes; 2D jump 1.59 and dodge 3.42 m/s (limit 0.20). Then turn
+  foot_slide and ldlj back on in examples/gamedev_{2d,3d}_knight_equipped.bd.
+  **Layman:** In the jump and dodge animations the feet skate along the ground.
+  Kind: fix.
+  Source: review.
+
+- 📋 [BONEDRY-0026] **Keep the inner clips when a pack is packed again.**
+  Found in the BONEDRY-0021 review (2026-12-22): pack_clips keeps an inner
+  pack nested, but all_clips() goes one level deep, so its extra clips are
+  neither linted nor exported, with no warning. strafe_pack also returns a
+  pack.
+  **Layman:** Putting one bundle of animations inside another silently loses some of them.
   Kind: fix.
   Source: review.
