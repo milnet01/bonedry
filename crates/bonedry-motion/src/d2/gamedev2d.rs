@@ -2,7 +2,7 @@
 
 use crate::d2::locomotion::{generate_step_cycle_2d, WalkCycle2DConfig};
 use crate::d2::procedural::{init_link_tracks_2d, push_frame_poses_2d};
-use crate::gamedev::other_side;
+use crate::gamedev::{other_side, RUN_STANCE};
 use bonedry_core::d2::angle_diff;
 use bonedry_core::{
     AnimEvent, Clip2D, HitboxKind, HitboxWindow2D, LinkId, Rig2D, RootMotionMode, Rot2,
@@ -137,8 +137,10 @@ pub fn generate_run_cycle_2d(
             bounce_m: 0.06,
             arm_swing_rad: 0.85,
             forward_lean_rad: -0.22,
+            stance_fraction: RUN_STANCE,
             ..WalkCycle2DConfig::default()
         },
+        0.0,
     );
     for (name, time) in landings {
         clip.events.push(AnimEvent { time, name: name.into(), value: Some("run".into()) });

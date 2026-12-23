@@ -1,7 +1,7 @@
 //! 2D Action-Game Traversal & Quadruped Locomotion Suite:
 //! `jump_arc`, `dodge_roll`, `crouch_walk`, `strafe_pack`, and `quadruped_gait`.
 
-use crate::d2::locomotion::{generate_walk_cycle_2d, WalkCycle2DConfig};
+use crate::d2::locomotion::{generate_step_cycle_2d, generate_walk_cycle_2d, WalkCycle2DConfig};
 use bonedry_core::{
     AnimEvent, Clip2D, HitboxKind, HitboxWindow2D, LinkId, LinkTrack2D, Rig2D, Transform2D, Vec2,
 };
@@ -267,9 +267,9 @@ pub fn generate_crouch_walk_2d(
     speed: f64,
     stride: f64,
 ) -> Clip2D {
-    let mut clip = generate_walk_cycle_2d(
+    generate_step_cycle_2d(
         rig,
-        name,
+        name.into(),
         duration.max(0.8),
         fps,
         true,
@@ -282,17 +282,9 @@ pub fn generate_crouch_walk_2d(
             arm_swing_rad: 0.28,
             ..WalkCycle2DConfig::default()
         },
-    );
-    let drop = 0.15;
-    for tr in &mut clip.link_tracks {
-        if !tr.link_name.contains("foot") {
-            let factor = if tr.link_name.contains("shin") { 0.45 } else { 1.0 };
-            for p in &mut tr.positions {
-                p.y = (p.y - drop * factor).max(0.04);
-            }
-        }
-    }
-    clip
+        0.15,
+    )
+    .0
 }
 
 /// 2D Locomotion Strafe / Side-Scroller Pack (`walk_fwd`, `walk_back`, `crouch_walk`).

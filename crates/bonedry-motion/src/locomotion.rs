@@ -40,7 +40,7 @@ pub struct StrideWheelConfig {
 const MAX_LEG_REACH: f64 = 0.95;
 /// Most the hips may drop to keep targets in reach, as a fraction of thigh + shin length;
 /// past it the leg straightens at the stride ends instead of the hips sinking to the ground.
-const MAX_HIP_DROP: f64 = 0.35;
+pub(crate) const MAX_HIP_DROP: f64 = 0.35;
 /// How far a pure sidestep moves each foot off the hip line, one ahead and one behind, as a fraction
 /// of the stride: the feet cross over, and this lets the legs pass each other.
 const SIDESTEP_STAGGER: f64 = 0.18;
@@ -58,7 +58,7 @@ fn default_stance_fraction() -> f64 {
 const LEG_PHASE_OFFSET: [f64; 2] = [0.25, 0.75];
 
 /// `stance_fraction` as the generator uses it.
-fn stance_beta(stance_fraction: f64) -> f64 {
+pub(crate) fn stance_beta(stance_fraction: f64) -> f64 {
     if stance_fraction.is_nan() {
         0.5
     } else {
@@ -91,7 +91,7 @@ impl Default for StrideWheelConfig {
 /// Exact C^2 quintic Hermite interpolation on `s in [0, 1]` matching endpoint positions & slopes
 /// with zero second derivatives (`p''(0) = p''(1) = 0`) for jerk-free stance/swing transitions.
 #[inline]
-fn quintic_hermite(p0: f64, m0: f64, p1: f64, m1: f64, s: f64) -> f64 {
+pub(crate) fn quintic_hermite(p0: f64, m0: f64, p1: f64, m1: f64, s: f64) -> f64 {
     let s2 = s * s;
     let s3 = s2 * s;
     let s4 = s3 * s;

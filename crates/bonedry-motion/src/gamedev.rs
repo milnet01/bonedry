@@ -152,7 +152,7 @@ pub fn generate_idle_breathe_3d(
 }
 
 /// Fraction of a run stride each foot is on the ground.
-const RUN_STANCE: f64 = 0.25;
+pub(crate) const RUN_STANCE: f64 = 0.25;
 
 /// Generate an athletic 3D run cycle with forward lean and automatic footstep gameplay events.
 #[must_use]

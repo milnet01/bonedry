@@ -1,7 +1,7 @@
-use bonedry_bind::build_biped_2d;
-use bonedry_core::{Clip2D, Rig2D, Vec2};
+use bonedry_bind::{build_biped_2d, build_quadruped_2d};
+use bonedry_core::{Clip2D, LinkTrack2D, Rig2D, Vec2};
 use bonedry_motion::{
-    apply_squash_stretch_2d, generate_jump_cycle_2d, generate_run_cycle_2d, generate_walk_cycle_2d,
+    apply_squash_stretch_2d, generate_crouch_walk_2d, generate_jump_cycle_2d, generate_run_cycle_2d, generate_walk_cycle_2d,
     mirror_clip_2d, rollout_rig2d_policy, spring_decay_vec2, transition_inertial_quintic_2d, PolicyLayer,
     PolicyMetadata, PolicyMlp, RigRl2DEnv, RigRl2DSpec, WalkCycle2DConfig,
 };
@@ -55,6 +55,124 @@ fn walk_cycle_2d_squash_and_bollo_transition() {
     let blended = transition_inertial_quintic_2d(&walk, &jump, "walk_to_jump", 0.25);
     assert!(blended.duration > 1.8);
     assert!(blended.link_tracks.iter().all(|tr| tr.positions.iter().all(|p| p.is_finite())));
+}
+
+fn track_2d<'a>(clip: &'a Clip2D, name: &str) -> &'a LinkTrack2D {
+    clip.link_tracks.iter().find(|t| t.link_name == name).unwrap()
+}
+
+/// Frames of the loop on which a foot is down, meaning within 2 mm of its rest height, which is
+/// also the lowest it may go (BONEDRY-0036).
+fn frames_down_2d(rig: &Rig2D, clip: &Clip2D, foot: &str) -> Vec<bool> {
+    let rest = rig.links[rig.link_id(foot).unwrap().0].rest_world.pos.y;
+    let heights = track_2d(clip, foot).positions.iter().map(|p| p.y - rest);
+    let down: Vec<bool> = heights
+        .map(|h| {
+            assert!(h > -0.002, "{}: {foot} sinks {:.3} m into the ground", clip.name, -h);
+            h < 0.002
+        })
+        .collect();
+    down[..down.len() - 1].to_vec()
+}
+
+/// Every bone starts where the bone above it ends.
+fn assert_legs_joined_2d(rig: &Rig2D, clip: &Clip2D) {
+    for (upper, lower) in [("thigh_L", "shin_L"), ("shin_L", "foot_L"), ("thigh_R", "shin_R"), ("shin_R", "foot_R")] {
+        let len = rig.links[rig.link_id(upper).unwrap().0].bone_length.unwrap();
+        let (u, l) = (track_2d(clip, upper), track_2d(clip, lower));
+        for k in 0..u.positions.len() {
+            let end = u.positions[k] + Vec2::new(u.angles[k].cos(), u.angles[k].sin()) * len;
+            let gap = end.distance(l.positions[k]);
+            assert!(gap < 1e-6, "{}: {lower} is {gap:.3} m off the end of {upper} on frame {k}", clip.name);
+        }
+    }
+}
+
+/// A walk always has a foot on the ground, and each foot is down for half the cycle.
+#[test]
+fn walk_and_crouch_2d_keep_the_planted_foot_down() {
+    let rig = build_biped_2d("hero", "side");
+    let mut clips = Vec::new();
+    for stride_m in [0.4, 0.72, 1.0] {
+        let cfg = WalkCycle2DConfig { stride_m, ..WalkCycle2DConfig::default() };
+        clips.push(generate_walk_cycle_2d(&rig, format!("walk_{stride_m}"), 1.0, 120.0, true, &cfg));
+    }
+    for stride in [0.35, 0.5, 0.75] {
+        clips.push(generate_crouch_walk_2d(&rig, format!("crouch_{stride}"), 1.0, 120.0, 0.8, stride));
+    }
+    for clip in &clips {
+        let (l, r) = (frames_down_2d(&rig, clip, "foot_L"), frames_down_2d(&rig, clip, "foot_R"));
+        assert!(l.iter().zip(&r).all(|(l, r)| *l || *r), "{}: both feet in the air", clip.name);
+        for down in [&l, &r] {
+            let n = down.iter().filter(|d| **d).count();
+            assert!((60..=80).contains(&n), "{}: a foot is down {n} of 120 frames", clip.name);
+        }
+        assert_legs_joined_2d(&rig, clip);
+    }
+}
+
+/// The crouch holds the hips well below the walk's at the same stride.
+#[test]
+fn crouch_walk_2d_is_lower_than_the_walk() {
+    let rig = build_biped_2d("hero", "side");
+    let cfg = WalkCycle2DConfig { stride_m: 0.5, ..WalkCycle2DConfig::default() };
+    let walk = generate_walk_cycle_2d(&rig, "walk", 1.0, 60.0, true, &cfg);
+    let crouch = generate_crouch_walk_2d(&rig, "crouch", 1.0, 60.0, 0.8, 0.5);
+    let top = |c: &Clip2D| track_2d(c, "pelvis").positions.iter().map(|p| p.y).fold(f64::MIN, f64::max);
+    assert!(top(&crouch) < top(&walk) - 0.10, "crouch {:.3} walk {:.3}", top(&crouch), top(&walk));
+}
+
+/// The run plants each foot for a quarter of the cycle, leaves the ground between steps, and
+/// does not crouch to do it.
+#[test]
+fn run_2d_plants_each_foot_and_has_a_flight_phase() {
+    let rig = build_biped_2d("hero", "side");
+    for stride in [0.85, 1.0, 1.25] {
+        let run = generate_run_cycle_2d(&rig, format!("run_{stride}"), 0.6, 200.0, 2.5, stride);
+        let (l, r) = (frames_down_2d(&rig, &run, "foot_L"), frames_down_2d(&rig, &run, "foot_R"));
+        for down in [&l, &r] {
+            let n = down.iter().filter(|d| **d).count();
+            assert!((30..=54).contains(&n), "{}: a foot is down {n} of 120 frames", run.name);
+        }
+        let air = l.iter().zip(&r).filter(|(l, r)| !**l && !**r).count();
+        assert!(air >= 24, "{}: both feet up on only {air} of 120 frames", run.name);
+        let hips = track_2d(&run, "pelvis").positions.iter().map(|p| p.y).fold(f64::MAX, f64::min);
+        assert!(hips > 0.84 - 0.20, "{}: hips down to {hips:.3} m of 0.84 standing", run.name);
+        assert_legs_joined_2d(&rig, &run);
+    }
+}
+
+/// Lowering the hips does not push front paws, which the walk swings as arms, into the ground, and
+/// a rig with no legs stays where it is.
+#[test]
+fn hip_drop_2d_leaves_front_paws_and_legless_rigs_alone() {
+    let dog = build_quadruped_2d("dog");
+    let cfg = WalkCycle2DConfig { bounce_m: 0.0, forward_lean_rad: 0.0, ..WalkCycle2DConfig::default() };
+    let walk = generate_walk_cycle_2d(&dog, "walk", 1.0, 30.0, true, &cfg);
+    let hips = dog.links[dog.link_id("pelvis").unwrap().0].rest_world.pos.y;
+    let low = track_2d(&walk, "pelvis").positions.iter().map(|p| p.y).fold(f64::MAX, f64::min);
+    assert!(low > hips - 0.03, "hips {hips:.3} m drop to {low:.3} m");
+
+    let mut worm = Rig2D::new("worm");
+    worm.add_bone_world("body", None, Vec2::new(0.0, 0.1), Vec2::new(0.5, 0.1), 0, Some("pelvis".into()));
+    let crouch = generate_crouch_walk_2d(&worm, "crouch", 1.0, 30.0, 0.8, 0.5);
+    assert!(track_2d(&crouch, "body").positions.iter().all(|p| p.y > 0.08));
+}
+
+/// A link the walk does not animate itself, such as a held weapon, stays fixed to its parent.
+#[test]
+fn walk_2d_carries_links_it_does_not_animate() {
+    let mut rig = build_biped_2d("hero", "side");
+    let hand = rig.link_id("forearm_R").unwrap();
+    let from = rig.bone_segment_world(hand).1;
+    rig.add_bone_world("sword", Some(hand), from, from + Vec2::new(0.5, 0.0), 7, None);
+    let len = rig.links[hand.0].bone_length.unwrap();
+    let walk = generate_walk_cycle_2d(&rig, "walk", 1.0, 30.0, true, &WalkCycle2DConfig::default());
+    let (h, s) = (track_2d(&walk, "forearm_R"), track_2d(&walk, "sword"));
+    for k in 0..h.positions.len() {
+        let end = h.positions[k] + Vec2::new(h.angles[k].cos(), h.angles[k].sin()) * len;
+        assert!(end.distance(s.positions[k]) < 1e-6, "sword leaves the hand on frame {k}");
+    }
 }
 
 /// Each foot has one footstep event, and it fires as that foot comes down: on the ground

@@ -4,10 +4,15 @@
 //! - `generate_wind_sway_2d`: Multi-harmonic 2D cantilever foliage/banner sway
 
 use crate::d2::procedural::{apply_secondary_chain_2d, init_link_tracks_2d, push_frame_poses_2d};
+use crate::locomotion::{quintic_hermite, stance_beta, MAX_HIP_DROP};
 use bonedry_core::d2::angle_diff;
 use bonedry_core::{Clip2D, LinkId, Rig2D, Rot2, Transform2D, Vec2};
 use bonedry_solve::{solve_two_bone_ik_2d, TwoBone2DConfig};
 use std::f64::consts::PI;
+
+/// Farthest a planted ankle may sit from the hip, as a fraction of thigh + shin length. Above the
+/// 3D walk's limit because the soft 2D IK does not snap the knee near full extension.
+const MAX_LEG_REACH_2D: f64 = 0.975;
 
 /// Parameters for [`generate_walk_cycle_2d`].
 #[derive(Debug, Clone)]
@@ -19,6 +24,9 @@ pub struct WalkCycle2DConfig {
     pub forward_lean_rad: f64,
     pub arm_swing_rad: f64,
     pub softness: f64,
+    /// Fraction of the cycle each foot is on the ground, clamped to 0.2-0.8 (NaN reads as 0.5).
+    /// Below 0.5 both feet leave the ground mid-stride, as in a run.
+    pub stance_fraction: f64,
 }
 
 impl Default for WalkCycle2DConfig {
@@ -31,6 +39,7 @@ impl Default for WalkCycle2DConfig {
             forward_lean_rad: 0.08,
             arm_swing_rad: 0.45,
             softness: 0.02,
+            stance_fraction: 0.5,
         }
     }
 }
@@ -46,7 +55,27 @@ pub fn generate_walk_cycle_2d(
     looped: bool,
     cfg: &WalkCycle2DConfig,
 ) -> Clip2D {
-    generate_step_cycle_2d(rig, name.into(), duration, fps, looped, cfg).0
+    generate_step_cycle_2d(rig, name.into(), duration, fps, looped, cfg, 0.0).0
+}
+
+/// Pose link `i`, unless it is posed already, so it keeps its rest offset from its parent, which
+/// is posed first. A link with no parent stays at rest.
+fn follow_parent_2d(
+    i: usize,
+    rig: &Rig2D,
+    parent_of: &[Option<LinkId>],
+    posed: &mut [bool],
+    poses: &mut [Transform2D],
+) {
+    if posed[i] {
+        return;
+    }
+    posed[i] = true;
+    if let Some(p) = parent_of[i] {
+        follow_parent_2d(p.0, rig, parent_of, posed, poses);
+        let rest_local = rig.links[p.0].rest_world.inverse().compose(&rig.links[i].rest_world);
+        poses[i] = poses[p.0].compose(&rest_local);
+    }
 }
 
 /// Index of the frame a foot lands on, from its height on each frame of a loop whose last
@@ -62,8 +91,9 @@ fn landing_frame(heights: &[f64]) -> Option<usize> {
 }
 
 /// [`generate_walk_cycle_2d`] plus the time each foot lands, as (`footstep_L` / `footstep_R`, seconds)
-/// in time order. Read from the finished steps, not the stance phase: at a long stride the
-/// leg cannot reach the ground until well after stance begins.
+/// in time order. Read from the finished steps, not the stance phase: at a stride too long for
+/// the legs, the foot reaches the ground well after stance begins. The hips ride up to
+/// `crouch_m` lower than the stride needs.
 pub(crate) fn generate_step_cycle_2d(
     rig: &Rig2D,
     name: String,
@@ -71,6 +101,7 @@ pub(crate) fn generate_step_cycle_2d(
     fps: f64,
     looped: bool,
     cfg: &WalkCycle2DConfig,
+    crouch_m: f64,
 ) -> (Clip2D, Vec<(&'static str, f64)>) {
     let mut clip = Clip2D::new(name, duration, fps, looped);
     clip.declared_speed_mps = Some(cfg.speed_mps);
@@ -131,25 +162,97 @@ pub(crate) fn generate_step_cycle_2d(
     let spine_ids = rig.links_with_tag("spine");
     let head_ids = rig.links_with_tag("head");
 
-    let half_stride = 0.5 * cfg.stride_m;
     let foot_rest_y = legs
         .first()
         .map(|&(_, l, ..)| rig.bone_segment_world(l).1.y)
         .unwrap_or(ground_y + 0.05);
 
+    let phase = |fi: usize| (fi as f64) / ((n - 1).max(1) as f64);
+
+    // The body covers two strides a cycle, so a planted foot moves back that fast.
+    let beta = stance_beta(cfg.stance_fraction);
+    let half_stance = beta * cfg.stride_m;
+    let swing_slope = -2.0 * cfg.stride_m * (1.0 - beta);
+    // Ankle target, foot pitch and whether the foot is planted, at leg phase `p`; stance is centred
+    // on 0.25 whatever its length.
+    let foot_target = |thigh: LinkId, p: f64| -> (Vec2, f64, bool) {
+        let v = (p - (0.25 - 0.5 * beta)).rem_euclid(1.0);
+        let (x, lift, pitch) = if v < beta {
+            // Stance: constant-speed ground contact (zero foot slide in world frame)
+            (half_stance * (1.0 - 2.0 * v / beta), 0.0, 0.0)
+        } else {
+            // Swing: C2 quintic matching position, velocity and zero acceleration at both ends
+            let s = (v - beta) / (1.0 - beta);
+            let s3 = (PI * s).sin().powi(3);
+            let x = quintic_hermite(-half_stance, swing_slope, half_stance, swing_slope, s);
+            (x, cfg.step_height_m * s3, 0.18 * s3 * (PI * s).cos())
+        };
+        (Vec2::new(rig.links[thigh.0].rest_world.pos.x + x, foot_rest_y + lift), pitch, v < beta)
+    };
+    // Pelvis position (vertical double-frequency bob) and rotation from rest (slight pitch lean).
+    let pelvis_pose = |u: f64, drop: f64| -> (Vec2, f64) {
+        let theta = 2.0 * PI * u;
+        let bob = -cfg.bounce_m * (2.0 * theta).cos();
+        (
+            pelvis_rest.pos + Vec2::new(0.0, bob - drop),
+            -cfg.forward_lean_rad + 0.03 * (2.0 * theta).sin(),
+        )
+    };
+    let hip_at = |thigh: LinkId, (pos, rot): (Vec2, f64)| {
+        pos + Rot2::from_angle(rot).rotate(rig.links[thigh.0].rest_world.pos - pelvis_rest.pos)
+    };
+    let leg_lengths = |thigh: LinkId, shin: LinkId| {
+        (rig.links[thigh.0].bone_length.unwrap_or(0.4), rig.links[shin.0].bone_length.unwrap_or(0.38))
+    };
+
+    // Lower the hips for the whole clip by the least amount that keeps every planted ankle in
+    // reach; otherwise the foot lifts off the ground (BONEDRY-0036). Past MAX_HIP_DROP, on a stride
+    // too long for the legs, it still lifts at the stride ends. A swinging
+    // foot overshoots the stance, so keeping that in reach too would crouch the whole clip; the
+    // soft IK shortens its step instead.
+    let mut hip_drop = 0.0f64;
+    // Hands, or front paws tagged as arms, may not sink below the feet; with no legs, no drop.
+    let mut hip_drop_cap = if legs.is_empty() { 0.0 } else { f64::INFINITY };
+    for &(upper, lower, _) in &arms {
+        let hand_y = rig.bone_segment_world(lower.unwrap_or(upper)).1.y;
+        hip_drop_cap = hip_drop_cap.min((hand_y - foot_rest_y).max(0.0));
+    }
+    for fi in 0..n {
+        let u = phase(fi);
+        for &(thigh, shin, _, phase_off, ..) in &legs {
+            let (l1, l2) = leg_lengths(thigh, shin);
+            hip_drop_cap = hip_drop_cap.min(MAX_HIP_DROP * (l1 + l2));
+            let leg_len = l1 + l2;
+            // The IK shortens the leg inside its softness band, which it limits to half the leg.
+            let reach = (MAX_LEG_REACH_2D * leg_len).min(leg_len - cfg.softness.clamp(0.0, 0.5 * leg_len));
+            let (ankle, _, planted) = foot_target(thigh, u + phase_off);
+            let d = hip_at(thigh, pelvis_pose(u, 0.0)) - ankle;
+            // A target out of reach horizontally cannot be fixed by lowering the hips; IK clamps it.
+            if planted && d.x.abs() < reach {
+                hip_drop = hip_drop.max(d.y - (reach * reach - d.x * d.x).sqrt());
+            }
+        }
+    }
+    let hip_drop = (hip_drop + crouch_m).min(hip_drop_cap);
+
+    let mut parent_of: Vec<Option<LinkId>> = vec![None; rig.links.len()];
+    for j in rig.joints.iter().filter(|j| !j.is_loop_closure) {
+        parent_of[j.child.0] = Some(j.parent);
+    }
+
     let mut foot_heights = vec![Vec::with_capacity(n); legs.len()];
     for fi in 0..n {
-        let u = (fi as f64) / ((n - 1).max(1) as f64);
-        let theta = 2.0 * PI * u;
-
+        let u = phase(fi);
         let mut poses: Vec<Transform2D> = rig.links.iter().map(|l| l.rest_world).collect();
+        // Links a step below sets; the rest follow their parent (step 5).
+        let mut posed = vec![false; rig.links.len()];
 
-        // 1. Pelvis vertical double-frequency bob + slight forward pitch lean
-        let bob = -cfg.bounce_m * (2.0 * theta).cos();
-        let pelvis_shift = Vec2::new(0.0, bob);
-        let pelvis_rot_delta = -cfg.forward_lean_rad + 0.03 * (2.0 * theta).sin();
+        // 1. Pelvis
+        let pelvis_now = pelvis_pose(u, hip_drop);
+        let pelvis_rot_delta = pelvis_now.1;
+        posed[pelvis_id.0] = true;
         poses[pelvis_id.0] = Transform2D {
-            pos: pelvis_rest.pos + pelvis_shift,
+            pos: pelvis_now.0,
             rot: pelvis_rest.rot.mul(Rot2::from_angle(pelvis_rot_delta)).normalize(),
             scale: pelvis_rest.scale,
             shear: Vec2::ZERO,
@@ -165,47 +268,28 @@ pub(crate) fn generate_step_cycle_2d(
                 .mul(Rot2::from_angle(pelvis_rot_delta * 0.8))
                 .normalize();
             poses[sid.0] = Transform2D::from_pos_rot(world_p, rot);
+            posed[sid.0] = true;
         }
         for &hid in &head_ids {
             let rel_pos = rig.links[hid.0].rest_world.pos - pelvis_rest.pos;
             let world_p = poses[pelvis_id.0].pos + Rot2::from_angle(pelvis_rot_delta).rotate(rel_pos);
             // Head stays level (counter-rotates lean)
             poses[hid.0] = Transform2D::from_pos_rot(world_p, rig.links[hid.0].rest_world.rot);
+            posed[hid.0] = true;
         }
 
         // 3. Stride-wheel legs solved via Analytic 2D Soft 2-Bone IK
         for (&(thigh, shin, foot_opt, phase_off, bend_dir, _), heights) in
             legs.iter().zip(&mut foot_heights)
         {
-            let hip_rel = rig.links[thigh.0].rest_world.pos - pelvis_rest.pos;
-            let hip_w = poses[pelvis_id.0].pos + Rot2::from_angle(pelvis_rot_delta).rotate(hip_rel);
-            let l1 = rig.links[thigh.0].bone_length.unwrap_or(0.4);
-            let l2 = rig.links[shin.0].bone_length.unwrap_or(0.38);
-
-            let p = (u + phase_off).rem_euclid(1.0);
-            // Stance [0.0, 0.5]: constant-speed ground contact (zero foot slide in world frame)
-            // Swing  [0.5, 1.0]: exact C2 quintic matching pos, vel (-2H), and zero accel at both ends
-            let (fx, fy, foot_pitch) = if p < 0.5 {
-                let s = p * 2.0; // 0 -> 1
-                let x = half_stride * (1.0 - 2.0 * s);
-                (x, foot_rest_y, 0.0)
-            } else {
-                let s = (p - 0.5) * 2.0; // 0 -> 1
-                let q = s * s * s * (10.0 + s * (-15.0 + 6.0 * s));
-                let x = -half_stride - 2.0 * half_stride * s + 4.0 * half_stride * q;
-                let sin_s = (PI * s).sin();
-                let s3 = sin_s * sin_s * sin_s;
-                let lift = cfg.step_height_m * s3;
-                let pitch = 0.18 * s3 * (PI * s).cos();
-                (x, foot_rest_y + lift, pitch)
-            };
-
-            let foot_target = Vec2::new(hip_rel.x + fx, fy);
+            let hip_w = hip_at(thigh, pelvis_now);
+            let (l1, l2) = leg_lengths(thigh, shin);
+            let (ankle, foot_pitch, _) = foot_target(thigh, u + phase_off);
             let sol = solve_two_bone_ik_2d(
                 hip_w,
                 l1,
                 l2,
-                foot_target,
+                ankle,
                 &TwoBone2DConfig {
                     bend_dir,
                     softness: cfg.softness,
@@ -216,10 +300,13 @@ pub(crate) fn generate_step_cycle_2d(
             heights.push(sol.end.y);
             poses[thigh.0] = Transform2D::from_pos_rot(hip_w, Rot2::from_angle(sol.angle1));
             poses[shin.0] = Transform2D::from_pos_rot(sol.mid, Rot2::from_angle(sol.angle2));
+            posed[thigh.0] = true;
+            posed[shin.0] = true;
             if let Some(foot_id) = foot_opt {
                 let rest_f_ang = rig.links[foot_id.0].rest_world.rot.angle();
                 poses[foot_id.0] =
                     Transform2D::from_pos_rot(sol.end, Rot2::from_angle(rest_f_ang + foot_pitch));
+                posed[foot_id.0] = true;
             }
         }
 
@@ -236,12 +323,19 @@ pub(crate) fn generate_step_cycle_2d(
             let u_ang = rig.links[upper.0].rest_world.rot.angle() + swing;
             let u_len = rig.links[upper.0].bone_length.unwrap_or(0.30);
             poses[upper.0] = Transform2D::from_pos_rot(sh_w, Rot2::from_angle(u_ang));
+            posed[upper.0] = true;
             if let Some(lower) = lower_opt {
                 let elbow_w = sh_w + Rot2::from_angle(u_ang).rotate(Vec2::new(u_len, 0.0));
                 let bend = 0.25 + 0.28 * (0.5 + 0.5 * (2.0 * PI * p).sin());
                 let l_ang = u_ang + bend;
                 poses[lower.0] = Transform2D::from_pos_rot(elbow_w, Rot2::from_angle(l_ang));
+                posed[lower.0] = true;
             }
+        }
+
+        // 5. Everything else, such as a held weapon, keeps its rest offset from its parent
+        for i in 0..poses.len() {
+            follow_parent_2d(i, rig, &parent_of, &mut posed, &mut poses);
         }
 
         push_frame_poses_2d(&mut tracks, &poses);
@@ -249,7 +343,7 @@ pub(crate) fn generate_step_cycle_2d(
 
     clip.link_tracks = tracks;
 
-    // 5. Automatically drive secondary cape or tail chains if present on the rig!
+    // 6. Automatically drive secondary cape or tail chains if present on the rig!
     let mut secondary = rig.links_with_tag("cape");
     secondary.extend(rig.links_with_tag("tail"));
     if !secondary.is_empty() {
