@@ -21,6 +21,7 @@ pub struct WalkCycle2DConfig {
     pub speed_mps: f64,
     pub step_height_m: f64,
     pub bounce_m: f64,
+    /// Tips the body towards +X, the way the figure walks; below zero leans it back.
     pub forward_lean_rad: f64,
     pub arm_swing_rad: f64,
     pub softness: f64,

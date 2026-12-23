@@ -136,7 +136,7 @@ pub fn generate_run_cycle_2d(
             step_height_m: 0.16,
             bounce_m: 0.06,
             arm_swing_rad: 0.85,
-            forward_lean_rad: -0.22,
+            forward_lean_rad: 0.22,
             stance_fraction: RUN_STANCE,
             ..WalkCycle2DConfig::default()
         },

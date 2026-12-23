@@ -278,7 +278,7 @@ pub fn generate_crouch_walk_2d(
             stride_m: stride.clamp(0.35, 0.75),
             step_height_m: 0.07,
             bounce_m: 0.015,
-            forward_lean_rad: -0.26,
+            forward_lean_rad: 0.26,
             arm_swing_rad: 0.28,
             ..WalkCycle2DConfig::default()
         },

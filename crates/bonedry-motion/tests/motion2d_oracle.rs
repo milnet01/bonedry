@@ -169,6 +169,23 @@ fn run_2d_plants_each_foot_and_has_a_flight_phase() {
     }
 }
 
+/// The body tips the way the figure travels, +X, on every frame of all three gaits (BONEDRY-0037).
+#[test]
+fn walk_run_and_crouch_2d_lean_forwards() {
+    let rig = build_biped_2d("hero", "side");
+    let gaits = [
+        generate_walk_cycle_2d(&rig, "walk", 1.0, 30.0, true, &WalkCycle2DConfig::default()),
+        generate_run_cycle_2d(&rig, "run", 0.6, 30.0, 2.5, 1.0),
+        generate_crouch_walk_2d(&rig, "crouch", 1.0, 30.0, 0.8, 0.5),
+    ];
+    for clip in &gaits {
+        let (hips, head) = (track_2d(clip, "pelvis"), track_2d(clip, "head"));
+        for (k, (p, h)) in hips.positions.iter().zip(&head.positions).enumerate() {
+            assert!(h.x > p.x, "{}: head {:.3} m behind the hips on frame {k}", clip.name, p.x - h.x);
+        }
+    }
+}
+
 /// Lowering the hips does not push front paws, which the walk swings as arms, into the ground, and
 /// a rig with no legs stays where it is.
 #[test]
