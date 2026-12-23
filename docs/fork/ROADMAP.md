@@ -1,6 +1,6 @@
 <!-- ants-roadmap-format: 1 -->
 <!-- Generated from the Ants Terminal roadmap store. Edit it with roadmap_log; hand edits are discarded by the next write. -->
-<!-- ants-roadmap-id-high-water: BONEDRY=40 -->
+<!-- ants-roadmap-id-high-water: BONEDRY=41 -->
 # BoneDry (fork) — Roadmap
 
 Work on the milnet01/bonedry fork only (branch ants-integration). Upstream keeps no roadmap.
@@ -49,12 +49,14 @@ Work on the milnet01/bonedry fork only (branch ants-integration). Upstream keeps
   Kind: doc.
   Source: planned.
 
-- 📋 [BONEDRY-0010] **Make the npm bonedry-mcp wrapper honour --root, or refuse it.**
+- ✅ [BONEDRY-0010] **Make the npm bonedry-mcp wrapper honour --root, or refuse it.**
   sculta review of 9d0fddc (2026-12-08): npm/bin/bonedry-mcp.mjs never
   reads argv, so --root is silently ignored. npm/lib/runtime.mjs
   mounts any file a script names, writes with path.resolve (".."
   collapsed on paper) and writes even on a failed call. Port Sculta's
   FORMA-0008 fix, or at least exit 2 when --root is given.
+  Shipped 2026-12-23 in 5438ff1: npm/lib/roots.mjs applies the native
+  server's rules; tested by npm/test/mcp_root.mjs. Windows is untested.
   **Layman:** The JavaScript version of the BoneDry server ignores the folder limit; our installs do not use it.
   Kind: security.
   Source: review.
@@ -494,3 +496,14 @@ Work on the milnet01/bonedry fork only (branch ants-integration). Upstream keeps
   **Layman:** A trotting or galloping 2D animal looks as if it skates over the ground.
   Kind: fix.
   Source: review-2026-12-23.
+
+- 📋 [BONEDRY-0041] **Forget mounted files between calls in the npm bonedry-mcp.**
+  Found in the BONEDRY-0010 review. npm/lib/runtime.mjs mounts each file a
+  script names, and the engine keeps it until tx reset. read_input_bytes
+  (crates/bonedry-cli/src/engine.rs) falls back to the bare file name, so
+  after in.bvh was loaded, load_bvh("sub/in.bvh") on a missing file returns
+  in.bvh. Clearing the mounts after each call needs a WASM entry point.
+  **Layman:** The JavaScript server can load an earlier file with the same name instead of saying the file is missing.
+  Kind: fix.
+  Source: review-code 2026-12-23.
+  Priority: 4 — Wrong file only when a script names a missing file; our installs use the native server.
