@@ -1,7 +1,7 @@
 //! Physics-Clean `foot_lock` Analytic 2-Bone IK Pass & C2 Zero-Phase Jerk/Seam Motion Polish
 //! for both 3D (`Clip`) and 2D (`Clip2D`).
 
-use bonedry_core::{Clip, Clip2D, Quat, Rig2D, RigGraph, Vec2, Vec3};
+use bonedry_core::{Clip, Clip2D, LinkId, LinkTrack, Quat, Rig2D, RigGraph, Transform, Vec2, Vec3};
 
 #[inline]
 fn smoothstep5(t: f64) -> f64 {
@@ -9,8 +9,30 @@ fn smoothstep5(t: f64) -> f64 {
     x * x * x * (x * (x * 6.0 - 15.0) + 10.0)
 }
 
+/// The tracks, those lacking frames left out, hanging below the `chain` links, each with the place in `chain` of the link it hangs from.
+fn hangers(rig: &RigGraph, clip: &Clip, chain: [LinkId; 3]) -> Vec<(usize, usize)> {
+    let parent = |l: LinkId| rig.joints.iter().find(|j| j.child == l && !j.is_loop_closure).map(|j| j.parent);
+    let holder = |l: LinkId| {
+        std::iter::successors(Some(l), |&l| parent(l))
+            .take(rig.links.len())
+            .find_map(|l| chain.iter().position(|&c| c == l))
+    };
+    let full = |t: &LinkTrack| t.positions.len().min(t.rotations.len()) >= clip.num_frames();
+    let tracks = clip.link_tracks.iter().enumerate();
+    tracks
+        .filter(|(_, t)| !chain.contains(&t.link_id) && full(t))
+        .filter_map(|(ti, t)| Some((ti, holder(t.link_id)?)))
+        .collect()
+}
+
+fn pose_at(clip: &Clip, track: usize, frame: usize) -> Transform {
+    let t = &clip.link_tracks[track];
+    Transform { pos: t.positions[frame], rot: t.rotations[frame], ..Transform::IDENTITY }
+}
+
 /// Pin 3D stance feet (`foot_L`/`foot_R`) to exact world ground contacts via analytic 2-bone leg IK
 /// with smooth quintic blend-in/out, eliminating `FOOT_SLIDE` warnings on lunges, slashes, and retargets.
+/// Whatever hangs from the leg, such as the toes, moves with the bone it hangs from.
 pub fn apply_foot_lock_3d(rig: &RigGraph, clip: &mut Clip, stance_thresh_m: f64) {
     let nf = clip.num_frames();
     if nf < 3 {
@@ -35,6 +57,9 @@ pub fn apply_foot_lock_3d(rig: &RigGraph, clip: &mut Clip, stance_thresh_m: f64)
         ) else {
             continue;
         };
+
+        let leg_tracks = [th_ti, sh_ti, ft_ti];
+        let hanging = hangers(rig, clip, [th_id, sh_id, ft_id]);
 
         let rest_ft_z = rig.links[ft_id.0].rest_world.pos.z;
         let l1 = (rig.links[sh_id.0].rest_world.pos - rig.links[th_id.0].rest_world.pos)
@@ -97,6 +122,7 @@ pub fn apply_foot_lock_3d(rig: &RigGraph, clip: &mut Clip, stance_thresh_m: f64)
             let knee = hip + dir * (l1 * cos_a) + pole * (l1 * sin_a);
             let u_dir = (knee - hip).normalize_or_zero();
             let l_dir = (tgt - knee).normalize_or_zero();
+            let before = leg_tracks.map(|ti| pose_at(clip, ti, fi));
 
             clip.link_tracks[th_ti].rotations[fi] =
                 Quat::from_rotation_arc(th_rest_dir, u_dir).mul(th_rest_rot).normalize();
@@ -105,6 +131,12 @@ pub fn apply_foot_lock_3d(rig: &RigGraph, clip: &mut Clip, stance_thresh_m: f64)
                 Quat::from_rotation_arc(sh_rest_dir, l_dir).mul(sh_rest_rot).normalize();
             clip.link_tracks[ft_ti].positions[fi] = tgt;
             clip.link_tracks[ft_ti].rotations[fi] = rig.links[ft_id.0].rest_world.rot;
+            for &(ti, bone) in &hanging {
+                let on_bone = before[bone].inverse_rigid().compose(&pose_at(clip, ti, fi));
+                let moved = pose_at(clip, leg_tracks[bone], fi).compose(&on_bone);
+                clip.link_tracks[ti].positions[fi] = moved.pos;
+                clip.link_tracks[ti].rotations[fi] = moved.rot.normalize();
+            }
         }
     }
 }

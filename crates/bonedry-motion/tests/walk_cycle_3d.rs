@@ -1,10 +1,11 @@
 //! walk_cycle / run_cycle on a figure laid out like Vestige's RiggedFigure: faces -Y,
 //! has hands and toes, and its feet carry the foot_L / foot_R tags (BONEDRY-0015, 0017).
 
-use bonedry_core::{Clip, RigGraph, Vec3};
+use bonedry_core::{Clip, RigGraph, Transform, Vec3};
 use bonedry_lint::{lint_rig_and_clip, LintConfig};
 use bonedry_motion::{
-    generate_crouch_walk_3d, generate_run_cycle_3d, generate_strafe_pack_3d, generate_walk_cycle, mirror_clip_3d, StrideWheelConfig,
+    apply_foot_lock_3d, generate_crouch_walk_3d, generate_hit_react_3d, generate_idle_breathe_3d, generate_run_cycle_3d,
+    generate_swing_attack_3d, generate_strafe_pack_3d, generate_walk_cycle, mirror_clip_3d, StrideWheelConfig,
 };
 
 const FWD: Vec3 = Vec3 { x: 0.0, y: -1.0, z: 0.0 };
@@ -80,6 +81,50 @@ fn walk_and_run_keep_every_bone_length() {
             }
         }
     }
+}
+
+/// Pinning a foot to the ground takes along what hangs from the leg: the toe and any twist bone stay
+/// as they rest on their own bone (BONEDRY-0019). A toe with no frames is left alone.
+#[test]
+fn a_pinned_leg_keeps_what_hangs_from_it() {
+    let mut rig = figure();
+    let mut pairs = vec![("foot_L", "toe_L"), ("foot_R", "toe_R")];
+    for (bone, twist) in [("thigh_L", "thigh_twist"), ("shin_L", "shin_twist")] {
+        let (id, head) = (rig.link_id(bone), rig.links[rig.link_id(bone).unwrap().0].rest_world.pos);
+        let at = head + Vec3::new(0.02, 0.01, -0.1);
+        rig.add_bone_world(twist, id, at, at + Vec3::new(0.0, 0.0, -0.05), None);
+        pairs.push((bone, twist));
+    }
+    let clips = [
+        generate_idle_breathe_3d(&rig, "idle", 2.0, 30.0, 1.0),
+        generate_swing_attack_3d(&rig, "swing", 0.8, 30.0, "right", 30.0, 0.24),
+        generate_hit_react_3d(&rig, "hit", 0.5, 30.0, FWD, 1.0),
+    ];
+    for clip in &clips {
+        for (bone, hangs) in &pairs {
+            let [bone, on] = [bone, hangs].map(|n| rig.link_id(n).unwrap().0);
+            let rest = rig.links[bone].rest_world.inverse_rigid().compose(&rig.links[on].rest_world);
+            let pose = |i: usize, k: usize| Transform {
+                pos: clip.link_tracks[i].positions[k],
+                rot: clip.link_tracks[i].rotations[k],
+                scale: rest.scale,
+            };
+            let (mut off, mut turn) = (0.0_f64, 1.0_f64);
+            for k in 0..clip.num_frames() {
+                let now = pose(bone, k).inverse_rigid().compose(&pose(on, k));
+                off = off.max((now.pos - rest.pos).length());
+                turn = turn.min(now.rot.conjugate().mul(rest.rot).w.abs());
+            }
+            // Smoothing between the two pins moves a twist bone up to 1 mm along its turning bone.
+            let limit = if rig.links[on].name.starts_with("toe") { 1e-4 } else { 0.002 };
+            assert!(off < limit, "{}: {} is {off:.4} m from its place on its bone", clip.name, rig.links[on].name);
+            assert!(turn > 1.0 - 1e-5, "{}: {} is turned on its bone", clip.name, rig.links[on].name);
+        }
+    }
+    let mut short = clips[0].clone();
+    let toe = rig.link_id("toe_L").unwrap().0;
+    short.link_tracks[toe].positions.clear();
+    apply_foot_lock_3d(&rig, &mut short, 0.12);
 }
 
 /// The feet step along the way the figure faces, and the knees bend forward.
