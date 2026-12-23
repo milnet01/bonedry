@@ -1,6 +1,6 @@
 <!-- ants-roadmap-format: 1 -->
 <!-- Generated from the Ants Terminal roadmap store. Edit it with roadmap_log; hand edits are discarded by the next write. -->
-<!-- ants-roadmap-id-high-water: BONEDRY=31 -->
+<!-- ants-roadmap-id-high-water: BONEDRY=32 -->
 # BoneDry (fork) — Roadmap
 
 Work on the milnet01/bonedry fork only (branch ants-integration). Upstream keeps no roadmap.
@@ -298,6 +298,8 @@ Work on the milnet01/bonedry fork only (branch ants-integration). Upstream keeps
   Shipped 2026-12-22 (a42774a): tag("turning", from=, to=) in scripts.
   Sample: docs/fork/vestige/biped_clips.bd (idle, walk, run). Strafe is left
   out until BONEDRY-0027.
+  2026-12-23 (4feb599): the sample now has the strafes too
+  (BONEDRY-0027).
   **Layman:** Label each clip (stop, turn, start, do-not-jump-here) so the game picks the right moments.
   Kind: feature.
   Source: user.
@@ -328,13 +330,18 @@ Work on the milnet01/bonedry fork only (branch ants-integration). Upstream keeps
   Kind: fix.
   Source: review.
 
-- 📋 [BONEDRY-0027] **Make strafe_pack step in the direction each clip names.**
+- ✅ [BONEDRY-0027] **Make strafe_pack step in the direction each clip names.**
   Found 2026-12-22 building the BONEDRY-0023 sample: in the exported .glb every
   strafe clip's feet travel forward and back only, and back, left and right pull
   the knee and ankle 12-30 cm off their bones. generate_strafe_pack_3d
   (crates/bonedry-motion/src/traversal.rs) turns the leg bones of a forward walk
   but does not move them. Then add strafe to docs/fork/vestige/biped_clips.bd;
   BONEDRY-0022 needs it too.
+  Shipped 2026-12-23 (4feb599): each clip steps the way its name says while the
+  body keeps facing forward, and the leg bones keep their length. root_motion on
+  a 3D pack now covers every packed clip. biped_clips.bd has the four strafes,
+  measured travelling 0.9 m along +Z, -Z, +X and -X. Vestige has not loaded them
+  yet.
   **Layman:** The sidestep and backward-walk animations really walk forward, and the legs come apart at the knees.
   Kind: fix.
   Source: review.
@@ -372,6 +379,7 @@ Work on the milnet01/bonedry fork only (branch ants-integration). Upstream keeps
   2026-12-23 (1b9c3e9): 632 bytes under budget. Room can come from
   engine_gamedev.rs: root_motion, foot_lock and polish_motion now edit the clip
   in place instead of rebuilding it, and other stages there still rebuild it.
+  2026-12-23 (4feb599): 8,336 bytes under budget, so room is there now.
   **Layman:** More mouth and eyebrow movements, so speech and expressions look richer.
   Kind: feature.
   Source: vestige-request-2026-12-22.
@@ -381,6 +389,16 @@ Work on the milnet01/bonedry fork only (branch ants-integration). Upstream keeps
   declared_travel_dir and import_glb_animated_bytes does not set it, so
   load_anim reads every clip as travelling along +X. On a turned clip a 3D to
   2D retarget and foot_lock then use the wrong axis. SKILL.md states the limit.
+  Since 4feb599 a strafe also carries declared_facing, which the .glb loses the
+  same way.
   **Layman:** An animation saved facing one way and loaded again is treated as if it walked along the old axis.
   Kind: fix.
   Source: review-2026-12-22.
+
+- 📋 [BONEDRY-0032] **Apply 2D root_motion to every clip in a pack.**
+  Found in the BONEDRY-0027 review: apply_root_motion_2d
+  (crates/bonedry-motion/src/d2/gamedev2d.rs) changes only the first clip of a
+  pack, with no warning. 3D covers every clip since 4feb599.
+  **Layman:** In a 2D animation bundle, the setting that makes the character really travel changes only the first animation.
+  Kind: fix.
+  Source: review-2026-12-23.
