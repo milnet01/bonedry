@@ -1,6 +1,6 @@
 <!-- ants-roadmap-format: 1 -->
 <!-- Generated from the Ants Terminal roadmap store. Edit it with roadmap_log; hand edits are discarded by the next write. -->
-<!-- ants-roadmap-id-high-water: BONEDRY=41 -->
+<!-- ants-roadmap-id-high-water: BONEDRY=42 -->
 # BoneDry (fork) — Roadmap
 
 Work on the milnet01/bonedry fork only (branch ants-integration). Upstream keeps no roadmap.
@@ -247,9 +247,11 @@ Work on the milnet01/bonedry fork only (branch ants-integration). Upstream keeps
   Kind: fix.
   Source: review.
 
-- 📋 [BONEDRY-0019] **Keep the toes on the feet in idle_breathe.**
+- ✅ [BONEDRY-0019] **Keep the toes on the feet in idle_breathe.**
   Found 2026-12-08: in figure_clips.bd's idle, foot_L->toe_L spans
   0.057-0.076 m (rest 0.072) while walk and run hold 0.072.
+  Shipped 2026-12-23 in 36d1eb5: the cause was apply_foot_lock_3d, which
+  left everything hanging from a pinned leg behind.
   **Layman:** In the standing idle animation the toes drift slightly off the feet.
   Kind: fix.
   Source: review.
@@ -507,3 +509,13 @@ Work on the milnet01/bonedry fork only (branch ants-integration). Upstream keeps
   Kind: fix.
   Source: review-code 2026-12-23.
   Priority: 4 — Wrong file only when a script names a missing file; our installs use the native server.
+
+- 📋 [BONEDRY-0042] **Take the toes along when the 2D foot lock pins a foot.**
+  Found by BONEDRY-0019. apply_foot_lock_2d
+  (crates/bonedry-motion/src/polish.rs) re-poses the thigh, shin and foot but
+  not the bones hanging from them, as the 3D one did. Read in the code, not
+  seen in a clip.
+  **Layman:** On a 2D figure with toes, the toes can drift off the feet when the feet are held to the ground.
+  Kind: fix.
+  Source: write-code 2026-12-23.
+  Priority: 4 — Shows only on a 2D figure with bones below the foot, shin or thigh.
