@@ -80,12 +80,13 @@ step_oracle() {
     uv run "${PYDEPS[@]}" python bench/verify_external.py
 }
 
+examples=(examples/*.bd)
 step_parity() {
     need_build
     local nat="$OUT/parity/native" was="$OUT/parity/wasm" f ex
     rm -rf "$OUT/parity"
     mkdir -p "$nat" "$was"
-    for f in examples/*.bd; do
+    for f in "${examples[@]}"; do
         ex=$(basename "$f" .bd)
         ./target/release/bonedry eval --strict --deny-warnings "$f" --out "$nat/$ex.png" > "$nat/$ex.json"
         node "$OUT/npm/bin/bonedry.mjs" eval --strict --deny-warnings "$f" --out "$was/$ex.png" > "$was/$ex.json"
@@ -97,11 +98,17 @@ for k in ("links", "joints", "clip_frames"):
     assert a.get(k) == b.get(k), f"{sys.argv[3]} mismatch on {k}: {a.get(k)} != {b.get(k)}"
 assert a.get("lint") is None and b.get("lint") is None, f"{sys.argv[3]} expected clean lint"
 PY
+        tasks +1
     done
     # The PNG set ci.yml compares byte for byte.
     for ex in four_bar ik_robot_arm biped_walk rootcause_oak_wind 3d_biped_cloth_cape gamedev_3d_combat_hero gamedev_3d_knight_equipped gamedev_3d_quadruped_gallop gamedev_3d_clean_knight gamedev_3d_duel_pair mocap_bvh_cleanup stylized_combat_3d vfx_groom_cfx_usd; do
         cmp -s "$nat/$ex.png" "$was/$ex.png" || { echo "PNG differs: $ex" >&2; return 1; }
     done
+}
+
+# How far the run is, for `quiet-machine queue`; does nothing where it is not installed.
+tasks() {
+    if command -v quiet-machine >/dev/null; then quiet-machine tasks "$1" || true; fi
 }
 
 ALL=(test nofeat build npm budget oracle parity)
@@ -117,8 +124,13 @@ case ${1:-} in
     *) echo "usage: $0 [--docs | --step NAME]" >&2; exit 2 ;;
 esac
 
+# One task a step, and one more for each example the parity step compares.
+total=${#steps[@]}
+[[ " ${steps[*]} " != *" parity "* ]] || total=$((total + ${#examples[@]}))
+[[ $total -eq 0 ]] || tasks "$total"
 for s in "${steps[@]}"; do
     echo "== local-ci: $s" >&2
     "step_$s"
+    tasks +1
 done
 echo "== local-ci: passed (${steps[*]:-nothing to run})" >&2
