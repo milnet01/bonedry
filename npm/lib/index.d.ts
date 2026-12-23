@@ -36,11 +36,17 @@ export interface BoneDryCallResponse<T = unknown> {
   artifacts: BoneDryArtifact[];
 }
 
+/** The folders file access is limited to, from `bonedry-mcp --root`. */
+export interface BoneDryRoots {
+  /** The path to open for `p`; throws when it lies outside the folders. */
+  resolve(p: string, what: string): string;
+}
+
 export interface BoneDryWasmRuntime {
   mountFile(virtualPath: string, data: Uint8Array | ArrayBufferLike): void;
-  autoMountFromCode(code: string, baseDir?: string): void;
+  autoMountFromCode(code: string, baseDir?: string, roots?: BoneDryRoots): void;
   callJson<T = unknown>(reqObj: Record<string, unknown>): BoneDryCallResponse<T>;
-  writeArtifactsToDisk(artifacts: BoneDryArtifact[], baseDir?: string): void;
+  writeArtifactsToDisk(artifacts: BoneDryArtifact[], baseDir?: string, roots?: BoneDryRoots): void;
 }
 
 export function createBoneDryWasm(wasmPath?: string): Promise<BoneDryWasmRuntime>;

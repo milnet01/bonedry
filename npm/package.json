@@ -30,7 +30,7 @@
   ],
   "scripts": {
     "build:wasm": "RUSTFLAGS=\"--remap-path-prefix=$HOME=/home\" cargo build --release --target wasm32-unknown-unknown --manifest-path ../Cargo.toml -p bonedry-wasm && cp ../target/wasm32-unknown-unknown/release/bonedry_wasm.wasm wasm/bonedry.wasm",
-    "test": "node test/smoke.mjs",
+    "test": "node test/smoke.mjs && node test/mcp_root.mjs",
     "prepublishOnly": "npm test"
   },
   "keywords": [

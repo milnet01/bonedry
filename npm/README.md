@@ -29,6 +29,8 @@ forma eval -e '...' --scene --out - \
 }
 ```
 
+Add `"--root", "<dir>"` to `args` to refuse every read and write outside that folder; repeat it for more folders. Without it, the server can reach any file you can.
+
 ## JavaScript / TypeScript API
 
 ```js

@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { Roots, underDir } from "./roots.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const encoder = new TextEncoder();
@@ -42,22 +43,27 @@ export async function createBoneDryWasm(wasmPath) {
     }
   }
 
-  /** Automatically mount any local files referenced by `load`/`load_svg`/`load_anim`/`load_bvh`/`policy_*` in BoneDry-Pipe code. */
-  function autoMountFromCode(code, baseDir = process.cwd()) {
+  /**
+   * Automatically mount any local files referenced by `load`/`load_svg`/`load_anim`/`load_bvh`/`policy_*` in BoneDry-Pipe code.
+   * Throws on a reference outside `roots`, whether or not the file exists.
+   */
+  function autoMountFromCode(code, baseDir = process.cwd(), roots = new Roots()) {
     const re =
       /\b(?:(?:load|load_svg|load_anim|load_bvh|policy_rollout|policy_blend)\s*\(\s*"([^"]+)"|(?:path|policy)\s*=\s*"([^"]+)")/g;
+    const found = [];
     let m;
     while ((m = re.exec(code)) !== null) {
       const refPath = m[1] || m[2];
-      if (!refPath || refPath === "-") continue;
-      const candidates = path.isAbsolute(refPath)
-        ? [refPath]
-        : [path.resolve(baseDir, refPath), path.resolve(process.cwd(), refPath)];
+      // load_svg also takes the drawing itself instead of a path.
+      if (!refPath || refPath === "-" || refPath.trimStart().startsWith("<svg")) continue;
+      const candidates = [...new Set([baseDir, process.cwd()].map((dir) => underDir(dir, refPath)))].map((p) =>
+        roots.resolve(p, "input file")
+      );
       const diskPath = candidates.find((p) => fs.existsSync(p));
-      if (diskPath) {
-        mountFile(refPath, fs.readFileSync(diskPath));
-      }
+      if (diskPath) found.push([refPath, diskPath]);
     }
+    // Mounted only once every reference has passed, so a refused script mounts nothing.
+    for (const [refPath, diskPath] of found) mountFile(refPath, fs.readFileSync(diskPath));
   }
 
   function callJson(reqObj) {
@@ -84,12 +90,11 @@ export async function createBoneDryWasm(wasmPath) {
     return { resp, artifacts };
   }
 
-  function writeArtifactsToDisk(artifacts, baseDir = process.cwd()) {
-    for (const art of artifacts) {
-      const full = path.isAbsolute(art.path) ? art.path : path.resolve(baseDir, art.path);
-      fs.mkdirSync(path.dirname(full), { recursive: true });
-      fs.writeFileSync(full, art.bytes);
-    }
+  /** Write artifacts to disk. Every path is checked against `roots` first, so one refused path writes nothing. */
+  function writeArtifactsToDisk(artifacts, baseDir = process.cwd(), roots = new Roots()) {
+    const targets = artifacts.map((art) => roots.resolve(underDir(baseDir, art.path), "output path"));
+    for (const target of targets) fs.mkdirSync(path.dirname(target), { recursive: true });
+    artifacts.forEach((art, i) => fs.writeFileSync(targets[i], art.bytes));
   }
 
   return {
