@@ -4,7 +4,7 @@
 //! - `generate_wind_sway_2d`: Multi-harmonic 2D cantilever foliage/banner sway
 
 use crate::d2::procedural::{apply_secondary_chain_2d, init_link_tracks_2d, push_frame_poses_2d};
-use crate::locomotion::{quintic_hermite, stance_beta, MAX_HIP_DROP};
+use crate::locomotion::{stance_beta, MAX_HIP_DROP};
 use bonedry_core::d2::angle_diff;
 use bonedry_core::{Clip2D, LinkId, Rig2D, Rot2, Transform2D, Vec2};
 use bonedry_solve::{solve_two_bone_ik_2d, TwoBone2DConfig};
@@ -181,11 +181,14 @@ pub(crate) fn generate_step_cycle_2d(
             // Stance: constant-speed ground contact (zero foot slide in world frame)
             (half_stance * (1.0 - 2.0 * v / beta), 0.0, 0.0)
         } else {
-            // Swing: C2 quintic matching position, velocity and zero acceleration at both ends
+            // Swing: the foot leaves and lands at the ground's speed. The septic holds back its forward
+            // motion and sin^2 lifts it early (sin^3 is too slow), so it is clear of the ground before
+            // it moves forward; otherwise it slides.
             let s = (v - beta) / (1.0 - beta);
-            let s3 = (PI * s).sin().powi(3);
-            let x = quintic_hermite(-half_stance, swing_slope, half_stance, swing_slope, s);
-            (x, cfg.step_height_m * s3, 0.18 * s3 * (PI * s).cos())
+            let ease = s.powi(4) * (35.0 + s * (-84.0 + s * (70.0 - 20.0 * s)));
+            let x = -half_stance + swing_slope * s + (2.0 * half_stance - swing_slope) * ease;
+            let sin_s = (PI * s).sin();
+            (x, cfg.step_height_m * sin_s.powi(2), 0.18 * sin_s.powi(3) * (PI * s).cos())
         };
         (Vec2::new(rig.links[thigh.0].rest_world.pos.x + x, foot_rest_y + lift), pitch, v < beta)
     };

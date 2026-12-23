@@ -91,7 +91,7 @@ impl Default for StrideWheelConfig {
 /// Exact C^2 quintic Hermite interpolation on `s in [0, 1]` matching endpoint positions & slopes
 /// with zero second derivatives (`p''(0) = p''(1) = 0`) for jerk-free stance/swing transitions.
 #[inline]
-pub(crate) fn quintic_hermite(p0: f64, m0: f64, p1: f64, m1: f64, s: f64) -> f64 {
+fn quintic_hermite(p0: f64, m0: f64, p1: f64, m1: f64, s: f64) -> f64 {
     let s2 = s * s;
     let s3 = s2 * s;
     let s4 = s3 * s;

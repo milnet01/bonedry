@@ -111,6 +111,33 @@ fn walk_and_crouch_2d_keep_the_planted_foot_down() {
     }
 }
 
+/// A foot within 15 mm of the ground moves back at the speed its stride sets, to 0.2 m/s. The
+/// foot-slide lint compares it with the clip's declared speed instead.
+#[test]
+fn walk_and_crouch_2d_feet_do_not_slide() {
+    let rig = build_biped_2d("hero", "side");
+    let mut clips = Vec::new();
+    for stride_m in [0.5, 0.68, 0.72] {
+        let cfg = WalkCycle2DConfig { stride_m, ..WalkCycle2DConfig::default() };
+        for fps in [30.0, 60.0] {
+            let name = format!("walk_{stride_m}_{fps}");
+            clips.push((stride_m, generate_walk_cycle_2d(&rig, name, 1.0, fps, true, &cfg)));
+        }
+        clips.push((stride_m, generate_crouch_walk_2d(&rig, format!("crouch_{stride_m}"), 1.0, 30.0, 0.8, stride_m)));
+    }
+    for (stride, clip) in &clips {
+        for foot in ["foot_L", "foot_R"] {
+            let p = &track_2d(clip, foot).positions;
+            let low = p.iter().map(|p| p.y).fold(f64::MAX, f64::min) + 0.015;
+            for w in p.windows(2).filter(|w| w[0].y <= low && w[1].y <= low) {
+                // The body covers two strides in the one-second clip.
+                let slide = ((w[1].x - w[0].x) * clip.fps + 2.0 * stride).abs();
+                assert!(slide < 0.2, "{}: {foot} slides at {slide:.2} m/s", clip.name);
+            }
+        }
+    }
+}
+
 /// The crouch holds the hips well below the walk's at the same stride.
 #[test]
 fn crouch_walk_2d_is_lower_than_the_walk() {
