@@ -1,7 +1,8 @@
 //! 2D Gamedev Action, Combat, Pose-Mirroring, Upper-Body Layering & Root-Motion Generators.
 
-use crate::d2::locomotion::{generate_walk_cycle_2d, WalkCycle2DConfig};
+use crate::d2::locomotion::{generate_step_cycle_2d, WalkCycle2DConfig};
 use crate::d2::procedural::{init_link_tracks_2d, push_frame_poses_2d};
+use crate::gamedev::other_side;
 use bonedry_core::d2::angle_diff;
 use bonedry_core::{
     AnimEvent, Clip2D, HitboxKind, HitboxWindow2D, LinkId, Rig2D, RootMotionMode, Rot2,
@@ -112,7 +113,8 @@ pub fn generate_idle_breathe_2d(
     clip
 }
 
-/// Generate a high-energy 2D run cycle with forward torso lean and automatic footstep events.
+/// Generate a high-energy 2D run cycle with forward torso lean and a `footstep_L` / `footstep_R`
+/// event (value `run`) as each foot lands.
 #[must_use]
 pub fn generate_run_cycle_2d(
     rig: &Rig2D,
@@ -122,9 +124,9 @@ pub fn generate_run_cycle_2d(
     speed: f64,
     stride: f64,
 ) -> Clip2D {
-    let mut clip = generate_walk_cycle_2d(
+    let (mut clip, landings) = generate_step_cycle_2d(
         rig,
-        name,
+        name.into(),
         duration.max(0.45),
         fps,
         true,
@@ -138,16 +140,9 @@ pub fn generate_run_cycle_2d(
             ..WalkCycle2DConfig::default()
         },
     );
-    clip.events.push(AnimEvent {
-        time: clip.duration * 0.25,
-        name: "footstep_L".into(),
-        value: Some("run".into()),
-    });
-    clip.events.push(AnimEvent {
-        time: clip.duration * 0.75,
-        name: "footstep_R".into(),
-        value: Some("run".into()),
-    });
+    for (name, time) in landings {
+        clip.events.push(AnimEvent { time, name: name.into(), value: Some("run".into()) });
+    }
     clip
 }
 
@@ -354,7 +349,7 @@ pub fn generate_hit_react_2d(
     clip
 }
 
-/// Mirror a 2D clip across the Y axis (`+X` <-> `-X`) and swap `*_L` <-> `*_R` tracks.
+/// Mirror a 2D clip across the Y axis (`+X` <-> `-X`) and swap `*_L` <-> `*_R` tracks and event names.
 #[must_use]
 pub fn mirror_clip_2d(rig: &Rig2D, clip: &Clip2D, name: impl Into<String>) -> Clip2D {
     let mut out = clip.clone();
@@ -367,14 +362,7 @@ pub fn mirror_clip_2d(rig: &Rig2D, clip: &Clip2D, name: impl Into<String>) -> Cl
         .collect();
 
     for tr in &mut out.link_tracks {
-        let partner = if let Some(stem) = tr.link_name.strip_suffix("_L") {
-            format!("{stem}_R")
-        } else if let Some(stem) = tr.link_name.strip_suffix("_R") {
-            format!("{stem}_L")
-        } else {
-            tr.link_name.clone()
-        };
-        let src_id = rig.link_id(&partner).unwrap_or(tr.link_id);
+        let src_id = rig.link_id(&other_side(&tr.link_name)).unwrap_or(tr.link_id);
         if let Some(&si) = src_by_id.get(&src_id) {
             let src = &clip.link_tracks[si];
             tr.positions = src.positions.iter().map(|&p| Vec2::new(-p.x, p.y)).collect();
@@ -382,6 +370,10 @@ pub fn mirror_clip_2d(rig: &Rig2D, clip: &Clip2D, name: impl Into<String>) -> Cl
             tr.scales = src.scales.clone();
             tr.shears = src.shears.iter().map(|&s| Vec2::new(-s.x, s.y)).collect();
         }
+    }
+    // Events named for a side trade sides too, as in the 3D mirror.
+    for ev in &mut out.events {
+        ev.name = other_side(&ev.name);
     }
     out
 }

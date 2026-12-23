@@ -469,7 +469,7 @@ pub fn mirror_clip_3d(rig: &RigGraph, clip: &Clip, name: impl Into<String>) -> C
 }
 
 /// `name` with a trailing `_L` / `_R` swapped for the other side; any other name unchanged.
-fn other_side(name: &str) -> String {
+pub(crate) fn other_side(name: &str) -> String {
     if let Some(stem) = name.strip_suffix("_L") {
         format!("{stem}_R")
     } else if let Some(stem) = name.strip_suffix("_R") {

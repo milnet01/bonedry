@@ -46,6 +46,32 @@ pub fn generate_walk_cycle_2d(
     looped: bool,
     cfg: &WalkCycle2DConfig,
 ) -> Clip2D {
+    generate_step_cycle_2d(rig, name.into(), duration, fps, looped, cfg).0
+}
+
+/// Index of the frame a foot lands on, from its height on each frame of a loop whose last
+/// frame repeats the first. `None` for a foot that never leaves the ground.
+fn landing_frame(heights: &[f64]) -> Option<usize> {
+    let n = heights.len().saturating_sub(1);
+    let lowest = (0..n).min_by(|&a, &b| heights[a].total_cmp(&heights[b]))?;
+    let highest = heights.iter().copied().fold(f64::MIN, f64::max);
+    // Down: within 2% of the foot's own rise and fall, so rig size does not matter.
+    let down = heights[lowest] + 0.02 * (highest - heights[lowest]);
+    // Step back from the lowest frame to the first one on the ground.
+    (0..n).map(|back| (lowest + n - back) % n).find(|&k| heights[(k + n - 1) % n] > down)
+}
+
+/// [`generate_walk_cycle_2d`] plus the time each foot lands, as (`footstep_L` / `footstep_R`, seconds)
+/// in time order. Read from the finished steps, not the stance phase: at a long stride the
+/// leg cannot reach the ground until well after stance begins.
+pub(crate) fn generate_step_cycle_2d(
+    rig: &Rig2D,
+    name: String,
+    duration: f64,
+    fps: f64,
+    looped: bool,
+    cfg: &WalkCycle2DConfig,
+) -> (Clip2D, Vec<(&'static str, f64)>) {
     let mut clip = Clip2D::new(name, duration, fps, looped);
     clip.declared_speed_mps = Some(cfg.speed_mps);
     let n = clip.num_frames();
@@ -67,12 +93,12 @@ pub fn generate_walk_cycle_2d(
             .or_else(|| rig.link_id(fallback))
     };
 
-    let legs: Vec<(LinkId, LinkId, Option<LinkId>, f64, i8)> = [
-        ("leg_L", "thigh_L", "shin_L", "shin_L", "foot_L", 0.25, 1i8),
-        ("leg_R", "thigh_R", "shin_R", "shin_R", "foot_R", 0.75, 1i8),
+    let legs: Vec<(LinkId, LinkId, Option<LinkId>, f64, i8, &'static str)> = [
+        ("leg_L", "thigh_L", "shin_L", "shin_L", "foot_L", 0.25, 1i8, "footstep_L"),
+        ("leg_R", "thigh_R", "shin_R", "shin_R", "foot_R", 0.75, 1i8, "footstep_R"),
     ]
     .iter()
-    .filter_map(|&(ut, un, lt, ln, ft, phase, bend)| {
+    .filter_map(|&(ut, un, lt, ln, ft, phase, bend, step)| {
         let u = find_link(ut, un)?;
         let l = find_link(lt, ln).or_else(|| {
             rig.joints
@@ -81,7 +107,7 @@ pub fn generate_walk_cycle_2d(
                 .map(|j| j.child)
         })?;
         let f = find_link(ft, ft);
-        Some((u, l, f, phase, bend))
+        Some((u, l, f, phase, bend, step))
     })
     .collect();
 
@@ -108,9 +134,10 @@ pub fn generate_walk_cycle_2d(
     let half_stride = 0.5 * cfg.stride_m;
     let foot_rest_y = legs
         .first()
-        .map(|&(_, l, _, _, _)| rig.bone_segment_world(l).1.y)
+        .map(|&(_, l, ..)| rig.bone_segment_world(l).1.y)
         .unwrap_or(ground_y + 0.05);
 
+    let mut foot_heights = vec![Vec::with_capacity(n); legs.len()];
     for fi in 0..n {
         let u = (fi as f64) / ((n - 1).max(1) as f64);
         let theta = 2.0 * PI * u;
@@ -147,7 +174,9 @@ pub fn generate_walk_cycle_2d(
         }
 
         // 3. Stride-wheel legs solved via Analytic 2D Soft 2-Bone IK
-        for &(thigh, shin, foot_opt, phase_off, bend_dir) in &legs {
+        for (&(thigh, shin, foot_opt, phase_off, bend_dir, _), heights) in
+            legs.iter().zip(&mut foot_heights)
+        {
             let hip_rel = rig.links[thigh.0].rest_world.pos - pelvis_rest.pos;
             let hip_w = poses[pelvis_id.0].pos + Rot2::from_angle(pelvis_rot_delta).rotate(hip_rel);
             let l1 = rig.links[thigh.0].bone_length.unwrap_or(0.4);
@@ -184,6 +213,7 @@ pub fn generate_walk_cycle_2d(
                     max_stretch: 1.0,
                 },
             );
+            heights.push(sol.end.y);
             poses[thigh.0] = Transform2D::from_pos_rot(hip_w, Rot2::from_angle(sol.angle1));
             poses[shin.0] = Transform2D::from_pos_rot(sol.mid, Rot2::from_angle(sol.angle2));
             if let Some(foot_id) = foot_opt {
@@ -233,7 +263,13 @@ pub fn generate_walk_cycle_2d(
         );
     }
 
-    clip
+    let mut landings: Vec<(&'static str, f64)> = legs
+        .iter()
+        .zip(&foot_heights)
+        .filter_map(|(&(.., step), heights)| Some((step, clip.times[landing_frame(heights)?])))
+        .collect();
+    landings.sort_by(|a, b| a.1.total_cmp(&b.1));
+    (clip, landings)
 }
 
 /// Generate a 2D jump cycle (anticipation crouch -> launch stretch -> airborne tuck -> landing squash).

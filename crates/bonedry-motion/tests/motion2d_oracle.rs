@@ -1,8 +1,8 @@
 use bonedry_bind::build_biped_2d;
-use bonedry_core::{Rig2D, Vec2};
+use bonedry_core::{Clip2D, Rig2D, Vec2};
 use bonedry_motion::{
-    apply_squash_stretch_2d, generate_jump_cycle_2d, generate_walk_cycle_2d,
-    rollout_rig2d_policy, spring_decay_vec2, transition_inertial_quintic_2d, PolicyLayer,
+    apply_squash_stretch_2d, generate_jump_cycle_2d, generate_run_cycle_2d, generate_walk_cycle_2d,
+    mirror_clip_2d, rollout_rig2d_policy, spring_decay_vec2, transition_inertial_quintic_2d, PolicyLayer,
     PolicyMetadata, PolicyMlp, RigRl2DEnv, RigRl2DSpec, WalkCycle2DConfig,
 };
 
@@ -55,6 +55,46 @@ fn walk_cycle_2d_squash_and_bollo_transition() {
     let blended = transition_inertial_quintic_2d(&walk, &jump, "walk_to_jump", 0.25);
     assert!(blended.duration > 1.8);
     assert!(blended.link_tracks.iter().all(|tr| tr.positions.iter().all(|p| p.is_finite())));
+}
+
+/// Each foot has one footstep event, and it fires as that foot comes down: on the ground
+/// then, in the air 50 ms before (BONEDRY-0024).
+fn assert_footsteps_on_landing_2d(clip: &Clip2D) {
+    for s in ["L", "R"] {
+        let foot = format!("foot_{s}");
+        let track = clip.link_tracks.iter().find(|t| t.link_name == foot).unwrap();
+        let ground = track.positions.iter().map(|p| p.y).fold(f64::MAX, f64::min);
+        // Height above the ground at a time, wrapping round the loop.
+        let height = |t: f64| {
+            let k = (t.rem_euclid(clip.duration) * clip.fps).round() as usize;
+            track.positions[k].y - ground
+        };
+        let evs: Vec<_> = clip.events.iter().filter(|e| e.name == format!("footstep_{s}")).collect();
+        assert_eq!(evs.len(), 1, "{}: footstep_{s} events", clip.name);
+        let (at, before) = (height(evs[0].time), height(evs[0].time - 0.05));
+        assert!(at < 0.005, "{}: {foot} is {at:.3} m up at footstep_{s}", clip.name);
+        assert!(before > 0.015, "{}: {foot} was already down before footstep_{s} ({before:.3} m)", clip.name);
+    }
+    assert_eq!(clip.events.len(), 2, "{}: events besides the two footsteps", clip.name);
+    assert!(clip.events[0].time <= clip.events[1].time, "{}: events out of time order", clip.name);
+}
+
+#[test]
+fn run_2d_footsteps_fire_when_the_foot_lands() {
+    let rig = build_biped_2d("hero", "side");
+    for stride in [0.85, 1.0, 1.25] {
+        let run = generate_run_cycle_2d(&rig, format!("run_{stride}"), 0.6, 120.0, 2.5, stride);
+        assert_footsteps_on_landing_2d(&run);
+        assert!(run.events.iter().all(|e| e.value.as_deref() == Some("run")));
+    }
+}
+
+/// Mirroring swaps the feet, so it swaps the footstep names too.
+#[test]
+fn mirrored_2d_footsteps_name_the_foot_that_lands() {
+    let rig = build_biped_2d("hero", "side");
+    let run = generate_run_cycle_2d(&rig, "run", 0.6, 120.0, 2.5, 1.0);
+    assert_footsteps_on_landing_2d(&mirror_clip_2d(&rig, &run, "run_m"));
 }
 
 #[test]
