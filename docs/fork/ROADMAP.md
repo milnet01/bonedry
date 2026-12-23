@@ -1,6 +1,6 @@
 <!-- ants-roadmap-format: 1 -->
 <!-- Generated from the Ants Terminal roadmap store. Edit it with roadmap_log; hand edits are discarded by the next write. -->
-<!-- ants-roadmap-id-high-water: BONEDRY=35 -->
+<!-- ants-roadmap-id-high-water: BONEDRY=36 -->
 # BoneDry (fork) — Roadmap
 
 Work on the milnet01/bonedry fork only (branch ants-integration). Upstream keeps no roadmap.
@@ -313,8 +313,12 @@ Work on the milnet01/bonedry fork only (branch ants-integration). Upstream keeps
   Kind: feature.
   Source: user.
 
-- 📋 [BONEDRY-0024] **Check that the 2D run_cycle's footstep events fire when each foot lands.**
+- ✅ [BONEDRY-0024] **Check that the 2D run_cycle's footstep events fire when each foot lands.**
   Found in the BONEDRY-0018 review (2026-12-17): crates/bonedry-motion/src/d2/gamedev2d.rs puts footstep_L at 25% and footstep_R at 75% of the clip, the times the 3D run had wrong (footstep_L fired when the right foot landed). Not yet checked against generate_walk_cycle_2d's leg phases.
+  Shipped 2026-12-23 (bec18b0): the 2D run named the wrong foot, with that foot
+  in the air. Its events now fire when each foot really lands, and mirror_clip
+  swaps _L/_R event names on 2D clips. The 2D walk_cycle, strafe_pack and
+  crouch_walk write no footstep events.
   **Layman:** In 2D runs the footstep sound may play for the wrong foot.
   Kind: fix.
   Source: review.
@@ -432,3 +436,12 @@ Work on the milnet01/bonedry fork only (branch ants-integration). Upstream keeps
   **Layman:** After a freeze-frame on a hit, later sounds can play slightly before the movement they belong to.
   Kind: fix.
   Source: review-2026-12-23.
+
+- 📋 [BONEDRY-0036] **Keep the feet on the ground through the 2D walk, run and crouch.**
+  Found 2026-12-23 by BONEDRY-0024. generate_walk_cycle_2d never lowers the
+  hips, so the legs cannot reach the ground at full stride: on biped_2d the
+  planted ankle rises about 10 cm in the default walk and 17 cm in a 1 m
+  stride run. The 3D run had the same fault (BONEDRY-0018).
+  **Layman:** In 2D walks and runs the foot that should be on the ground lifts off it.
+  Kind: fix.
+  Source: review.
