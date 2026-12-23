@@ -1,6 +1,6 @@
 <!-- ants-roadmap-format: 1 -->
 <!-- Generated from the Ants Terminal roadmap store. Edit it with roadmap_log; hand edits are discarded by the next write. -->
-<!-- ants-roadmap-id-high-water: BONEDRY=32 -->
+<!-- ants-roadmap-id-high-water: BONEDRY=35 -->
 # BoneDry (fork) — Roadmap
 
 Work on the milnet01/bonedry fork only (branch ants-integration). Upstream keeps no roadmap.
@@ -58,6 +58,14 @@ Work on the milnet01/bonedry fork only (branch ants-integration). Upstream keeps
   **Layman:** The JavaScript version of the BoneDry server ignores the folder limit; our installs do not use it.
   Kind: security.
   Source: review.
+
+- 📋 [BONEDRY-0035] **Queue the local gate once, not twice.**
+  scripts/local-ci.sh re-runs itself under quiet-machine even when it is already
+  inside a quiet-machine run, so the gate held one slot while it queued for a second
+  (over an hour on 2026-12-23). Skip the re-run when QUIET_MACHINE_RUN is set.
+  **Layman:** BoneDry's checks waited in the machine queue twice and blocked a slot for other projects.
+  Kind: fix.
+  Source: planned.
 
 ## BD02 — What Vestige needs
 
@@ -363,10 +371,13 @@ Work on the milnet01/bonedry fork only (branch ants-integration). Upstream keeps
   Kind: feature.
   Source: vestige-request-2026-12-22.
 
-- 📋 [BONEDRY-0029] **Add footstep events to walk_cycle.**
+- ✅ [BONEDRY-0029] **Add footstep events to walk_cycle.**
   run_cycle writes footstep_L and footstep_R when each foot lands
   (BONEDRY-0018); walk_cycle writes none. 3D first; 2D run timing is
   BONEDRY-0024.
+  Shipped 2026-12-23 (80abf38): walk_cycle and every 3D strafe_pack clip write
+  footstep_R and footstep_L, value "walk", as each foot lands. crouch_walk and
+  mirror_clip named the wrong foot; both fixed. Vestige has not loaded them yet.
   **Layman:** Walking animations should say when each foot lands, as running ones already do, so a game can play the sound.
   Kind: feature.
   Source: vestige-request-2026-12-22.
@@ -400,5 +411,23 @@ Work on the milnet01/bonedry fork only (branch ants-integration). Upstream keeps
   (crates/bonedry-motion/src/d2/gamedev2d.rs) changes only the first clip of a
   pack, with no warning. 3D covers every clip since 4feb599.
   **Layman:** In a 2D animation bundle, the setting that makes the character really travel changes only the first animation.
+  Kind: fix.
+  Source: review-2026-12-23.
+
+- 📋 [BONEDRY-0033] **Keep an overlay clip's events right in additive_layer.**
+  Found in the BONEDRY-0029 review. apply_additive_layer_3d
+  (crates/bonedry-motion/src/gamedev.rs) copies every overlay event whatever the
+  mask, and leaves its time unscaled although the overlay's poses are stretched to
+  the base clip. A walk's arms over a run add the walk's footsteps too.
+  **Layman:** Borrowing only the arm swing from a walk also borrows its footstep sounds, at the wrong moments.
+  Kind: fix.
+  Source: review-2026-12-23.
+
+- 📋 [BONEDRY-0034] **Move events along with the poses in hitstop.**
+  Found in the BONEDRY-0029 review. apply_hitstop_3d
+  (crates/bonedry-motion/src/stylized.rs) holds and squeezes the poses but leaves
+  the clip's events at their old times, so a footstep after the hit can fire
+  before its foot lands.
+  **Layman:** After a freeze-frame on a hit, later sounds can play slightly before the movement they belong to.
   Kind: fix.
   Source: review-2026-12-23.
