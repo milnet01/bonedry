@@ -1,6 +1,6 @@
 <!-- ants-roadmap-format: 1 -->
 <!-- Generated from the Ants Terminal roadmap store. Edit it with roadmap_log; hand edits are discarded by the next write. -->
-<!-- ants-roadmap-id-high-water: BONEDRY=39 -->
+<!-- ants-roadmap-id-high-water: BONEDRY=40 -->
 # BoneDry (fork) — Roadmap
 
 Work on the milnet01/bonedry fork only (branch ants-integration). Upstream keeps no roadmap.
@@ -462,11 +462,16 @@ Work on the milnet01/bonedry fork only (branch ants-integration). Upstream keeps
   Kind: fix.
   Source: review-2026-12-23.
 
-- 📋 [BONEDRY-0038] **Keep the hind legs of a 2D quadruped joined in walk_cycle.**
+- ✅ [BONEDRY-0038] **Keep the hind legs of a 2D quadruped joined in walk_cycle.**
   Found in the BONEDRY-0036 review. build_quadruped_2d tags the hind shins as
   feet, so walk_cycle poses each shin and then moves it to the ankle, off the
   thigh. Its hips are not lowered either, because that would push the front
   paws into the ground. quadruped_gait is a separate generator.
+  Shipped 2026-12-23 (d95f4b4): all four legs stay joined and step in
+  diagonal pairs in the walk, run and crouch, and the hips drop so the paws
+  reach the ground. The slide check now measures the paw, not the knee. The
+  default 0.72 m stride is longer than quadruped_2d's legs can keep planted, so
+  it still warns; a 0.5 m stride does not.
   **Layman:** A four-legged 2D character given the two-legged walk has its back legs come apart.
   Kind: fix.
   Source: review-2026-12-23.
@@ -477,5 +482,15 @@ Work on the milnet01/bonedry fork only (branch ants-integration). Upstream keeps
   landing falls inside that band, so a walk that is clean at 30 fps can warn
   at 120.
   **Layman:** The same 2D walk can pass the sliding-feet check at one frame rate and fail it at another.
+  Kind: fix.
+  Source: review-2026-12-23.
+
+- 📋 [BONEDRY-0040] **Keep the paws from sliding in the 2D quadruped_gait.**
+  Found 2026-12-23 by BONEDRY-0038. generate_quadruped_gait_2d
+  (crates/bonedry-motion/src/d2/traversal2d.rs) swings the legs by angle and
+  does not plant the paws. On quadruped_2d the slide check reads about
+  2.5 m/s in the default trot and 0.6 m/s in the gallop. The check looks only
+  at bones tagged foot, so it never sees the front paws, tagged hand.
+  **Layman:** A trotting or galloping 2D animal looks as if it skates over the ground.
   Kind: fix.
   Source: review-2026-12-23.
