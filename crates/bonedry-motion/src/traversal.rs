@@ -339,16 +339,10 @@ pub fn generate_crouch_walk_3d(
             }
         }
     }
-    clip.events.push(AnimEvent {
-        time: clip.duration * 0.25,
-        name: "footstep_stealth_L".into(),
-        value: None,
-    });
-    clip.events.push(AnimEvent {
-        time: clip.duration * 0.75,
-        name: "footstep_stealth_R".into(),
-        value: None,
-    });
+    for footstep in &mut clip.events {
+        footstep.name = footstep.name.replace("footstep", "footstep_stealth");
+        footstep.value = None;
+    }
     clip
 }
 

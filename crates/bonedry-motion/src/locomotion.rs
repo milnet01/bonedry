@@ -1,5 +1,5 @@
 use crate::spring::spring_follow_quat;
-use bonedry_core::{Clip, LinkId, LinkTrack, Quat, RigGraph, Transform, Vec3};
+use bonedry_core::{AnimEvent, Clip, LinkId, LinkTrack, Quat, RigGraph, Transform, Vec3};
 use bonedry_solve::solve_two_bone_ik;
 use serde::{Deserialize, Serialize};
 use std::f64::consts::PI;
@@ -67,7 +67,7 @@ fn stance_beta(stance_fraction: f64) -> f64 {
 }
 
 /// Clip phase in [0, 1) at which the left and the right foot land.
-pub(crate) fn touchdown_phases(stance_fraction: f64) -> [f64; 2] {
+fn touchdown_phases(stance_fraction: f64) -> [f64; 2] {
     let beta = stance_beta(stance_fraction);
     LEG_PHASE_OFFSET.map(|off| (0.25 - 0.5 * beta - off).rem_euclid(1.0))
 }
@@ -114,6 +114,8 @@ fn align_bone_rot(rest_rot: Quat, rest_dir_world: Vec3, new_dir_world: Vec3) -> 
 ///
 /// During stance (`stance_fraction` of the cycle, centred on leg phase 0.25; see `LEG_PHASE_OFFSET`), every planted foot translates backward at **exact `-speed_mps`**
 /// relative to the character frame — guaranteeing **zero travel-cancelled foot sliding** at any velocity!
+///
+/// A `footstep_L` / `footstep_R` event (value `walk`) marks each foot landing.
 pub fn generate_walk_cycle(
     rig: &RigGraph,
     name: impl Into<String>,
@@ -401,6 +403,15 @@ pub(crate) fn generate_step_cycle(rig: &RigGraph, name: String, fps: f64, cfg: &
     }
 
     clip.link_tracks = tracks;
+
+    // The right foot lands first at every stance fraction, so this is time order.
+    // Only a leg with a thigh and a shin steps (step 3), so only it gets an event.
+    let [left_lands, right_lands] = touchdown_phases(beta);
+    for (name, lands, leg) in [("footstep_R", right_lands, &leg_r), ("footstep_L", left_lands, &leg_l)] {
+        if leg.len() >= 2 {
+            clip.events.push(AnimEvent { time: duration * lands, name: name.into(), value: Some("walk".into()) });
+        }
+    }
 
     // 7. Rain World strict one-way cosmetic secondary chain pass on `tail` bones
     if !tail_ids.is_empty() && cfg.secondary_halflife > 1e-4 {

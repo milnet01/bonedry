@@ -3,7 +3,9 @@
 
 use bonedry_core::{Clip, RigGraph, Vec3};
 use bonedry_lint::{lint_rig_and_clip, LintConfig};
-use bonedry_motion::{generate_run_cycle_3d, generate_walk_cycle, StrideWheelConfig};
+use bonedry_motion::{
+    generate_crouch_walk_3d, generate_run_cycle_3d, generate_strafe_pack_3d, generate_walk_cycle, mirror_clip_3d, StrideWheelConfig,
+};
 
 const FWD: Vec3 = Vec3 { x: 0.0, y: -1.0, z: 0.0 };
 
@@ -188,24 +190,76 @@ fn run_has_flight_and_stays_upright() {
     assert!(sink < 0.22, "hips sink {:.0}% of leg length below standing", 100.0 * sink);
 }
 
-/// Each footstep event fires on the frame its foot lands.
-#[test]
-fn run_footsteps_fire_when_the_foot_lands() {
-    let rig = figure();
-    let clip = run(&rig);
+/// Each footstep event fires on the frame its foot lands, once per foot, in time order.
+fn assert_footsteps_on_landing(rig: &RigGraph, clip: &Clip, prefix: &str) {
     let n = clip.num_frames();
     for s in ["L", "R"] {
-        let z: Vec<f64> = (0..n).map(|k| pos(&clip, &rig, &format!("foot_{s}"), k).z).collect();
+        let z: Vec<f64> = (0..n).map(|k| pos(clip, rig, &format!("foot_{s}"), k).z).collect();
         let ground = z.iter().cloned().fold(f64::MAX, f64::min);
         let down = |k: usize| z[k] < ground + 1e-4;
         // The first frame on the ground after one in the air, wrapping round the loop.
         let lands = (0..n - 1).find(|&k| down(k) && !down((k + n - 2) % (n - 1))).expect("foot lands");
-        let ev = clip.events.iter().find(|e| e.name == format!("footstep_{s}")).expect("footstep event");
-        let dt = (ev.time - clip.times[lands]).abs();
+        let evs: Vec<_> = clip.events.iter().filter(|e| e.name == format!("{prefix}_{s}")).collect();
+        assert_eq!(evs.len(), 1, "{}: {prefix}_{s} events", clip.name);
+        let dt = (evs[0].time - clip.times[lands]).abs();
         let dt = dt.min(clip.duration - dt);
-        assert!(dt <= 1.0 / 120.0 + 1e-9, "footstep_{s} at {:.3} s, foot lands at {:.3} s", ev.time, clip.times[lands]);
+        assert!(
+            dt <= 1.0 / 120.0 + 1e-9,
+            "{}: {prefix}_{s} at {:.3} s, foot lands at {:.3} s", clip.name, evs[0].time, clip.times[lands]
+        );
     }
-    assert!(clip.events.windows(2).all(|w| w[0].time <= w[1].time), "events out of time order");
+    assert_eq!(clip.events.len(), 2, "{}: events besides the two footsteps", clip.name);
+    assert!(clip.events[0].time <= clip.events[1].time, "{}: events out of time order", clip.name);
+}
+
+#[test]
+fn run_footsteps_fire_when_the_foot_lands() {
+    let rig = figure();
+    let clip = run(&rig);
+    assert_footsteps_on_landing(&rig, &clip, "footstep");
+    assert!(clip.events.iter().all(|e| e.value.as_deref() == Some("run")));
+}
+
+#[test]
+fn walk_footsteps_fire_when_the_foot_lands() {
+    let rig = figure();
+    let clip = walk(&rig);
+    assert_footsteps_on_landing(&rig, &clip, "footstep");
+    assert!(clip.events.iter().all(|e| e.value.as_deref() == Some("walk")));
+}
+
+#[test]
+fn strafe_footsteps_fire_when_the_foot_lands() {
+    let rig = figure();
+    let pack = generate_strafe_pack_3d(&rig, "strafe", 120.0, 0.8, 0.5, true);
+    assert_eq!(pack.all_clips().len(), 8);
+    for clip in pack.all_clips() {
+        assert_footsteps_on_landing(&rig, clip, "footstep");
+    }
+}
+
+#[test]
+fn crouch_footsteps_fire_when_the_foot_lands() {
+    let rig = figure();
+    assert_footsteps_on_landing(&rig, &generate_crouch_walk_3d(&rig, "crouch", 120.0, 0.6, 0.5), "footstep_stealth");
+}
+
+/// A leg that never steps gets no event: here the right leg has no `leg_R` tag.
+#[test]
+fn an_untagged_leg_gets_no_footstep() {
+    let mut rig = figure();
+    for l in &mut rig.links {
+        l.tags.retain(|t| t != "leg_R");
+    }
+    let names: Vec<_> = walk(&rig).events.into_iter().map(|e| e.name).collect();
+    assert_eq!(names, ["footstep_L"]);
+}
+
+/// Mirroring swaps the feet, so it swaps the footstep names too.
+#[test]
+fn mirrored_footsteps_name_the_foot_that_lands() {
+    let rig = figure();
+    assert_footsteps_on_landing(&rig, &mirror_clip_3d(&rig, &run(&rig), "run_m"), "footstep");
 }
 
 /// Bounds the run's mid-swing thigh whip (BONEDRY-0018); the straight-leg lock itself is

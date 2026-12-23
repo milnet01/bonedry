@@ -185,16 +185,8 @@ pub fn generate_run_cycle_3d(
             ..StrideWheelConfig::default()
         },
     );
-    // Events in time order, each on the frame its foot lands.
-    let [left, right] = crate::locomotion::touchdown_phases(RUN_STANCE);
-    let mut steps = [("footstep_L", left), ("footstep_R", right)];
-    steps.sort_by(|a, b| a.1.total_cmp(&b.1));
-    for (name, at) in steps {
-        clip.events.push(AnimEvent {
-            time: clip.duration * at,
-            name: name.into(),
-            value: Some("run".into()),
-        });
+    for footstep in &mut clip.events {
+        footstep.value = Some("run".into());
     }
     clip
 }
@@ -462,21 +454,29 @@ pub fn mirror_clip_3d(rig: &RigGraph, clip: &Clip, name: impl Into<String>) -> C
         clip.link_tracks.iter().map(|t| (t.link_id, t)).collect();
 
     for tr in &mut out.link_tracks {
-        let partner_name = if let Some(stem) = tr.link_name.strip_suffix("_L") {
-            format!("{stem}_R")
-        } else if let Some(stem) = tr.link_name.strip_suffix("_R") {
-            format!("{stem}_L")
-        } else {
-            tr.link_name.clone()
-        };
-        let src_id = rig.link_id(&partner_name).unwrap_or(tr.link_id);
+        let src_id = rig.link_id(&other_side(&tr.link_name)).unwrap_or(tr.link_id);
         if let Some(src) = src_by_id.get(&src_id) {
             tr.positions = src.positions.iter().map(|&p| mirror_pos(p)).collect();
             tr.rotations = src.rotations.iter().map(|&q| mirror_quat(q)).collect();
             tr.scales = src.scales.clone();
         }
     }
+    // Events named for a side trade sides too: the left foot now lands when the right one did.
+    for ev in &mut out.events {
+        ev.name = other_side(&ev.name);
+    }
     out
+}
+
+/// `name` with a trailing `_L` / `_R` swapped for the other side; any other name unchanged.
+fn other_side(name: &str) -> String {
+    if let Some(stem) = name.strip_suffix("_L") {
+        format!("{stem}_R")
+    } else if let Some(stem) = name.strip_suffix("_R") {
+        format!("{stem}_L")
+    } else {
+        name.to_string()
+    }
 }
 
 /// Blend an `overlay` clip (e.g. sword swing or aim) onto a `base` clip (e.g. run cycle) for `mask_links`,
