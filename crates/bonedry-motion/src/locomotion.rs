@@ -41,6 +41,9 @@ const MAX_LEG_REACH: f64 = 0.95;
 /// Most the hips may drop to keep targets in reach, as a fraction of thigh + shin length;
 /// past it the leg straightens at the stride ends instead of the hips sinking to the ground.
 const MAX_HIP_DROP: f64 = 0.35;
+/// How far a pure sidestep moves each foot off the hip line, one ahead and one behind, as a fraction
+/// of the stride: the feet cross over, and this lets the legs pass each other.
+const SIDESTEP_STAGGER: f64 = 0.18;
 
 fn default_forward() -> Vec3 {
     Vec3::X
@@ -117,6 +120,11 @@ pub fn generate_walk_cycle(
     fps: f64,
     cfg: &StrideWheelConfig,
 ) -> Clip {
+    generate_step_cycle(rig, name.into(), fps, cfg, cfg.forward)
+}
+
+/// `generate_walk_cycle` stepping along the horizontal direction `travel` while the body faces `cfg.forward`.
+pub(crate) fn generate_step_cycle(rig: &RigGraph, name: String, fps: f64, cfg: &StrideWheelConfig, travel: Vec3) -> Clip {
     let speed = cfg.speed_mps.max(0.1);
     // Character frame: `fwd` is the horizontal facing direction, `left` = up x fwd.
     let fwd = {
@@ -124,12 +132,19 @@ pub fn generate_walk_cycle(
         if f.length_sq() > 0.5 { f } else { Vec3::X }
     };
     let left = Vec3::Z.cross(fwd);
+    let step_dir = {
+        let d = Vec3::new(travel.x, travel.y, 0.0).normalize_or_zero();
+        if d.length_sq() > 0.5 { d } else { fwd }
+    };
+    // 1 walking forward, -1 backward, 0 sideways: scales the motions that belong to a forward step.
+    let ahead = step_dir.dot(fwd);
     let stride = cfg.stride_length_m.max(0.2);
     // Surveyor-wheel exact cycle period: T = stride_length / speed
     let duration = stride / speed;
     let mut clip = Clip::new(name, duration, fps, true);
     clip.declared_speed_mps = Some(speed);
-    clip.declared_travel_dir = Some(fwd);
+    clip.declared_travel_dir = Some(step_dir);
+    clip.declared_facing = (step_dir != fwd).then_some(fwd);
 
     let n = clip.num_frames();
     let mut tracks: Vec<LinkTrack> = rig
@@ -188,12 +203,12 @@ pub fn generate_walk_cycle(
         if stance {
             // Stance phase: constant ground Z, exact constant backward velocity `-speed`
             let along = 0.5 * stance_dist - speed * (stance_dur * s);
-            rest_ankle + fwd * along
+            rest_ankle + step_dir * along
         } else {
             // Swing phase: C^2 quintic Hermite horizontal arc + smooth low-harmonic sin^2 lift
             let along = quintic_hermite(-0.5 * stance_dist, end_slope, 0.5 * stance_dist, end_slope, s);
             let lift = cfg.step_height_m * (PI * s).sin().powi(2);
-            rest_ankle + fwd * along + Vec3::Z * lift
+            rest_ankle + step_dir * along + Vec3::Z * lift
         }
     };
 
@@ -203,11 +218,12 @@ pub fn generate_walk_cycle(
         parent_of[j.child.0] = Some(j.parent);
     }
 
+    let pelvis_yaw = |u: f64| 0.06 * ahead * (2.0 * PI * u).cos();
     // Pelvis bounce (double frequency, lowest at each foot's mid-stance) + forward lean + hip sway
     let pelvis_pose = |u: f64, drop: f64| -> Transform {
         let bounce = -cfg.bounce_m * (4.0 * PI * u).cos();
         let sway_y = 0.018 * (2.0 * PI * u).sin();
-        let yaw_pelvis = 0.06 * (2.0 * PI * u).cos();
+        let yaw_pelvis = pelvis_yaw(u);
         let pitch_lean = cfg.lean_gain * speed.min(2.5);
         let q_pelvis_delta = Quat::from_axis_angle(Vec3::Z, yaw_pelvis)
             .mul(Quat::from_axis_angle(left, pitch_lean))
@@ -220,7 +236,13 @@ pub fn generate_walk_cycle(
     };
 
     // Shift phase by +0.25 so u=0 / u=1 seam lies cleanly at mid-stance / mid-swing (zero discontinuity!).
-    let leg_groups: [(&[LinkId], Option<LinkId>, f64); 2] = [(&leg_l, foot_l, LEG_PHASE_OFFSET[0]), (&leg_r, foot_r, LEG_PHASE_OFFSET[1])];
+    let leg_groups: [(&[LinkId], Option<LinkId>, f64, f64); 2] =
+        [(&leg_l, foot_l, LEG_PHASE_OFFSET[0], 1.0), (&leg_r, foot_r, LEG_PHASE_OFFSET[1], -1.0)];
+    // Moves the left foot this way and the right foot the other, across the step, to keep the legs
+    // apart as they pass. A walk needs none, as the hips already hold them apart; in a pure sidestep
+    // it puts the trailing foot in front.
+    let across = if ahead < 0.0 { step_dir.cross(Vec3::Z) } else { Vec3::Z.cross(step_dir) };
+    let stagger = across * (SIDESTEP_STAGGER * stride * (1.0 - ahead.abs()));
 
     // Lower the hips for the whole clip by the least amount (at most MAX_HIP_DROP) that keeps
     // every ankle target within MAX_LEG_REACH of its leg's length: near full extension two-bone
@@ -230,14 +252,14 @@ pub fn generate_walk_cycle(
     for &t in &clip.times {
         let u = (t / duration).clamp(0.0, 1.0);
         let delta = pelvis_pose(u, 0.0).compose(&pelvis_rest.inverse_rigid());
-        for (leg_bones, _, phase_off) in leg_groups {
+        for (leg_bones, _, phase_off, side) in leg_groups {
             if leg_bones.len() >= 2 {
                 let (h0, h1) = rest_segs[leg_bones[0].0];
                 let (s0, s1) = rest_segs[leg_bones[1].0];
                 let leg_len = (h1 - h0).length() + (s1 - s0).length();
                 hip_drop_cap = hip_drop_cap.min(MAX_HIP_DROP * leg_len);
                 let reach = MAX_LEG_REACH * leg_len;
-                let d = delta.transform_point(h0) - foot_target(s1, u + phase_off);
+                let d = delta.transform_point(h0) - foot_target(s1 + stagger * side, u + phase_off);
                 let horiz_sq = d.x * d.x + d.y * d.y;
                 // A target out of reach horizontally cannot be fixed by lowering the hips; IK clamps it.
                 if horiz_sq < reach * reach {
@@ -255,7 +277,7 @@ pub fn generate_walk_cycle(
         let mut posed = vec![false; rig.links.len()];
 
         // 1. Pelvis
-        let yaw_pelvis = 0.06 * (2.0 * PI * u).cos();
+        let yaw_pelvis = pelvis_yaw(u);
         let pelvis_tf = pelvis_pose(u, hip_drop);
         poses[pelvis_id.0] = pelvis_tf;
         posed[pelvis_id.0] = true;
@@ -275,7 +297,7 @@ pub fn generate_walk_cycle(
         }
 
         // 3. Solve each 2-bone leg (`thigh`, `shin`) + `foot` with exact Analytic 2-Bone IK
-        for (leg_bones, foot_opt, phase_off) in leg_groups {
+        for (leg_bones, foot_opt, phase_off, side) in leg_groups {
             if leg_bones.len() >= 2 {
                 let thigh = leg_bones[0];
                 let shin = leg_bones[1];
@@ -285,7 +307,7 @@ pub fn generate_walk_cycle(
                 let l2 = (s1_rest - s0_rest).length();
 
                 let hip_world = pelvis_delta_tf.transform_point(h0_rest);
-                let ankle_target = foot_target(s1_rest, u + phase_off);
+                let ankle_target = foot_target(s1_rest + stagger * side, u + phase_off);
                 let knee_pole = hip_world + fwd * 0.6 - Vec3::Z * 0.1;
                 let ik = solve_two_bone_ik(hip_world, l1, l2, ankle_target, knee_pole);
 
@@ -311,7 +333,7 @@ pub fn generate_walk_cycle(
                         0.0
                     } else {
                         let env = (PI * s).sin().powi(2);
-                        0.16 * env * (2.0 * PI * s).sin()
+                        0.16 * ahead * env * (2.0 * PI * s).sin()
                     };
                     let f_rest = rig.links[fid.0].rest_world;
                     let f_rot = Quat::from_axis_angle(left, foot_pitch)
@@ -326,7 +348,7 @@ pub fn generate_walk_cycle(
         // 4. Counter-swinging arms (opposite phase to ipsilateral legs)
         let chest_ref = chest_ids.first().copied().unwrap_or(pelvis_id);
         for (arm_bones, sign) in [(&arm_l, 1.0f64), (&arm_r, -1.0f64)] {
-            let swing_ang = sign * cfg.arm_swing_rad * (2.0 * PI * u).sin();
+            let swing_ang = sign * ahead * cfg.arm_swing_rad * (2.0 * PI * u).sin();
             if let Some(&uarm) = arm_bones.first() {
                 // The shoulder rides on the arm's own parent, so it stays where that bone holds it.
                 let carrier = parent_of[uarm.0].unwrap_or(chest_ref);

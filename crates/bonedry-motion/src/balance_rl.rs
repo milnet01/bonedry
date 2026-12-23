@@ -937,6 +937,7 @@ pub fn rollout_balance_policy(
         looped: false,
         declared_speed_mps: None,
         declared_travel_dir: None,
+        declared_facing: None,
         times,
         link_tracks: tracks,
         joint_tracks: Vec::new(),

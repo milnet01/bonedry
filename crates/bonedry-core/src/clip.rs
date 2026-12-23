@@ -30,9 +30,12 @@ pub struct Clip {
     pub fps: f64,
     pub looped: bool,
     pub declared_speed_mps: Option<f64>,
-    /// Horizontal direction the character faces and `declared_speed_mps` travels; +X when absent.
+    /// Horizontal direction of `declared_speed_mps` travel; +X when absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub declared_travel_dir: Option<Vec3>,
+    /// Horizontal direction the body faces; the travel direction when absent. A strafe sets it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub declared_facing: Option<Vec3>,
     pub times: Vec<f64>,
     pub link_tracks: Vec<LinkTrack>,
     pub joint_tracks: Vec<JointTrack>,
@@ -85,6 +88,7 @@ impl Clip {
             looped,
             declared_speed_mps: None,
             declared_travel_dir: None,
+            declared_facing: None,
             times,
             link_tracks: Vec::new(),
             joint_tracks: Vec::new(),
@@ -105,10 +109,15 @@ impl Clip {
         }
     }
 
-    /// Horizontal unit vector the character faces and travels along; +X unless declared.
+    /// Horizontal unit vector the character travels along; +X unless declared.
     pub fn travel_dir(&self) -> Vec3 {
         let d = self.declared_travel_dir.map_or(Vec3::X, |d| Vec3::new(d.x, d.y, 0.0).normalize_or_zero());
         if d == Vec3::ZERO { Vec3::X } else { d }
+    }
+
+    /// Horizontal unit vector the body faces.
+    pub fn facing(&self) -> Vec3 {
+        self.declared_facing.unwrap_or_else(|| self.travel_dir())
     }
 
     /// Declared travel the poses do not contain. An in-place cycle moves a planted foot back at
@@ -122,6 +131,7 @@ impl Clip {
 
     /// Move this clip and its packed clips by the rigid `by`; see [`crate::RigGraph::turn`].
     pub fn turn(&mut self, by: &Transform) {
+        self.declared_facing = self.declared_facing.map(|f| by.transform_dir(f));
         self.declared_travel_dir = Some(by.transform_dir(self.travel_dir()));
         for tr in &mut self.link_tracks {
             for p in &mut tr.positions {

@@ -1,7 +1,7 @@
 //! 3D Action-Game Traversal & Quadruped Locomotion Suite:
 //! `jump_arc`, `dodge_roll`, `crouch_walk`, `strafe_pack` (4/8-way blendspace), and `quadruped_gait`.
 
-use crate::locomotion::{generate_walk_cycle, StrideWheelConfig};
+use crate::locomotion::{generate_step_cycle, generate_walk_cycle, StrideWheelConfig};
 use bonedry_core::{
     AnimEvent, Clip, HitboxKind, HitboxWindow3D, LinkId, LinkTrack, Quat, RigGraph, Transform, Vec3,
 };
@@ -352,7 +352,8 @@ pub fn generate_crouch_walk_3d(
     clip
 }
 
-/// Generate a 4-way (`fwd`, `back`, `left`, `right`) or 8-way directional 3D strafe locomotion pack.
+/// Generate a 4-way (`fwd`, `back`, `left`, `right`) or 8-way directional 3D strafe locomotion pack:
+/// each clip steps the way it is named while the body keeps facing +X.
 #[must_use]
 pub fn generate_strafe_pack_3d(
     rig: &RigGraph,
@@ -363,62 +364,31 @@ pub fn generate_strafe_pack_3d(
     eight_way: bool,
 ) -> Clip {
     let base = base_name.into();
-    let dirs: &[(&str, f64)] = if eight_way {
+    // Step direction (forward, left).
+    let dirs: &[(&str, f64, f64)] = if eight_way {
         &[
-            ("fwd", 0.0),
-            ("fwd_right", -45.0),
-            ("right", -90.0),
-            ("back_right", -135.0),
-            ("back", 180.0),
-            ("back_left", 135.0),
-            ("left", 90.0),
-            ("fwd_left", 45.0),
+            ("fwd", 1.0, 0.0),
+            ("fwd_right", 1.0, -1.0),
+            ("right", 0.0, -1.0),
+            ("back_right", -1.0, -1.0),
+            ("back", -1.0, 0.0),
+            ("back_left", -1.0, 1.0),
+            ("left", 0.0, 1.0),
+            ("fwd_left", 1.0, 1.0),
         ]
     } else {
-        &[("fwd", 0.0), ("back", 180.0), ("left", 90.0), ("right", -90.0)]
+        &[("fwd", 1.0, 0.0), ("back", -1.0, 0.0), ("left", 0.0, 1.0), ("right", 0.0, -1.0)]
     };
-
-    let make_dir = |suffix: &str, deg: f64| -> Clip {
-        let mut c = generate_walk_cycle(
-            rig,
-            format!("{base}_{suffix}"),
-            fps,
-            &StrideWheelConfig {
-                speed_mps: speed.clamp(0.8, 3.2),
-                stride_length_m: stride.clamp(0.5, 1.2),
-                ..StrideWheelConfig::default()
-            },
-        );
-        // Rotate lower-body travel yaw while counter-rotating chest/head forward to face target!
-        let yaw = deg.to_radians();
-        if yaw.abs() > 1e-4 {
-            let q_leg = Quat::from_axis_angle(Vec3::Z, yaw * 0.35);
-            let q_upper = Quat::from_axis_angle(Vec3::Z, -yaw * 0.20);
-            for tr in &mut c.link_tracks {
-                let q = if tr.link_name.contains("thigh")
-                    || tr.link_name.contains("shin")
-                    || tr.link_name.contains("foot")
-                {
-                    q_leg
-                } else if tr.link_name.contains("chest") || tr.link_name.contains("head") {
-                    q_upper
-                } else {
-                    Quat::IDENTITY
-                };
-                if q != Quat::IDENTITY {
-                    for r in &mut tr.rotations {
-                        *r = q.mul(*r).normalize();
-                    }
-                }
-            }
-        }
-        c
+    let cfg = StrideWheelConfig {
+        speed_mps: speed.clamp(0.8, 3.2),
+        stride_length_m: stride.clamp(0.5, 1.2),
+        ..StrideWheelConfig::default()
     };
-
-    let mut primary = make_dir(dirs[0].0, dirs[0].1);
-    for &(suf, deg) in &dirs[1..] {
-        primary.packed_clips.push(make_dir(suf, deg));
-    }
+    let mut clips = dirs
+        .iter()
+        .map(|&(suffix, x, y)| generate_step_cycle(rig, format!("{base}_{suffix}"), fps, &cfg, Vec3::new(x, y, 0.0)));
+    let mut primary = clips.next().expect("a strafe pack has at least one direction");
+    primary.packed_clips.extend(clips);
     primary
 }
 

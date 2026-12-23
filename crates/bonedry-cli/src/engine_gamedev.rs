@@ -710,18 +710,8 @@ impl BoneDryEngine {
             }
 
             "event" => {
-                let finalized = self.finalize_val(input);
-                let RuntimeVal::ClipBuilder {
-                    rig,
-                    name,
-                    duration,
-                    fps,
-                    looped,
-                    actuates,
-                    mut clip,
-                    lint_cfg: lc,
-                } = finalized
-                else {
+                let mut val = self.finalize_val(input);
+                let RuntimeVal::ClipBuilder { clip, .. } = &mut val else {
                     return Err("event() must follow a 3D clip stage".into());
                 };
                 let time = get_kw(&call.args, "at")
@@ -735,37 +725,19 @@ impl BoneDryEngine {
                 let value = get_kw(&call.args, "value")
                     .map(|v| v.as_str().map(ToOwned::to_owned))
                     .transpose()?;
-                if let Some(ref mut c) = clip {
+                if let Some(c) = clip {
                     c.events.push(AnimEvent {
                         time,
                         name: ev_name,
                         value,
                     });
                 }
-                Ok(RuntimeVal::ClipBuilder {
-                    rig,
-                    name,
-                    duration,
-                    fps,
-                    looped,
-                    actuates,
-                    clip,
-                    lint_cfg: lc,
-                })
+                Ok(val)
             }
 
             "tag" => {
-                let RuntimeVal::ClipBuilder {
-                    rig,
-                    name,
-                    duration,
-                    fps,
-                    looped,
-                    actuates,
-                    clip: Some(mut clip),
-                    lint_cfg,
-                } = self.finalize_val(input)
-                else {
+                let mut val = self.finalize_val(input);
+                let RuntimeVal::ClipBuilder { clip: Some(clip), .. } = &mut val else {
                     return Err("tag() must follow a 3D motion stage such as walk_cycle()".into());
                 };
                 let tag = get_pos_or_kw(&call.args, 0, "name").ok_or("tag() requires a tag name")?.as_str()?;
@@ -782,31 +754,12 @@ impl BoneDryEngine {
                     c.add_tag(tag, None, None).map_err(|e| format!("tag(): {e}"))?;
                 }
                 clip.add_tag(tag, from, to).map_err(|e| format!("tag(): {e}"))?;
-                Ok(RuntimeVal::ClipBuilder {
-                    rig,
-                    name,
-                    duration,
-                    fps,
-                    looped,
-                    actuates,
-                    clip: Some(clip),
-                    lint_cfg,
-                })
+                Ok(val)
             }
 
             "hitbox" => {
-                let finalized = self.finalize_val(input);
-                let RuntimeVal::ClipBuilder {
-                    rig,
-                    name,
-                    duration,
-                    fps,
-                    looped,
-                    actuates,
-                    mut clip,
-                    lint_cfg: lc,
-                } = finalized
-                else {
+                let mut val = self.finalize_val(input);
+                let RuntimeVal::ClipBuilder { rig, duration, clip, .. } = &mut val else {
                     return Err("hitbox() must follow a 3D clip stage".into());
                 };
                 let hb_name = get_pos_or_kw(&call.args, 0, "name")
@@ -832,7 +785,7 @@ impl BoneDryEngine {
                     .or_else(|| get_kw(&call.args, "end"))
                     .map(|v| v.as_f64())
                     .transpose()?
-                    .unwrap_or(duration);
+                    .unwrap_or(*duration);
                 let local_offset = get_kw(&call.args, "at")
                     .or_else(|| get_kw(&call.args, "offset"))
                     .map(|v| v.as_vec3())
@@ -854,7 +807,7 @@ impl BoneDryEngine {
                     Some("iframe") | Some("i_frame") | Some("invuln") => HitboxKind::IFrame,
                     Some(o) => return Err(format!("invalid hitbox kind '{o}'")),
                 };
-                if let Some(ref mut c) = clip {
+                if let Some(c) = clip {
                     c.hitboxes.push(HitboxWindow3D {
                         name: hb_name,
                         kind,
@@ -866,16 +819,7 @@ impl BoneDryEngine {
                         damage,
                     });
                 }
-                Ok(RuntimeVal::ClipBuilder {
-                    rig,
-                    name,
-                    duration,
-                    fps,
-                    looped,
-                    actuates,
-                    clip,
-                    lint_cfg: lc,
-                })
+                Ok(val)
             }
 
             "pack_clips" => {
@@ -932,18 +876,8 @@ impl BoneDryEngine {
             }
 
             "look_at" => {
-                let finalized = self.finalize_val(input);
-                let RuntimeVal::ClipBuilder {
-                    rig,
-                    name,
-                    duration,
-                    fps,
-                    looped,
-                    actuates,
-                    mut clip,
-                    lint_cfg: lc,
-                } = finalized
-                else {
+                let mut val = self.finalize_val(input);
+                let RuntimeVal::ClipBuilder { rig, clip, .. } = &mut val else {
                     return Err("look_at() must follow a 3D clip stage".into());
                 };
                 let target = get_pos_or_kw(&call.args, 0, "target")
@@ -954,34 +888,15 @@ impl BoneDryEngine {
                     .map(|v| v.as_f64())
                     .transpose()?
                     .unwrap_or(1.0);
-                if let Some(ref mut c) = clip {
-                    apply_look_at_3d(&rig, c, target, weight);
+                if let Some(c) = clip {
+                    apply_look_at_3d(rig, c, target, weight);
                 }
-                Ok(RuntimeVal::ClipBuilder {
-                    rig,
-                    name,
-                    duration,
-                    fps,
-                    looped,
-                    actuates,
-                    clip,
-                    lint_cfg: lc,
-                })
+                Ok(val)
             }
 
             "two_hand_grip" => {
-                let finalized = self.finalize_val(input);
-                let RuntimeVal::ClipBuilder {
-                    rig,
-                    name,
-                    duration,
-                    fps,
-                    looped,
-                    actuates,
-                    mut clip,
-                    lint_cfg: lc,
-                } = finalized
-                else {
+                let mut val = self.finalize_val(input);
+                let RuntimeVal::ClipBuilder { rig, clip, .. } = &mut val else {
                     return Err("two_hand_grip() must follow a 3D clip stage".into());
                 };
                 let prop = get_pos_or_kw(&call.args, 0, "prop")
@@ -991,19 +906,10 @@ impl BoneDryEngine {
                     .map(|v| v.as_str())
                     .transpose()?
                     .unwrap_or("left");
-                if let Some(ref mut c) = clip {
-                    apply_two_hand_grip_3d(&rig, c, prop, arm);
+                if let Some(c) = clip {
+                    apply_two_hand_grip_3d(rig, c, prop, arm);
                 }
-                Ok(RuntimeVal::ClipBuilder {
-                    rig,
-                    name,
-                    duration,
-                    fps,
-                    looped,
-                    actuates,
-                    clip,
-                    lint_cfg: lc,
-                })
+                Ok(val)
             }
 
             "jump_arc" => {
@@ -1182,18 +1088,8 @@ impl BoneDryEngine {
             }
 
             "state_machine" => {
-                let finalized = self.finalize_val(input);
-                let RuntimeVal::ClipBuilder {
-                    rig,
-                    name,
-                    duration,
-                    fps,
-                    looped,
-                    actuates,
-                    mut clip,
-                    lint_cfg: lc,
-                } = finalized
-                else {
+                let mut val = self.finalize_val(input);
+                let RuntimeVal::ClipBuilder { clip, .. } = &mut val else {
                     return Err("state_machine() must follow a 3D clip/pack stage".into());
                 };
                 let sm_name = get_kw(&call.args, "name")
@@ -1201,7 +1097,7 @@ impl BoneDryEngine {
                     .transpose()?
                     .unwrap_or("LocomotionSM")
                     .to_string();
-                if let Some(ref mut c) = clip {
+                if let Some(c) = clip {
                     let all = c.all_clips();
                     let states: Vec<StateNodeSpec> = all
                         .iter()
@@ -1255,16 +1151,7 @@ impl BoneDryEngine {
                         transitions,
                     });
                 }
-                Ok(RuntimeVal::ClipBuilder {
-                    rig,
-                    name,
-                    duration,
-                    fps,
-                    looped,
-                    actuates,
-                    clip,
-                    lint_cfg: lc,
-                })
+                Ok(val)
             }
 
             "retarget" => {
@@ -1448,18 +1335,8 @@ impl BoneDryEngine {
             }
 
             "blink_cycle" => {
-                let finalized = self.finalize_val(input);
-                let RuntimeVal::ClipBuilder {
-                    rig,
-                    name,
-                    duration,
-                    fps,
-                    looped,
-                    actuates,
-                    mut clip,
-                    lint_cfg: lc,
-                } = finalized
-                else {
+                let mut val = self.finalize_val(input);
+                let RuntimeVal::ClipBuilder { clip, .. } = &mut val else {
                     return Err("blink_cycle() must follow a 3D clip stage".into());
                 };
                 let interval = get_kw(&call.args, "interval")
@@ -1474,34 +1351,15 @@ impl BoneDryEngine {
                     .map(|v| v.as_f64())
                     .transpose()?
                     .unwrap_or(0.25);
-                if let Some(ref mut c) = clip {
+                if let Some(c) = clip {
                     apply_blink_cycle_3d(c, interval, bdur, phase);
                 }
-                Ok(RuntimeVal::ClipBuilder {
-                    rig,
-                    name,
-                    duration,
-                    fps,
-                    looped,
-                    actuates,
-                    clip,
-                    lint_cfg: lc,
-                })
+                Ok(val)
             }
 
             "lip_sync" => {
-                let finalized = self.finalize_val(input);
-                let RuntimeVal::ClipBuilder {
-                    rig,
-                    name,
-                    duration,
-                    fps,
-                    looped,
-                    actuates,
-                    mut clip,
-                    lint_cfg: lc,
-                } = finalized
-                else {
+                let mut val = self.finalize_val(input);
+                let RuntimeVal::ClipBuilder { clip, .. } = &mut val else {
                     return Err("lip_sync() must follow a 3D clip stage".into());
                 };
                 let text = get_pos_or_kw(&call.args, 0, "text")
@@ -1515,34 +1373,15 @@ impl BoneDryEngine {
                     .map(|v| v.as_f64())
                     .transpose()?
                     .unwrap_or(12.0);
-                if let Some(ref mut c) = clip {
+                if let Some(c) = clip {
                     apply_lip_sync_3d(c, text, at, cps);
                 }
-                Ok(RuntimeVal::ClipBuilder {
-                    rig,
-                    name,
-                    duration,
-                    fps,
-                    looped,
-                    actuates,
-                    clip,
-                    lint_cfg: lc,
-                })
+                Ok(val)
             }
 
             "clean_mocap" => {
-                let finalized = self.finalize_val(input);
-                let RuntimeVal::ClipBuilder {
-                    rig,
-                    name,
-                    duration,
-                    fps,
-                    mut looped,
-                    actuates,
-                    mut clip,
-                    lint_cfg: lc,
-                } = finalized
-                else {
+                let mut val = self.finalize_val(input);
+                let RuntimeVal::ClipBuilder { rig, looped, clip, .. } = &mut val else {
                     return Err("clean_mocap() must follow a 3D clip stage".into());
                 };
                 let mut cfg = CleanMocapConfig::default();
@@ -1561,35 +1400,16 @@ impl BoneDryEngine {
                 if let Some(lb) = get_kw(&call.args, "loop_blend").map(|v| v.as_bool()).transpose()? {
                     cfg.make_loop = lb;
                 }
-                if let Some(ref mut c) = clip {
-                    clean_mocap_3d(&rig, c, cfg);
-                    looped = c.looped;
+                if let Some(c) = clip {
+                    clean_mocap_3d(rig, c, cfg);
+                    *looped = c.looped;
                 }
-                Ok(RuntimeVal::ClipBuilder {
-                    rig,
-                    name,
-                    duration,
-                    fps,
-                    looped,
-                    actuates,
-                    clip,
-                    lint_cfg: lc,
-                })
+                Ok(val)
             }
 
             "stepped" => {
-                let finalized = self.finalize_val(input);
-                let RuntimeVal::ClipBuilder {
-                    rig,
-                    name,
-                    duration,
-                    fps,
-                    looped,
-                    actuates,
-                    mut clip,
-                    lint_cfg: lc,
-                } = finalized
-                else {
+                let mut val = self.finalize_val(input);
+                let RuntimeVal::ClipBuilder { rig, clip, .. } = &mut val else {
                     return Err("stepped() must follow a 3D clip stage".into());
                 };
                 let target_fps = get_pos_or_kw(&call.args, 0, "fps")
@@ -1600,34 +1420,15 @@ impl BoneDryEngine {
                     .map(|v| v.as_bool())
                     .transpose()?
                     .unwrap_or(true);
-                if let Some(ref mut c) = clip {
-                    apply_stepped_3d(&rig, c, target_fps, keep_root_smooth);
+                if let Some(c) = clip {
+                    apply_stepped_3d(rig, c, target_fps, keep_root_smooth);
                 }
-                Ok(RuntimeVal::ClipBuilder {
-                    rig,
-                    name,
-                    duration,
-                    fps,
-                    looped,
-                    actuates,
-                    clip,
-                    lint_cfg: lc,
-                })
+                Ok(val)
             }
 
             "squash_stretch" => {
-                let finalized = self.finalize_val(input);
-                let RuntimeVal::ClipBuilder {
-                    rig,
-                    name,
-                    duration,
-                    fps,
-                    looped,
-                    actuates,
-                    mut clip,
-                    lint_cfg: lc,
-                } = finalized
-                else {
+                let mut val = self.finalize_val(input);
+                let RuntimeVal::ClipBuilder { rig, clip, .. } = &mut val else {
                     return Err("squash_stretch() must follow a 3D clip stage".into());
                 };
                 let amount = get_kw(&call.args, "amount")
@@ -1646,40 +1447,21 @@ impl BoneDryEngine {
                         .collect(),
                     _ => Vec::new(),
                 };
-                if let Some(ref mut c) = clip {
-                    apply_squash_stretch_3d(&rig, c, &bones, amount, at, window);
+                if let Some(c) = clip {
+                    apply_squash_stretch_3d(rig, c, &bones, amount, at, window);
                 }
-                Ok(RuntimeVal::ClipBuilder {
-                    rig,
-                    name,
-                    duration,
-                    fps,
-                    looped,
-                    actuates,
-                    clip,
-                    lint_cfg: lc,
-                })
+                Ok(val)
             }
 
             "hitstop" => {
-                let finalized = self.finalize_val(input);
-                let RuntimeVal::ClipBuilder {
-                    rig,
-                    name,
-                    duration,
-                    fps,
-                    looped,
-                    actuates,
-                    mut clip,
-                    lint_cfg: lc,
-                } = finalized
-                else {
+                let mut val = self.finalize_val(input);
+                let RuntimeVal::ClipBuilder { duration, clip, .. } = &mut val else {
                     return Err("hitstop() must follow a 3D clip stage".into());
                 };
                 let at = get_pos_or_kw(&call.args, 0, "at")
                     .map(|v| v.as_f64())
                     .transpose()?
-                    .unwrap_or(duration * 0.35);
+                    .unwrap_or(*duration * 0.35);
                 let frames = get_kw(&call.args, "frames")
                     .map(|v| v.as_f64())
                     .transpose()?
@@ -1690,34 +1472,15 @@ impl BoneDryEngine {
                     .transpose()?
                     .unwrap_or(0.015)
                     * *units_scale;
-                if let Some(ref mut c) = clip {
+                if let Some(c) = clip {
                     apply_hitstop_3d(c, at, frames, shake);
                 }
-                Ok(RuntimeVal::ClipBuilder {
-                    rig,
-                    name,
-                    duration,
-                    fps,
-                    looped,
-                    actuates,
-                    clip,
-                    lint_cfg: lc,
-                })
+                Ok(val)
             }
 
             "jiggle_bone" => {
-                let finalized = self.finalize_val(input);
-                let RuntimeVal::ClipBuilder {
-                    rig,
-                    name,
-                    duration,
-                    fps,
-                    looped,
-                    actuates,
-                    mut clip,
-                    lint_cfg: lc,
-                } = finalized
-                else {
+                let mut val = self.finalize_val(input);
+                let RuntimeVal::ClipBuilder { rig, clip, .. } = &mut val else {
                     return Err("jiggle_bone() must follow a 3D clip stage".into());
                 };
                 let mut bones: Vec<String> = Vec::new();
@@ -1755,19 +1518,10 @@ impl BoneDryEngine {
                     .map(|v| v.as_f64())
                     .transpose()?
                     .unwrap_or(0.0);
-                if let Some(ref mut c) = clip {
-                    apply_jiggle_bone_3d(&rig, c, &bones, stiffness, damping, amp, gravity);
+                if let Some(c) = clip {
+                    apply_jiggle_bone_3d(rig, c, &bones, stiffness, damping, amp, gravity);
                 }
-                Ok(RuntimeVal::ClipBuilder {
-                    rig,
-                    name,
-                    duration,
-                    fps,
-                    looped,
-                    actuates,
-                    clip,
-                    lint_cfg: lc,
-                })
+                Ok(val)
             }
 
             "groom_curves" => {
@@ -1860,18 +1614,8 @@ impl BoneDryEngine {
             }
 
             "shutter" => {
-                let finalized = self.finalize_val(input);
-                let RuntimeVal::ClipBuilder {
-                    rig,
-                    name,
-                    duration,
-                    fps,
-                    looped,
-                    actuates,
-                    mut clip,
-                    lint_cfg: lc,
-                } = finalized
-                else {
+                let mut val = self.finalize_val(input);
+                let RuntimeVal::ClipBuilder { clip, .. } = &mut val else {
                     return Err("shutter() must follow a 3D clip stage".into());
                 };
                 let subframes = get_pos_or_kw(&call.args, 0, "subframes")
@@ -1887,19 +1631,10 @@ impl BoneDryEngine {
                     .map(|v| v.as_f64())
                     .transpose()?
                     .unwrap_or(0.25);
-                if let Some(ref mut c) = clip {
+                if let Some(c) = clip {
                     c.shutter = Some((subframes, open, close));
                 }
-                Ok(RuntimeVal::ClipBuilder {
-                    rig,
-                    name,
-                    duration,
-                    fps,
-                    looped,
-                    actuates,
-                    clip,
-                    lint_cfg: lc,
-                })
+                Ok(val)
             }
             other => Err(format!("unknown 3D gamedev operator '{other}'")),
         }

@@ -754,6 +754,24 @@ fn root_motion_and_foot_lock_follow_the_clips_travel_direction() {
 }
 
 #[test]
+fn an_extracted_strafe_pack_travels_the_way_each_clip_is_named() {
+    let script = "rig = biped_rig(\"hero\", res=16, cor=false)\n\
+         strafe = rig | animate(name=\"strafe\", fps=120, loop=true) | strafe_pack(stride=0.9, speed=1.2) | root_motion(\"extract\") | turn(-90)\n";
+    let mut engine = BoneDryEngine::new();
+    engine.memory_only = true;
+    let out = engine.eval_script(script, false, &[PathBuf::from("out.glb")], None).unwrap();
+    assert!(!format!("{:?}", out.lint).contains("FOOT_SLIDE"), "{:?}", out.lint);
+    let glb = engine.take_captured_outputs().remove(0).bytes;
+    let gltf = parse_glb_json(&glb);
+    // Facing glTF +Z puts the character's left on +X.
+    for (anim, name, want) in [(0, "strafe_fwd", [0.0, 0.9]), (1, "strafe_back", [0.0, -0.9]), (2, "strafe_left", [0.9, 0.0]), (3, "strafe_right", [-0.9, 0.0])] {
+        assert_eq!(gltf["animations"][anim]["name"], name);
+        let [x, _, z] = pelvis_travel(&glb, &gltf, anim);
+        assert!((x - want[0]).abs() < 1e-3 && (z - want[1]).abs() < 1e-3, "{name} travels ({x}, {z}), not {want:?}");
+    }
+}
+
+#[test]
 fn turn_refuses_a_missing_angle_or_input() {
     for (script, want) in [
         ("rig = biped_rig(\"h\", res=16, cor=false) | turn()\n", "requires yaw in degrees"),

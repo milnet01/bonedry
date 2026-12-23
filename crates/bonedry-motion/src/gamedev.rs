@@ -455,6 +455,8 @@ pub fn mirror_clip_3d(rig: &RigGraph, clip: &Clip, name: impl Into<String>) -> C
     out.name = name.into();
     let mirror_pos = |p: Vec3| Vec3::new(p.x, -p.y, p.z);
     let mirror_quat = |q: Quat| Quat::from_xyzw(-q.x, q.y, -q.z, q.w).normalize();
+    out.declared_travel_dir = clip.declared_travel_dir.map(mirror_pos);
+    out.declared_facing = clip.declared_facing.map(mirror_pos);
 
     let src_by_id: HashMap<LinkId, &LinkTrack> =
         clip.link_tracks.iter().map(|t| (t.link_id, t)).collect();
@@ -557,8 +559,12 @@ pub fn apply_additive_layer_3d(
     out
 }
 
-/// Apply game-engine root-motion mode (`Extract` bakes world travel onto all links; `InPlace` locks XY drift).
+/// Apply game-engine root-motion mode (`Extract` bakes world travel onto all links; `InPlace` locks XY drift)
+/// to a clip and the clips packed in it.
 pub fn apply_root_motion_3d(rig: &RigGraph, clip: &mut Clip, mode: RootMotionMode) {
+    for c in &mut clip.packed_clips {
+        apply_root_motion_3d(rig, c, mode);
+    }
     // Read before the mode changes: a clip already extracted has no travel left to add.
     let velocity = clip.in_place_velocity();
     clip.root_motion_mode = mode;

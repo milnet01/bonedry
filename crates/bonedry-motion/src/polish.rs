@@ -91,7 +91,7 @@ pub fn apply_foot_lock_3d(rig: &RigGraph, clip: &mut Clip, stance_thresh_m: f64)
             }
             let cos_a = ((l1 * l1 + dist * dist - l2 * l2) / (2.0 * l1 * dist)).clamp(-1.0, 1.0);
             let sin_a = (1.0 - cos_a * cos_a).max(0.0).sqrt();
-            let pole_hint = clip.travel_dir();
+            let pole_hint = clip.facing();
             let pole = (pole_hint - dir * pole_hint.dot(dir)).normalize_or_zero();
             let pole = if pole.length_sq() > 1e-4 { pole } else { pole_hint };
             let knee = hip + dir * (l1 * cos_a) + pole * (l1 * sin_a);

@@ -88,6 +88,7 @@ pub fn retarget_clip_3d(
     out.tags = src_clip.tags.clone();
     out.root_motion_mode = src_clip.root_motion_mode;
     out.declared_travel_dir = src_clip.declared_travel_dir;
+    out.declared_facing = src_clip.declared_facing;
 
     let nf = out.times.len();
     if nf == 0 || dst_rig.links.is_empty() {
@@ -271,7 +272,7 @@ pub fn retarget_clip_3d(
 
 /// Retarget a 3D `src_clip` onto a 2D side-scroller `dst_rig` (`+X` forward, `+Y` up)
 /// by projecting pitch deltas & root motion proportionally onto the 2D skeleton, seen from the
-/// side of the way the clip travels.
+/// side of the way the body faces.
 #[must_use]
 pub fn retarget_clip_3d_to_2d(
     src_rig: &RigGraph,
@@ -303,10 +304,11 @@ pub fn retarget_clip_3d_to_2d(
             parent_of[j.child.0] = Some(j.parent);
         }
     }
-    let fwd = src_clip.travel_dir();
+    let fwd = src_clip.facing();
     let scale_ratio = (find_hip_height_2d(dst_rig) / find_hip_height_3d(src_rig)).clamp(0.2, 5.0);
     if let Some(spd) = src_clip.declared_speed_mps {
-        out.declared_speed_mps = Some(spd * scale_ratio);
+        // The side view shows only the forward part of the travel.
+        out.declared_speed_mps = Some(spd * scale_ratio * src_clip.travel_dir().dot(fwd));
     }
 
     let mut tracks: Vec<LinkTrack2D> = dst_rig
