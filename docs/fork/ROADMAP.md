@@ -452,10 +452,12 @@ Work on the milnet01/bonedry fork only (branch ants-integration). Upstream keeps
   Kind: fix.
   Source: review.
 
-- 📋 [BONEDRY-0037] **Lean the 2D run and crouch forwards.**
+- ✅ [BONEDRY-0037] **Lean the 2D run and crouch forwards.**
   Found 2026-12-23 by BONEDRY-0036. generate_run_cycle_2d and
   generate_crouch_walk_2d set forward_lean_rad below zero, which tips the
   body back; the 2D walk's positive value leans forward.
+  Shipped 2026-12-23 (5039820): both now lean forward at the angle they used to
+  lean back.
   **Layman:** In 2D the running and crouching figures lean backwards instead of forwards.
   Kind: fix.
   Source: review-2026-12-23.
