@@ -59,10 +59,11 @@ Work on the milnet01/bonedry fork only (branch ants-integration). Upstream keeps
   Kind: security.
   Source: review.
 
-- 📋 [BONEDRY-0035] **Queue the local gate once, not twice.**
+- ✅ [BONEDRY-0035] **Queue the local gate once, not twice.**
   scripts/local-ci.sh re-runs itself under quiet-machine even when it is already
   inside a quiet-machine run, so the gate held one slot while it queued for a second
   (over an hour on 2026-12-23). Skip the re-run when QUIET_MACHINE_RUN is set.
+  Shipped 2026-12-23: local-ci.sh runs in the slot it already has.
   **Layman:** BoneDry's checks waited in the machine queue twice and blocked a slot for other projects.
   Kind: fix.
   Source: planned.

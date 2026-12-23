@@ -6,7 +6,8 @@
 #   scripts/local-ci.sh --step NAME  one step: test, nofeat, build, npm, budget, oracle, parity
 #   scripts/local-ci.sh --docs       documentation-only push: nothing CI runs reads those files
 #
-# Off CI it re-runs itself under quiet-machine and builds with 4 jobs unless
+# Off CI it re-runs itself under quiet-machine, unless it is already inside a
+# quiet-machine run (QUIET_MACHINE_RUN), and builds with 4 jobs unless
 # CARGO_BUILD_JOBS says otherwise. The test and oracle steps need uv; it fetches
 # the Python packages ci.yml installs on first run.
 set -Eeuo pipefail
@@ -14,7 +15,7 @@ set -Eeuo pipefail
 cd "$(dirname "$0")/.."
 
 if [[ -z ${CI:-} && ${1:-} != --docs ]]; then
-    if [[ -z ${BONEDRY_GATE_INNER:-} ]] && command -v quiet-machine >/dev/null 2>&1; then
+    if [[ -z ${BONEDRY_GATE_INNER:-}${QUIET_MACHINE_RUN:-} ]] && command -v quiet-machine >/dev/null 2>&1; then
         exec env BONEDRY_GATE_INNER=1 quiet-machine run "bonedry local CI" -- "$PWD/scripts/local-ci.sh" "$@"
     fi
     export CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS:-4}
