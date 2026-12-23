@@ -1,6 +1,6 @@
 <!-- ants-roadmap-format: 1 -->
 <!-- Generated from the Ants Terminal roadmap store. Edit it with roadmap_log; hand edits are discarded by the next write. -->
-<!-- ants-roadmap-id-high-water: BONEDRY=36 -->
+<!-- ants-roadmap-id-high-water: BONEDRY=39 -->
 # BoneDry (fork) — Roadmap
 
 Work on the milnet01/bonedry fork only (branch ants-integration). Upstream keeps no roadmap.
@@ -396,6 +396,7 @@ Work on the milnet01/bonedry fork only (branch ants-integration). Upstream keeps
   engine_gamedev.rs: root_motion, foot_lock and polish_motion now edit the clip
   in place instead of rebuilding it, and other stages there still rebuild it.
   2026-12-23 (4feb599): 8,336 bytes under budget, so room is there now.
+  2026-12-23 (2d52bb9): 4,240 bytes under budget.
   **Layman:** More mouth and eyebrow movements, so speech and expressions look richer.
   Kind: feature.
   Source: vestige-request-2026-12-22.
@@ -437,11 +438,42 @@ Work on the milnet01/bonedry fork only (branch ants-integration). Upstream keeps
   Kind: fix.
   Source: review-2026-12-23.
 
-- 📋 [BONEDRY-0036] **Keep the feet on the ground through the 2D walk, run and crouch.**
+- ✅ [BONEDRY-0036] **Keep the feet on the ground through the 2D walk, run and crouch.**
   Found 2026-12-23 by BONEDRY-0024. generate_walk_cycle_2d never lowers the
   hips, so the legs cannot reach the ground at full stride: on biped_2d the
   planted ankle rises about 10 cm in the default walk and 17 cm in a 1 m
   stride run. The 3D run had the same fault (BONEDRY-0018).
+  Shipped 2026-12-23 (7dad4c5, 2d52bb9): the hips drop just enough for each
+  planted foot to reach the ground, the run has a flight phase, and the
+  crouch no longer pulls the shins off the thighs. The drop is capped at 35%
+  of leg length, so a walk stride over about 1.07 m on biped_2d still lifts
+  the foot at its ends.
   **Layman:** In 2D walks and runs the foot that should be on the ground lifts off it.
   Kind: fix.
   Source: review.
+
+- 📋 [BONEDRY-0037] **Lean the 2D run and crouch forwards.**
+  Found 2026-12-23 by BONEDRY-0036. generate_run_cycle_2d and
+  generate_crouch_walk_2d set forward_lean_rad below zero, which tips the
+  body back; the 2D walk's positive value leans forward.
+  **Layman:** In 2D the running and crouching figures lean backwards instead of forwards.
+  Kind: fix.
+  Source: review-2026-12-23.
+
+- 📋 [BONEDRY-0038] **Keep the hind legs of a 2D quadruped joined in walk_cycle.**
+  Found in the BONEDRY-0036 review. build_quadruped_2d tags the hind shins as
+  feet, so walk_cycle poses each shin and then moves it to the ankle, off the
+  thigh. Its hips are not lowered either, because that would push the front
+  paws into the ground. quadruped_gait is a separate generator.
+  **Layman:** A four-legged 2D character given the two-legged walk has its back legs come apart.
+  Kind: fix.
+  Source: review-2026-12-23.
+
+- 📋 [BONEDRY-0039] **Stop the 2D foot-slide check depending on frame rate.**
+  Found 2026-12-23 by BONEDRY-0036. FOOT_SLIDE_2D counts a foot within 15 mm
+  of the ground as planted. At a high frame rate more of the lift-off and
+  landing falls inside that band, so a walk that is clean at 30 fps can warn
+  at 120.
+  **Layman:** The same 2D walk can pass the sliding-feet check at one frame rate and fail it at another.
+  Kind: fix.
+  Source: review-2026-12-23.
