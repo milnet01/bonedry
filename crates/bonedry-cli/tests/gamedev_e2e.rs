@@ -669,6 +669,13 @@ walk = hero | animate(name="walk", duration=1.0, fps=60, loop=true) | walk_cycle
 "#;
     let lint = BoneDryEngine::new().eval_script(walk_2d, false, &[], None).unwrap().lint;
     assert!(!format!("{lint:?}").contains("FOOT_SLIDE"), "2D: {lint:?}");
+    // The dog's hind shins carry the foot tag, so the paw is the shin's far end (BONEDRY-0038).
+    let dog = r#"
+dog = quadruped_2d("dog")
+walk = dog | animate(name="walk", duration=1.0, fps=30, loop=true) | walk_cycle(stride=0.5, speed=1.0)
+"#;
+    let lint = BoneDryEngine::new().eval_script(dog, false, &[], None).unwrap().lint;
+    assert!(!format!("{lint:?}").contains("FOOT_SLIDE"), "2D dog: {lint:?}");
 
     let glb = engine.take_captured_outputs().remove(0).bytes;
     let gltf = parse_glb_json(&glb);

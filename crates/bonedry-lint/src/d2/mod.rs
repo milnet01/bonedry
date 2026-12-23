@@ -297,16 +297,18 @@ fn check_organic_and_skinning_2d(
             let Some(tr) = c.link_tracks.iter().find(|t| t.link_id == fid) else {
                 continue;
             };
-            let min_y = tr
-                .positions
-                .iter()
-                .map(|p| p.y)
-                .fold(f64::INFINITY, f64::min);
+            // A shin tagged as the foot, on a leg with no foot bone, meets the ground at its far end.
+            let link = &rig.links[fid.0];
+            let down = link.rest_world.rot.rotate(Vec2::new(1.0, 0.0)).y < -0.7;
+            let len = link.bone_length.filter(|_| down).unwrap_or(0.0);
+            let far_end = |i: usize| tr.angles.get(i).map_or(Vec2::ZERO, |a| Vec2::new(a.cos(), a.sin()) * len);
+            let feet: Vec<Vec2> = tr.positions.iter().enumerate().map(|(i, &p)| p + far_end(i)).collect();
+            let min_y = feet.iter().map(|p| p.y).fold(f64::INFINITY, f64::min);
             let stance_y = min_y + 0.015;
             let mut max_slip = 0.0f64;
             for i in 1..n {
-                if tr.positions[i - 1].y <= stance_y && tr.positions[i].y <= stance_y {
-                    let vx = (tr.positions[i].x - tr.positions[i - 1].x) / dt;
+                if feet[i - 1].y <= stance_y && feet[i].y <= stance_y {
+                    let vx = (feet[i].x - feet[i - 1].x) / dt;
                     // On an in-place treadmill walk, foot moves at -travel_vx in rig frame
                     let slip = (vx + travel_vx).abs();
                     max_slip = max_slip.max(slip);

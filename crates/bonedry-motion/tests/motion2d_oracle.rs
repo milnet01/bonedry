@@ -1,5 +1,5 @@
 use bonedry_bind::{build_biped_2d, build_quadruped_2d};
-use bonedry_core::{Clip2D, LinkTrack2D, Rig2D, Vec2};
+use bonedry_core::{Clip2D, LinkTrack2D, Rig2D, Rot2, Vec2};
 use bonedry_motion::{
     apply_squash_stretch_2d, generate_crouch_walk_2d, generate_jump_cycle_2d, generate_run_cycle_2d, generate_walk_cycle_2d,
     mirror_clip_2d, rollout_rig2d_policy, spring_decay_vec2, transition_inertial_quintic_2d, PolicyLayer,
@@ -186,17 +186,87 @@ fn walk_run_and_crouch_2d_lean_forwards() {
     }
 }
 
-/// Lowering the hips does not push front paws, which the walk swings as arms, into the ground, and
-/// a rig with no legs stays where it is.
+/// A quadruped's four legs stay in one piece, hang from the body, reach the ground each step and
+/// never go through it (BONEDRY-0038).
 #[test]
-fn hip_drop_2d_leaves_front_paws_and_legless_rigs_alone() {
+fn walk_run_and_crouch_2d_keep_quadruped_legs_joined_and_planted() {
     let dog = build_quadruped_2d("dog");
-    let cfg = WalkCycle2DConfig { bounce_m: 0.0, forward_lean_rad: 0.0, ..WalkCycle2DConfig::default() };
-    let walk = generate_walk_cycle_2d(&dog, "walk", 1.0, 30.0, true, &cfg);
-    let hips = dog.links[dog.link_id("pelvis").unwrap().0].rest_world.pos.y;
-    let low = track_2d(&walk, "pelvis").positions.iter().map(|p| p.y).fold(f64::MAX, f64::min);
-    assert!(low > hips - 0.03, "hips {hips:.3} m drop to {low:.3} m");
+    let rest = |name: &str| dog.links[dog.link_id(name).unwrap().0].rest_world;
+    let len = |name: &str| dog.links[dog.link_id(name).unwrap().0].bone_length.unwrap();
+    let cfg = WalkCycle2DConfig { stride_m: 0.5, ..WalkCycle2DConfig::default() };
+    let clips = [
+        generate_walk_cycle_2d(&dog, "walk", 1.0, 120.0, true, &cfg),
+        generate_run_cycle_2d(&dog, "run", 0.6, 200.0, 2.5, 0.85),
+        generate_crouch_walk_2d(&dog, "crouch", 1.0, 120.0, 0.8, 0.5),
+    ];
+    for (clip, stride) in clips.iter().zip([0.5, 0.85, 0.5]) {
+        for (body, thigh, shin) in [
+            ("pelvis", "thigh_BL", "shin_BL"),
+            ("pelvis", "thigh_BR", "shin_BR"),
+            ("chest", "thigh_FL", "shin_FL"),
+            ("chest", "thigh_FR", "shin_FR"),
+        ] {
+            let (b, t, s) = (track_2d(clip, body), track_2d(clip, thigh), track_2d(clip, shin));
+            let along = |tr: &LinkTrack2D, k: usize, len: f64| {
+                tr.positions[k] + Vec2::new(tr.angles[k].cos(), tr.angles[k].sin()) * len
+            };
+            let paw_rest = dog.bone_segment_world(dog.link_id(shin).unwrap()).1.y;
+            let frames = t.positions.len();
+            let mut down = 0;
+            let mut planted_at: Option<f64> = None;
+            for k in 0..frames {
+                let hip = b.positions[k]
+                    + Rot2::from_angle(b.angles[k] - rest(body).rot.angle())
+                        .rotate(rest(thigh).pos - rest(body).pos);
+                let hip_gap = hip.distance(t.positions[k]);
+                assert!(hip_gap < 1e-6, "{}: {thigh} is {hip_gap:.3} m off the {body} on frame {k}", clip.name);
+                let knee_gap = along(t, k, len(thigh)).distance(s.positions[k]);
+                assert!(knee_gap < 1e-6, "{}: {shin} is {knee_gap:.3} m off {thigh} on frame {k}", clip.name);
+                let paw = along(s, k, len(shin));
+                let height = paw.y - paw_rest;
+                assert!(height > -0.002, "{}: {shin} sinks {:.3} m into the ground", clip.name, -height);
+                down += usize::from(height < 0.002);
+                // The body covers two strides a clip.
+                if let Some(x) = planted_at.filter(|_| height < 0.002) {
+                    let slide = ((paw.x - x) * clip.fps + 2.0 * stride / clip.duration).abs();
+                    assert!(slide < 0.2, "{}: {shin} slides at {slide:.2} m/s on frame {k}", clip.name);
+                }
+                planted_at = (height < 0.002).then_some(paw.x);
+                let knee = s.positions[k].y;
+                assert!(knee > 0.034, "{}: the {shin} knee is {knee:.3} m up on frame {k}, inside its own radius", clip.name);
+            }
+            // The run is down for a quarter of the cycle at most, less where its stride outreaches the legs.
+            let least = if clip.name == "run" { frames / 10 } else { frames * 2 / 5 };
+            assert!(down >= least, "{}: {shin} is down {down} of {frames} frames", clip.name);
+        }
+    }
+    let steps = clips[1].events.iter().filter(|e| e.name.starts_with("footstep_")).count();
+    assert_eq!(steps, 2, "the run's footstep events are the hind feet's");
+}
 
+/// Paw bones below the front shins stay on them, and flat while planted.
+#[test]
+fn walk_2d_keeps_separate_front_paws_flat() {
+    let mut dog = build_quadruped_2d("dog");
+    let shin = dog.link_id("shin_FL").unwrap();
+    let ankle = dog.bone_segment_world(shin).1;
+    dog.add_bone_world("paw_FL", Some(shin), ankle, ankle + Vec2::new(0.08, 0.0), 0, None);
+    let len = dog.links[shin.0].bone_length.unwrap();
+    let cfg = WalkCycle2DConfig { stride_m: 0.5, ..WalkCycle2DConfig::default() };
+    let walk = generate_walk_cycle_2d(&dog, "walk", 1.0, 60.0, true, &cfg);
+    let (s, p) = (track_2d(&walk, "shin_FL"), track_2d(&walk, "paw_FL"));
+    for k in 0..p.positions.len() {
+        let end = s.positions[k] + Vec2::new(s.angles[k].cos(), s.angles[k].sin()) * len;
+        assert!(end.distance(p.positions[k]) < 1e-6, "paw leaves the shin on frame {k}");
+        if p.positions[k].y < ankle.y + 0.002 {
+            assert!(p.angles[k].abs() < 0.02, "paw tips {:.2} rad on frame {k}", p.angles[k]);
+        }
+    }
+}
+
+/// A rig with no legs stays where it is.
+#[test]
+fn hip_drop_2d_leaves_legless_rigs_alone() {
     let mut worm = Rig2D::new("worm");
     worm.add_bone_world("body", None, Vec2::new(0.0, 0.1), Vec2::new(0.5, 0.1), 0, Some("pelvis".into()));
     let crouch = generate_crouch_walk_2d(&worm, "crouch", 1.0, 30.0, 0.8, 0.5);
