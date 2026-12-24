@@ -825,6 +825,16 @@ impl Default for RigRolloutConfig {
     }
 }
 
+/// How many steps of `dt` bring a rollout to time `t`, and how much of the last one `t` has reached.
+pub(crate) fn steps_until(t: f64, dt: f64) -> (usize, f64) {
+    let x = t / dt;
+    let whole = x.round();
+    if (x - whole).abs() < 1e-6 {
+        return (whole as usize, 1.0);
+    }
+    (x.ceil() as usize, x.fract())
+}
+
 /// Execute a trained `.bdpol.json` policy natively in pure Rust on **any** BoneDry `RigGraph`,
 /// returning a full FK-sampled `Clip` (compatible with Forma/Hullyeah/Jolteon/USD/UE5/Godot/Unity)
 /// and structured `RigEpisodeTelemetry`.
@@ -886,8 +896,13 @@ pub fn rollout_rig_policy(
     let fps = cfg.fps.max(10.0);
     let duration = cfg.duration.max(0.5);
     let n_frames = (duration * fps).round().max(2.0) as usize + 1;
-    let sim_dt = spec.dt;
-    let sub_per_frame = ((1.0 / fps) / sim_dt).round().max(1.0) as usize;
+    // Training turns a ball joint about its axis, so it is shown as that hinge.
+    let mut shown = rig.clone();
+    for j in &mut shown.joints {
+        if let JointKind::Ball { .. } = j.kind {
+            j.kind = JointKind::Hinge { axis: j.axis_parent, range: None };
+        }
+    }
 
     let mut clip = Clip::new(&cfg.label, duration, fps, false);
     let mut tracks: Vec<LinkTrack> = rig
@@ -909,48 +924,51 @@ pub fn rollout_rig_policy(
     let mut reached_count = 0usize;
     let mut min_clr_all = f64::INFINITY;
     let mut total_collisions = 0usize;
-    let max_steps_per_wp = ((n_frames * sub_per_frame) / waypoints.len().max(1)).max(30);
+    let max_steps_per_wp = (steps_until((n_frames as f64) / fps, spec.dt).0 / waypoints.len().max(1)).max(30);
     let mut steps_on_wp = 0usize;
+    let mut steps = 0usize;
+    let mut q_before = env.q.clone();
 
     for f in 0..n_frames {
         let t_s = f as f64 / fps;
 
-        if f > 0 {
-            for _ in 0..sub_per_frame {
-                let obs = env.observe();
-                let act = policy.infer(&obs);
-                let (_r, _done) = env.step(&act);
-                steps_on_wp += 1;
-                if env.min_clearance < 0.0 {
-                    total_collisions += 1;
+        let (due, part) = steps_until(t_s, spec.dt);
+        while steps < due {
+            steps += 1;
+            q_before.clone_from(&env.q);
+            let obs = env.observe();
+            let act = policy.infer(&obs);
+            let (_r, _done) = env.step(&act);
+            steps_on_wp += 1;
+            if env.min_clearance < 0.0 {
+                total_collisions += 1;
+            }
+            let err = (env.target - env.ee_pos).length();
+            if err < 0.045 {
+                wp_dwell += 1;
+            } else {
+                wp_dwell = 0;
+            }
+            let ready_advance = wp_dwell >= 8 || steps_on_wp >= max_steps_per_wp;
+            if ready_advance && wp_idx + 1 < waypoints.len() {
+                if err < 0.055 {
+                    reached_count += 1;
                 }
-                let err = (env.target - env.ee_pos).length();
-                if err < 0.045 {
-                    wp_dwell += 1;
-                } else {
-                    wp_dwell = 0;
-                }
-                let ready_advance = wp_dwell >= 8 || steps_on_wp >= max_steps_per_wp;
-                if ready_advance && wp_idx + 1 < waypoints.len() {
-                    if err < 0.055 {
-                        reached_count += 1;
-                    }
-                    wp_idx += 1;
-                    wp_dwell = 0;
-                    steps_on_wp = 0;
-                    env.target = waypoints[wp_idx];
-                    env.prev_dist = (env.target - env.ee_pos).length();
-                }
+                wp_idx += 1;
+                wp_dwell = 0;
+                steps_on_wp = 0;
+                env.target = waypoints[wp_idx];
+                env.prev_dist = (env.target - env.ee_pos).length();
             }
         }
 
         // Write exact BoneDry FK poses for all rig links
         for tj in &spec.tree_joints {
             if let Some(di) = tj.dof_index {
-                full_jvals[tj.joint_idx] = env.q[di];
+                full_jvals[tj.joint_idx] = q_before[di] + (env.q[di] - q_before[di]) * part;
             }
         }
-        let world_tfs = evaluate_fk_chain(rig, &full_jvals);
+        let world_tfs = evaluate_fk_chain(&shown, &full_jvals);
         for (i, tf) in world_tfs.iter().enumerate() {
             let rot = if let Some(&prev) = tracks[i].rotations.last() {
                 tf.rot.align_hemisphere(prev)

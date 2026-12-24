@@ -16,7 +16,7 @@ pub use collision::{
     CollisionScratch, ContactPair, ConvexProxy,
 };
 pub use d2::{
-    active_chain_dofs_2d, apply_path_constraint_2d, apply_transform_constraints_2d,
+    active_chain_dofs_2d, apply_path_constraint_2d, apply_transform_constraints_2d, chain_joints_2d,
     evaluate_fk_2d, extract_joint_values_2d, link_pair_distance_2d, resolve_clip_collisions_2d,
     shape_pair_distance_2d, simulate_cloth_2d, solve_fabrik_2d, solve_fabrik_multi_branch_2d,
     solve_sdls_ik_2d, solve_two_bone_ik_2d, ChainDof2D, ClothSim2DConfig, ColliderSet2D,

@@ -142,9 +142,9 @@ pub fn extract_joint_values_2d(rig: &Rig2D, poses: &[Transform2D]) -> HashMap<Jo
     map
 }
 
-/// Collect active 1-DOF spanning-tree joints on the path from `rig.root` to `target_link`.
+/// Every spanning-tree joint on the path from `rig.root` to `target_link`, in that order.
 #[must_use]
-pub fn active_chain_dofs_2d(rig: &Rig2D, target_link: LinkId) -> Vec<ChainDof2D> {
+pub fn chain_joints_2d(rig: &Rig2D, target_link: LinkId) -> Vec<JointId> {
     let (tree_joints, _) = rig.partition_spanning_tree();
     let mut parent_joint: HashMap<LinkId, JointId> = HashMap::new();
     for jid in tree_joints {
@@ -164,9 +164,14 @@ pub fn active_chain_dofs_2d(rig: &Rig2D, target_link: LinkId) -> Vec<ChainDof2D>
         }
     }
     path_joints.reverse();
+    path_joints
+}
 
+/// Collect active 1-DOF spanning-tree joints on the path from `rig.root` to `target_link`.
+#[must_use]
+pub fn active_chain_dofs_2d(rig: &Rig2D, target_link: LinkId) -> Vec<ChainDof2D> {
     let mut dofs = Vec::new();
-    for jid in path_joints {
+    for jid in chain_joints_2d(rig, target_link) {
         let j = &rig.joints[jid.0];
         match j.kind {
             JointKind2D::Revolute { range } => dofs.push(ChainDof2D {

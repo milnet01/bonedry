@@ -6,8 +6,9 @@
 use crate::balance_rl::PolicyMlp;
 use crate::d2::inertialize::transition_inertial_quintic_2d;
 use crate::d2::procedural::{init_link_tracks_2d, push_frame_poses_2d};
-use bonedry_core::{Clip2D, JointId, JointKind2D, LinkId, Rig2D, Vec2};
-use bonedry_solve::{active_chain_dofs_2d, evaluate_fk_2d};
+use crate::rig_rl::steps_until;
+use bonedry_core::{Clip2D, JointId, LinkId, Rig2D, Vec2};
+use bonedry_solve::{active_chain_dofs_2d, chain_joints_2d, evaluate_fk_2d};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
@@ -18,6 +19,9 @@ pub struct RigRl2DSpec {
     pub end_effector_link: usize,
     pub end_effector_tip: [f64; 2],
     pub dof_joint_ids: Vec<usize>,
+    /// Every joint from the root to the end effector, fixed ones too. Older files have none.
+    #[serde(default)]
+    pub chain_joint_ids: Vec<usize>,
     pub joint_limits: Vec<[f64; 2]>,
     pub joint_is_prismatic: Vec<bool>,
     pub link_rest_pos: Vec<[f64; 2]>,
@@ -73,6 +77,7 @@ impl RigRl2DSpec {
             end_effector_link: ee.0,
             end_effector_tip: tip_local.to_array(),
             dof_joint_ids: dofs.iter().map(|d| d.joint_id.0).collect(),
+            chain_joint_ids: chain_joints_2d(rig, ee).iter().map(|j| j.0).collect(),
             joint_limits: dofs
                 .iter()
                 .map(|d| {
@@ -128,7 +133,10 @@ pub struct RigRl2DEnv {
 
 impl RigRl2DEnv {
     #[must_use]
-    pub fn new(spec: RigRl2DSpec, seed: u64) -> Self {
+    pub fn new(mut spec: RigRl2DSpec, seed: u64) -> Self {
+        if spec.chain_joint_ids.is_empty() {
+            spec.chain_joint_ids.clone_from(&spec.dof_joint_ids);
+        }
         let n_dof = spec.dof_joint_ids.len();
         let n_links = spec.link_rest_pos.len();
         let mut env = Self {
@@ -179,23 +187,29 @@ impl RigRl2DEnv {
             self.link_pos[i] = Vec2::new(self.spec.link_rest_pos[i][0], self.spec.link_rest_pos[i][1]);
             self.link_ang[i] = self.spec.link_rest_angle[i];
         }
-        for (di, &jid) in self.spec.dof_joint_ids.iter().enumerate() {
+        let mut di = 0;
+        for &jid in &self.spec.chain_joint_ids {
+            let (mut q, mut slides) = (0.0, false);
+            if self.spec.dof_joint_ids.get(di) == Some(&jid) {
+                (q, slides) = (self.q[di], self.spec.joint_is_prismatic[di]);
+                di += 1;
+            }
             let p = self.spec.joint_parents[jid];
             let c = self.spec.joint_children[jid];
             let ap = Vec2::new(self.spec.joint_anchor_parent[jid][0], self.spec.joint_anchor_parent[jid][1]);
             let ac = Vec2::new(self.spec.joint_anchor_child[jid][0], self.spec.joint_anchor_child[jid][1]);
             let (sp, cp) = self.link_ang[p].sin_cos();
             let anchor_w = self.link_pos[p] + Vec2::new(cp * ap.x - sp * ap.y, sp * ap.x + cp * ap.y);
-            if self.spec.joint_is_prismatic[di] {
+            if slides {
                 let ax = Vec2::new(self.spec.joint_axis_parent[jid][0], self.spec.joint_axis_parent[jid][1]);
                 let ax_w = Vec2::new(cp * ax.x - sp * ax.y, sp * ax.x + cp * ax.y);
                 let ang_c = self.link_ang[p] + self.spec.joint_rest_rel_angle[jid];
                 let (sc, cc) = ang_c.sin_cos();
                 self.link_ang[c] = ang_c;
                 self.link_pos[c] =
-                    anchor_w + ax_w * self.q[di] - Vec2::new(cc * ac.x - sc * ac.y, sc * ac.x + cc * ac.y);
+                    anchor_w + ax_w * q - Vec2::new(cc * ac.x - sc * ac.y, sc * ac.x + cc * ac.y);
             } else {
-                let ang_c = self.link_ang[p] + self.spec.joint_rest_rel_angle[jid] + self.q[di];
+                let ang_c = self.link_ang[p] + self.spec.joint_rest_rel_angle[jid] + q;
                 let (sc, cc) = ang_c.sin_cos();
                 self.link_ang[c] = ang_c;
                 self.link_pos[c] = anchor_w - Vec2::new(cc * ac.x - sc * ac.y, sc * ac.x + cc * ac.y);
@@ -285,30 +299,33 @@ pub fn rollout_rig2d_policy(
     let mut obs_buf = vec![0.0f32; spec.obs_dim()];
     let mut obs_f64 = vec![0.0f64; spec.obs_dim()];
     let mut q_map: HashMap<JointId, f64> = HashMap::new();
+    let mut q_before = env.q.clone();
 
     for fi in 0..n {
         if !targets.is_empty() {
             let seg = (fi * targets.len()) / n.max(1);
             env.target = targets[seg.min(targets.len() - 1)];
         }
-        env.write_obs(&mut obs_buf);
-        for (o64, &o32) in obs_f64.iter_mut().zip(obs_buf.iter()) {
-            *o64 = o32 as f64;
+        let (due, part) = steps_until(clip.times[fi], spec.dt);
+        while env.step_idx < due {
+            q_before.clone_from(&env.q);
+            env.write_obs(&mut obs_buf);
+            for (o64, &o32) in obs_f64.iter_mut().zip(obs_buf.iter()) {
+                *o64 = o32 as f64;
+            }
+            let act_f32: Vec<f32> = policy.infer(&obs_f64).iter().map(|&v| v as f32).collect();
+            let _ = env.step(&act_f32);
         }
-        let act_f64 = policy.infer(&obs_f64);
-        let act_f32: Vec<f32> = act_f64.iter().map(|&v| v as f32).collect();
-        let _ = env.step(&act_f32);
 
         q_map.clear();
         for (di, &jid) in spec.dof_joint_ids.iter().enumerate() {
-            q_map.insert(JointId(jid), env.q[di]);
+            q_map.insert(JointId(jid), q_before[di] + (env.q[di] - q_before[di]) * part);
         }
         let poses = evaluate_fk_2d(rig, None, &q_map);
         push_frame_poses_2d(&mut tracks, &poses);
     }
 
     clip.link_tracks = tracks;
-    let _ = JointKind2D::Fixed;
     clip
 }
 
