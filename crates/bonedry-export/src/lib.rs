@@ -12,6 +12,6 @@ pub use d2::{
     export_bd2d_json_bytes, extrude_clip_2d_to_3d, extrude_mesh2d_to_3d, extrude_rig_2d_to_3d,
     project_rig_3d_to_2d,
 };
-pub use glb_export::{export_glb_bytes, GlbExporter};
+pub use glb_export::{export_glb_bytes, GlbExporter, tree_parents};
 pub use glb_import::{import_glb_animated_bytes, import_glb_bytes, ImportedPart};
 pub use registry::AddonRegistry;

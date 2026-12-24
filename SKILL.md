@@ -127,6 +127,7 @@ python3 rl/train_puffer_rig.py --env-py arm.puffer.py --out examples/policies/fo
 | `.usda` / `.usd` | `usd.usda` | OpenUSD Z-up `UsdPhysics` + `mjcPhysics` + `UsdSkel` + `convexHull` UCX |
 | `.ue.glb` | `ue.glb` | Unreal Engine 5 cm scale + `*.ue_retarget_map.json` (IK Rig / Mannequin) |
 | `.godot.glb` | `godot.glb` | Godot 4 Y-up `SkeletonProfileHumanoid` + `-loop` clip naming |
+| `.godot.tscn` | `godot.3d.tscn` | Godot 4 3D scene + the `.godot.glb` it shows: sockets, hit areas, `AnimationTree`. In 3D and 2D, set a one-word transition condition as `parameters/conditions/<word>` on the tree; an expression such as `speed > 3.5` reads the variables of the script on the scene root |
 | `.unity.glb` | `unity.glb` | Unity 3D `HumanDescription` + `*.unity_avatar.json` |
 | `.spritesheet.png` | `core.spritesheet2d` | Transparent 2D sprite sheet + sibling `*.atlas.json` (Godot/Unity/Pixi/Phaser) |
 | `.svg` / `.anim.svg` | `core.svg2d` | 2D vector contact sheet (`.svg`) or browser-playable SMIL `.anim.svg` (deforms `SkinnedMesh2D`) |

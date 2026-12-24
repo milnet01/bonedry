@@ -206,7 +206,7 @@ impl BinBuilder {
 /// rig root with world values: the root, a link no joint reaches, a joint that
 /// would close a cycle, and a parent with non-uniform scale (glTF cannot store
 /// the shear the child's local transform would need).
-fn tree_parents(rig: &RigGraph) -> Vec<Option<usize>> {
+pub fn tree_parents(rig: &RigGraph) -> Vec<Option<usize>> {
     let n = rig.links.len();
     let mut parent: Vec<Option<usize>> = vec![None; n];
     for j in &rig.joints {
