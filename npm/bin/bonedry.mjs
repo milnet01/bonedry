@@ -7,17 +7,38 @@ const PKG_VERSION = JSON.parse(
   fs.readFileSync(new URL("../package.json", import.meta.url), "utf8")
 ).version;
 
+// A reader that stops early (`bonedry ... | head`) has what it wanted. Any other failed
+// write means the result did not arrive.
+for (const stream of [process.stdout, process.stderr]) {
+  stream.on("error", (e) => {
+    if (e.code === "EPIPE") process.exit(result);
+    if (stream !== process.stderr) console.error(`error: could not write the output: ${e.message}`);
+    process.exit(3);
+  });
+}
+
+let result = 0;
+
+/** Ends the command once everything written has been handed over: a pipe takes it in pieces. */
+async function finish(code) {
+  result = code;
+  for (const stream of [process.stdout, process.stderr]) {
+    await new Promise((done) => stream.write("", done));
+  }
+  process.exit(code);
+}
+
 const args = process.argv.slice(2);
 if (args.length === 0) {
   console.error(
     `BoneDry WASM CLI ${PKG_VERSION}\nUsage:\n  bonedry spec [--core | --2d | --gamedev | --robotics | --full | --gbnf]\n  bonedry addons\n  bonedry eval [--strict] [--deny-warnings] [--out <path> ...] [script.bd | -]\n  bonedry inspect <script.bd>\n  bonedry --version`
   );
-  process.exit(1);
+  await finish(1);
 }
 
 if (args[0] === "--version" || args[0] === "-V") {
   console.log(`bonedry-wasm ${PKG_VERSION}`);
-  process.exit(0);
+  await finish(0);
 }
 
 const rt = await createBoneDryWasm();
@@ -30,13 +51,13 @@ if (cmd === "spec") {
     isGbnf ? { cmd: "spec_gbnf" } : { cmd: "spec", ...(topicFlag ? { topic: topicFlag } : {}) }
   );
   process.stdout.write(resp.text);
-  process.exit(0);
+  await finish(0);
 }
 
 if (cmd === "addons") {
   const { resp } = rt.callJson({ cmd: "addons" });
   console.log(JSON.stringify(resp.result, null, 2));
-  process.exit(0);
+  await finish(0);
 }
 
 if (cmd === "eval" || cmd === "inspect") {
@@ -82,7 +103,7 @@ if (cmd === "eval" || cmd === "inspect") {
       }
     } catch (e) {
       console.error(`failed to read input mesh '${inMesh}': ${e.message}`);
-      process.exit(3);
+      await finish(3);
     }
     rt.mountFile("-", bytes);
     rt.mountFile("stdin.glb", bytes);
@@ -97,13 +118,13 @@ if (cmd === "eval" || cmd === "inspect") {
       code = fs.readFileSync(scriptPath, "utf8");
     } catch (e) {
       console.error(`failed to read '${scriptPath}': ${e.message}`);
-      process.exit(3);
+      await finish(3);
     }
   } else if (!stdinConsumed) {
     code = fs.readFileSync(0, "utf8");
   } else {
     console.error("error: --in - consumes stdin; pass script via -e <code> or <script.bd>");
-    process.exit(1);
+    await finish(1);
   }
 
   const scriptDir = scriptPath ? path.dirname(path.resolve(scriptPath)) : process.cwd();
@@ -118,8 +139,8 @@ if (cmd === "eval" || cmd === "inspect") {
   });
   if (!resp.ok) {
     console.error(`error: ${resp.error}`);
-    if (String(resp.error).startsWith("strict lint failed:")) process.exit(2);
-    process.exit(1);
+    if (String(resp.error).startsWith("strict lint failed:")) await finish(2);
+    await finish(1);
   }
 
   const diskArtifacts = streamStdout
@@ -131,7 +152,7 @@ if (cmd === "eval" || cmd === "inspect") {
     const primary = artifacts.find((a) => a.path === `stdout.${outFormat}`);
     if (!primary) {
       console.error(`error: no artifact produced for format '${outFormat}'`);
-      process.exit(1);
+      await finish(1);
     }
     process.stdout.write(primary.bytes);
     console.error(JSON.stringify(resp.result));
@@ -141,8 +162,8 @@ if (cmd === "eval" || cmd === "inspect") {
   } else {
     console.log(JSON.stringify(resp.result, null, 2));
   }
-  process.exit(0);
+  await finish(0);
 }
 
 console.error(`unknown subcommand '${cmd}'`);
-process.exit(1);
+await finish(1);
