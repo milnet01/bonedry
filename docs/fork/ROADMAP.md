@@ -1,6 +1,6 @@
 <!-- ants-roadmap-format: 1 -->
 <!-- Generated from the Ants Terminal roadmap store. Edit it with roadmap_log; hand edits are discarded by the next write. -->
-<!-- ants-roadmap-id-high-water: BONEDRY=101 -->
+<!-- ants-roadmap-id-high-water: BONEDRY=105 -->
 # BoneDry (fork) — Roadmap
 
 Work on the milnet01/bonedry fork only (branch ants-integration). Upstream keeps no roadmap.
@@ -327,11 +327,12 @@ Work on the milnet01/bonedry fork only (branch ants-integration). Upstream keeps
   Kind: fix.
   Source: review.
 
-- 📋 [BONEDRY-0025] **Stop jump_arc and dodge_roll sliding the feet, and dodge_roll jerking.**
+- ✅ [BONEDRY-0025] **Stop jump_arc and dodge_roll sliding the feet, and dodge_roll jerking.**
   Found 2026-12-22 by BONEDRY-0021: packed in the two knight examples, 3D
   jump_arc slides a foot at up to 0.75 m/s and dodge_roll at 1.97 m/s with
   jerk spikes; 2D jump 1.59 and dodge 3.42 m/s (limit 0.20). Then turn
   foot_slide and ldlj back on in examples/gamedev_{2d,3d}_knight_equipped.bd.
+  Fixed 2026-12-24 in b8fef44.
   **Layman:** In the jump and dodge animations the feet skate along the ground.
   Kind: fix.
   Source: review.
@@ -405,39 +406,43 @@ Work on the milnet01/bonedry fork only (branch ants-integration). Upstream keeps
   Kind: feature.
   Source: vestige-request-2026-12-22.
 
-- 📋 [BONEDRY-0031] **Keep a clip's travel direction when a .glb is loaded back.**
+- ✅ [BONEDRY-0031] **Keep a clip's travel direction when a .glb is loaded back.**
   Found in the BONEDRY-0028 review. The exporter does not write
   declared_travel_dir and import_glb_animated_bytes does not set it, so
   load_anim reads every clip as travelling along +X. On a turned clip a 3D to
   2D retarget and foot_lock then use the wrong axis. SKILL.md states the limit.
   Since 4feb599 a strafe also carries declared_facing, which the .glb loses the
   same way.
+  Fixed 2026-12-24 in 1b4146f.
   **Layman:** An animation saved facing one way and loaded again is treated as if it walked along the old axis.
   Kind: fix.
   Source: review-2026-12-22.
 
-- 📋 [BONEDRY-0032] **Apply 2D root_motion to every clip in a pack.**
+- ✅ [BONEDRY-0032] **Apply 2D root_motion to every clip in a pack.**
   Found in the BONEDRY-0027 review: apply_root_motion_2d
   (crates/bonedry-motion/src/d2/gamedev2d.rs) changes only the first clip of a
   pack, with no warning. 3D covers every clip since 4feb599.
+  Fixed 2026-12-24 in d42c5b2.
   **Layman:** In a 2D animation bundle, the setting that makes the character really travel changes only the first animation.
   Kind: fix.
   Source: review-2026-12-23.
 
-- 📋 [BONEDRY-0033] **Keep an overlay clip's events right in additive_layer.**
+- ✅ [BONEDRY-0033] **Keep an overlay clip's events right in additive_layer.**
   Found in the BONEDRY-0029 review. apply_additive_layer_3d
   (crates/bonedry-motion/src/gamedev.rs) copies every overlay event whatever the
   mask, and leaves its time unscaled although the overlay's poses are stretched to
   the base clip. A walk's arms over a run add the walk's footsteps too.
+  Fixed 2026-12-24 in d42c5b2.
   **Layman:** Borrowing only the arm swing from a walk also borrows its footstep sounds, at the wrong moments.
   Kind: fix.
   Source: review-2026-12-23.
 
-- 📋 [BONEDRY-0034] **Move events along with the poses in hitstop.**
+- ✅ [BONEDRY-0034] **Move events along with the poses in hitstop.**
   Found in the BONEDRY-0029 review. apply_hitstop_3d
   (crates/bonedry-motion/src/stylized.rs) holds and squeezes the poses but leaves
   the clip's events at their old times, so a footstep after the hit can fire
   before its foot lands.
+  Fixed 2026-12-24 in d42c5b2.
   **Layman:** After a freeze-frame on a hit, later sounds can play slightly before the movement they belong to.
   Kind: fix.
   Source: review-2026-12-23.
@@ -480,11 +485,12 @@ Work on the milnet01/bonedry fork only (branch ants-integration). Upstream keeps
   Kind: fix.
   Source: review-2026-12-23.
 
-- 📋 [BONEDRY-0039] **Stop the 2D foot-slide check depending on frame rate.**
+- ✅ [BONEDRY-0039] **Stop the 2D foot-slide check depending on frame rate.**
   Found 2026-12-23 by BONEDRY-0036. FOOT_SLIDE_2D counts a foot within 15 mm
   of the ground as planted. At a high frame rate more of the lift-off and
   landing falls inside that band, so a walk that is clean at 30 fps can warn
   at 120.
+  Fixed 2026-12-24 in d42c5b2.
   **Layman:** The same 2D walk can pass the sliding-feet check at one frame rate and fail it at another.
   Kind: fix.
   Source: review-2026-12-23.
@@ -510,11 +516,12 @@ Work on the milnet01/bonedry fork only (branch ants-integration). Upstream keeps
   Source: review-code 2026-12-23.
   Priority: 4 — Wrong file only when a script names a missing file; our installs use the native server.
 
-- 📋 [BONEDRY-0042] **Take the toes along when the 2D foot lock pins a foot.**
+- ✅ [BONEDRY-0042] **Take the toes along when the 2D foot lock pins a foot.**
   Found by BONEDRY-0019. apply_foot_lock_2d
   (crates/bonedry-motion/src/polish.rs) re-poses the thigh, shin and foot but
   not the bones hanging from them, as the 3D one did. Read in the code, not
   seen in a clip.
+  Fixed 2026-12-24 in b8fef44.
   **Layman:** On a 2D figure with toes, the toes can drift off the feet when the feet are held to the ground.
   Kind: fix.
   Source: write-code 2026-12-23.
@@ -526,46 +533,51 @@ From review-code, review-tests and review-readability over the whole tree at
 220e963. Only findings checked against the code are listed. Most were read, not
 run: show each fault before fixing it.
 
-- 🚧 [BONEDRY-0043] **Refuse broken files and extreme values instead of crashing.**
+- ✅ [BONEDRY-0043] **Refuse broken files and extreme values instead of crashing.**
   Written on branch bonedry-crash. glb_import (node cycles, vertex
   indices, accessor counts, names), bvh_import (Frames, CHANNELS),
   svg_import (hex colours), triangulate (refine), PolicyMlp sizes, joint
   ranges, stages on an empty rig, clip frames, gear teeth. Test:
   crates/bonedry-cli/tests/hostile_input.rs.
+  Fixed 2026-12-24 in 68b9548.
   **Layman:** A damaged model, motion, drawing or policy file, or a huge number in a script, could shut BoneDry down.
   Kind: fix.
   Source: review-code-2026-12-23.
   Priority: 1 — A bad file ends the program or the MCP server.
 
-- 🚧 [BONEDRY-0044] **Keep names from files out of generated code.**
+- ✅ [BONEDRY-0044] **Keep names from files out of generated code.**
   Written on branch bonedry-crash: clean_name on import, and a quoted
   literal in bonedry-puffer.
+  Fixed 2026-12-24 in 68b9548.
   **Layman:** A specially made model file could slip its own code into a Python, SVG or Godot file that BoneDry exports.
   Kind: fix.
   Source: review-code-2026-12-23.
   Priority: 1 — Opening a hostile model could lead to its code being run.
 
-- 📋 [BONEDRY-0045] **Drop the old clip when a new rig is built.**
+- ✅ [BONEDRY-0045] **Drop the old clip when a new rig is built.**
   commit_val in crates/bonedry-cli/src/engine.rs keeps active_clip;
   contact_sheet then indexes bones the new rig lacks.
+  Fixed 2026-12-24 in a40591b and 92693c1.
   **Layman:** After making a second character, BoneDry can still use the first one's animation, and can shut down while drawing it.
   Kind: fix.
   Source: review-code-2026-12-23.
   Priority: 1 — Ends the MCP server in ordinary use.
 
-- 📋 [BONEDRY-0046] **Keep the whole clip when avoid_collisions changes it.**
+- ✅ [BONEDRY-0046] **Keep the whole clip when avoid_collisions changes it.**
   solve collision.rs resolve_clip_collisions rebuilds poses from hinge
   and slider values only, and drops events, joint tracks, torques,
   hitboxes and packed clips, so lint cannot see them.
+  Fixed 2026-12-24 in 2c5fcbb and 92693c1.
   **Layman:** Avoiding collisions can erase the character's travel, turntable and ball-joint movement.
   Kind: fix.
   Source: review-code-2026-12-23.
   Priority: 1 — Destroys movement in ordinary use, silently.
 
-- 📋 [BONEDRY-0047] **Move twist bones in every packed clip.**
+- ✅ [BONEDRY-0047] **Move twist bones in every packed clip.**
   bind twist.rs bake_twist_bones extends only the primary clip. Also:
   tracks use the limb rest frame, so skin rolls 90 degrees after
   turn(-90); the bake_twist_bones stage never spreads any twist.
+  Fixed 2026-12-24 in d1b22bc and 92693c1.
   **Layman:** In a bundle of animations made for a game engine, forearms and other twisting limbs freeze in all but the first.
   Kind: fix.
   Source: review-code-2026-12-23.
@@ -576,6 +588,8 @@ run: show each fault before fixing it.
   Left: piston links are missing from the MJCF, and motors can name a
   loop joint that is not in the file (mjcf.rs actuator loop). Neither
   program was run.
+  review-code-2026-12-24: connect, weld and tendon lines in mjcf.rs can
+  also name bodies the file lacks.
   **Layman:** A 2D Godot scene with a state machine, or a robot with a piston, may be refused by the program it is made for.
   Kind: fix.
   Source: review-code-2026-12-23.
@@ -747,9 +761,10 @@ run: show each fault before fixing it.
   Source: review-code-2026-12-23.
   Priority: 2 — Wrong result in ordinary use, usually without a warning.
 
-- 📋 [BONEDRY-0068] **Blend 2D transitions instead of snapping.**
+- ✅ [BONEDRY-0068] **Blend 2D transitions instead of snapping.**
   inertialize.rs zeroes negative offsets and d2/inertialize.rs does not
   wrap angles.
+  Fixed 2026-12-24 in 17eb65a.
   **Layman:** A 2D character can jump to the next animation or spin a limb right round.
   Kind: fix.
   Source: review-code-2026-12-23.
@@ -768,6 +783,8 @@ run: show each fault before fixing it.
   path rotation; swing_attack is discontinuous and ends raised;
   ragdoll_death.rs ignores the rest offset; pair_scene does not mirror a
   skinned actor; jump_cycle squash is swapped on upright bones.
+  Measured 2026-12-24: the head of biped_2d sits 1.8 cm off the torso
+  joint in a plain run_cycle.
   **Layman:** In 2D, feet can come off a leg, an arm can jump during a swing, and a ragdoll can snap as it starts.
   Kind: fix.
   Source: review-code-2026-12-23.
@@ -1046,3 +1063,39 @@ run: show each fault before fixing it.
   Kind: refactor.
   Source: review-readability-2026-12-24.
   Priority: 4 — Small effect.
+
+- 📋 [BONEDRY-0102] **Escape names written into SVG and Godot files.**
+  render d2/svg.rs writes names as they are; a script name ending in a
+  backslash breaks a string in a Godot scene. Escape them in the writers.
+  **Layman:** A part whose name holds a character such as & or < gives a drawing that other programs refuse to open.
+  Kind: fix.
+  Source: review-code-2026-12-24.
+  Priority: 3 — Needs an odd name in a script or file.
+
+- 📋 [BONEDRY-0103] **Plant the feet in very long jumps and on legs without a foot bone.**
+  motion polish.rs: the hip lags the landing spot on long jumps; the
+  planting needs thigh, shin and foot bones and skips a leg whose foot tag
+  is on the shin.
+  **Layman:** After a jump of three metres a foot lands two centimetres short, and a figure without foot bones slides.
+  Kind: fix.
+  Source: review-code-2026-12-24.
+  Priority: 3 — Small slip in unusual jumps and figures.
+
+- 📋 [BONEDRY-0104] **Refuse the last crafted files that use up memory, stack or time.**
+  glb_import.rs: many primitives naming one accessor each copy it, and a
+  node cycle without scenes gives an empty assembly. mjcf.rs recurses as
+  deep as the skeleton. d2/triangulate.rs is slow on millions of points.
+  engine_2d.rs: a 2D piston takes a reversed stroke.
+  **Layman:** A few specially made files can still make BoneDry run out of memory or take for ever.
+  Kind: fix.
+  Source: review-code-2026-12-24.
+  Priority: 3 — Only a file made to do harm reaches these.
+
+- 📋 [BONEDRY-0105] **Keep the rate and mode of unusual clips.**
+  core clip.rs thins a clip over MAX_FRAMES while fps still says 30.
+  glb_export.rs leaves out the root-motion mode of a clip without a
+  speed. lint d2/mod.rs rounds its foot-slide window to whole frames.
+  **Layman:** A very long loaded animation is thinned out without a word, and a few clip settings are lost when a file is loaded again.
+  Kind: fix.
+  Source: review-code-2026-12-24.
+  Priority: 3 — Rare clips, and no wrong result was found.
