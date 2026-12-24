@@ -94,7 +94,7 @@ pub fn generate_idle_breathe_2d(
         let mut d: HashMap<LinkId, (Vec2, f64)> = HashMap::new();
         d.insert(pelvis, (Vec2::new(0.0, 0.012 * amp * breath), 0.015 * amp * breath));
         if let Some(t) = torso {
-            d.insert(t, (Vec2::new(0.0, 0.008 * amp * breath), 0.032 * amp * breath));
+            d.insert(t, (Vec2::ZERO, 0.032 * amp * breath));
         }
         if let Some(h) = head {
             d.insert(h, (Vec2::ZERO, -0.045 * amp * breath));
@@ -179,18 +179,19 @@ pub fn generate_swing_attack_2d(
 
     for fi in 0..n {
         let u = (fi as f64) / ((n - 1).max(1) as f64);
-        let (swing, lunge) = if u < t_wind {
+        // The arm hangs at rest; `raise` and `elbow` turn it up from there and bend it.
+        let (swing, lunge, raise, elbow) = if u < t_wind {
             let k = smoothstep5(u / t_wind);
-            (-k, -0.35 * k)
+            (-k, -0.35 * k, 2.0 * k, 0.85 * k)
         } else if u < t_strike {
             let k = smoothstep5((u - t_wind) / (t_strike - t_wind));
-            (-1.0 + 2.15 * k, -0.35 + 1.35 * k)
+            (-1.0 + 2.15 * k, -0.35 + 1.35 * k, 2.0 - 1.78 * k, 0.85 * (1.0 - k))
         } else if u < t_hitstop {
             let k = smoothstep5((u - t_strike) / (t_hitstop - t_strike));
-            (1.15 + 0.04 * k, 1.0 - 0.05 * k)
+            (1.15 + 0.04 * k, 1.0 - 0.05 * k, 0.22 - 0.06 * k, 0.0)
         } else {
             let k = smoothstep5((u - t_hitstop) / (1.0 - t_hitstop));
-            (1.19 * (1.0 - k), 0.95 * (1.0 - k))
+            (1.19 * (1.0 - k), 0.95 * (1.0 - k), 0.16 * (1.0 - k), 0.0)
         };
 
         let mut d: HashMap<LinkId, (Vec2, f64)> = HashMap::new();
@@ -203,16 +204,9 @@ pub fn generate_swing_attack_2d(
             d.insert(h, (Vec2::ZERO, 0.16 * lunge));
         }
         if let Some(ua) = strike_uarm {
-            // In 2D Y-up, arm hangs down (-pi/2); windup lifts high (+CCW ~ +2.1 rad), strike whips forward/down!
-            let ang = if swing < 0.0 {
-                -2.0 * swing // windup raises arm high overhead/back
-            } else {
-                (2.0 - 1.55 * swing).max(-0.4) // whip downward across front arc
-            };
-            d.insert(ua, (Vec2::ZERO, ang));
+            d.insert(ua, (Vec2::ZERO, raise));
         }
         if let Some(fa) = strike_farm {
-            let elbow = if swing < 0.0 { 0.85 * (-swing) } else { 0.15 * (1.0 - swing.min(1.0)) };
             d.insert(fa, (Vec2::ZERO, elbow));
         }
         if let Some(oa) = off_uarm {

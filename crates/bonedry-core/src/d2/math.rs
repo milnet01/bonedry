@@ -457,6 +457,19 @@ impl Transform2D {
         Self { pos, rot, scale: Vec2::ONE, shear: Vec2::ZERO }
     }
 
+    /// The transform at `pos` whose linear part is `m`. A flip is kept in the second axis.
+    #[must_use]
+    pub fn from_pos_mat2(pos: Vec2, m: Mat2) -> Self {
+        let [x, y] = m.cols;
+        let side = if x.cross(y) < 0.0 { -1.0 } else { 1.0 };
+        Self {
+            pos,
+            rot: Rot2::from_angle(x.angle()),
+            scale: Vec2::new(x.length().max(1e-12), side * y.length().max(1e-12)),
+            shear: Vec2::new(0.0, angle_diff(x.angle() + 0.5 * PI, (y * side).angle())),
+        }
+    }
+
     /// Linear 2x2 part incorporating rotation, scale, and shear.
     #[inline]
     #[must_use]
@@ -536,21 +549,7 @@ impl Transform2D {
                 shear: Vec2::ZERO,
             }
         } else if let Some(inv_m) = self.linear_mat2().inverse() {
-            let inv_pos = inv_m.mul_vec2(-self.pos);
-            let sx = inv_m.cols[0].length().max(1e-12);
-            // A flip is kept in the second axis.
-            let side = if self.is_flipped() { -1.0 } else { 1.0 };
-            let sy = side * inv_m.cols[1].length().max(1e-12);
-            let ax = inv_m.cols[0].angle();
-            let ay = (inv_m.cols[1] * side).angle();
-            let rot = Rot2::from_angle(ax);
-            let shear_y = angle_diff(ax + 0.5 * PI, ay);
-            Self {
-                pos: inv_pos,
-                rot,
-                scale: Vec2::new(sx, sy),
-                shear: Vec2::new(0.0, shear_y),
-            }
+            Self::from_pos_mat2(inv_m.mul_vec2(-self.pos), inv_m)
         } else {
             Self::from_pos_rot(self.rot.inverse().rotate(-self.pos), self.rot.inverse())
         }

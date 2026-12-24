@@ -14,6 +14,7 @@ pub use inertia::{
 };
 pub use presets::{
     build_biped_2d, build_car_2d, build_plant_2d, build_quadruped_2d, build_ragdoll_2d,
+    limp_range_2d,
 };
 pub use props2d::{build_chest_prop_2d, build_rope_2d, build_sign_prop_2d, build_weapon_prop_2d};
 pub use rigid::{bind_rigid_2d, recompute_rig2d_inertia, PartInput2D};

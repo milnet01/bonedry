@@ -304,6 +304,9 @@ pub fn apply_foot_lock_2d(rig: &Rig2D, clip: &mut Clip2D, stance_thresh_m: f64) 
         let l1 = rig.links[th_id.0].bone_length.unwrap_or(0.42).max(0.15);
         let l2 = rig.links[sh_id.0].bone_length.unwrap_or(0.40).max(0.15);
         let speed_x = clip.declared_speed_mps.unwrap_or(0.0);
+        // As straight as the leg is at rest, or nearly straight, where the knee would snap.
+        let rest_leg = rig.links[ft_id.0].rest_world.pos.distance(rig.links[th_id.0].rest_world.pos);
+        let reach = rest_leg.clamp((l1 + l2) * 0.996, l1 + l2);
 
         let is_stance: Vec<bool> = (0..nf)
             .map(|fi| clip.link_tracks[ft_ti].positions[fi].y <= rest_ft_y + thresh)
@@ -336,7 +339,7 @@ pub fn apply_foot_lock_2d(rig: &Rig2D, clip: &mut Clip2D, stance_thresh_m: f64) 
             let Some(tgt) = *tgt_opt else { continue };
             let hip = clip.link_tracks[th_ti].positions[fi];
             let d = tgt - hip;
-            let dist = d.length().clamp((l1 - l2).abs() + 1e-3, (l1 + l2) * 0.996);
+            let dist = d.length().clamp((l1 - l2).abs() + 1e-3, reach);
             let base = d.y.atan2(d.x);
             let cos_a = ((l1 * l1 + dist * dist - l2 * l2) / (2.0 * l1 * dist)).clamp(-1.0, 1.0);
             let a = cos_a.acos();
@@ -344,7 +347,9 @@ pub fn apply_foot_lock_2d(rig: &Rig2D, clip: &mut Clip2D, stance_thresh_m: f64) 
             let u_ang = base + a;
             let knee = hip + Vec2::from_angle(u_ang) * l1;
             let l_ang = (tgt - knee).y.atan2((tgt - knee).x);
-            leg.put(clip, fi, [(hip, u_ang), (knee, l_ang), (tgt, rig.links[ft_id.0].rest_world.rot.angle())]);
+            // Out of reach, the foot stays on the leg.
+            let ankle = knee + Vec2::from_angle(l_ang) * l2;
+            leg.put(clip, fi, [(hip, u_ang), (knee, l_ang), (ankle, rig.links[ft_id.0].rest_world.rot.angle())]);
         }
     }
 }

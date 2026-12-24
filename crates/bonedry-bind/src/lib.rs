@@ -21,7 +21,7 @@ pub use d2::{
     build_quadruped_2d, build_ragdoll_2d, build_rope_2d, build_sign_prop_2d, build_weapon_prop_2d,
     combine_mass_props_2d, compute_cor_centers_2d, compute_mesh2d_inertia,
     compute_polygon_inertia, compute_shape2d_inertia, decompose_convex_2d, deform_cor_2d,
-    deform_dual_complex_2d, deform_lbs_2d, deform_skinned_mesh_2d, recompute_rig2d_inertia,
+    deform_dual_complex_2d, deform_lbs_2d, deform_skinned_mesh_2d, limp_range_2d, recompute_rig2d_inertia,
     PartInput2D, Skin2DConfig, Skin2DMethod,
 };
 pub use gvb::{bind_geodesic_voxel, GvbConfig, GvbDistanceCache};

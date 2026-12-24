@@ -6,10 +6,12 @@
 use bonedry_core::{
     AnimEvent, Clip, Clip2D, ClothGarment2D, ClothGarment3D, ClothPin2D, ClothPin3D, ClothTrack2D,
     ClothTrack3D, EquippedProp2D, EquippedProp3D, HitboxKind, HitboxWindow2D, HitboxWindow3D,
-    JointId, LinkId, LinkTrack, LinkTrack2D, Quat, Rig2D, RigGraph, SkinBinding, SkinnedMesh,
+    Joint2D, JointId, JointKind2D, Link2D, LinkId, LinkTrack, LinkTrack2D, Mesh2D, Quat, Rig2D, RigGraph, SkinBinding, SkinnedMesh,
     SkinnedMesh2D, SlotSwap2D, SmearArc2D, SmearArc3D, Socket2D, Socket3D, Transform, Transform2D,
     Vec2, Vec3,
 };
+use bonedry_core::d2::angle_diff;
+use std::sync::Arc;
 
 /// Compose two 3D characters `(rig_a, clip_a)` and `(rig_b, clip_b)` into a single synchronized
 /// multi-character 3D scene `(RigGraph, Clip)`. When `sync_b_at_hitbox` is true, `clip_b` holds its
@@ -257,180 +259,80 @@ pub fn compose_pair_scene_2d(
     clip.is_physics_sim = clip_a.is_physics_sim || clip_b.is_physics_sim;
     let nf = clip.num_frames();
 
-    let xform_pt = |p: Vec2, off: Vec2, flip: bool| -> Vec2 {
-        if flip {
-            Vec2::new(off.x - p.x, off.y + p.y)
-        } else {
-            off + p
-        }
-    };
-    let xform_ang = |a: f64, flip: bool| -> f64 {
-        if flip {
-            std::f64::consts::PI - a
-        } else {
-            a
-        }
-    };
-
-    let mut append_actor = |prefix: &str, src_rig: &Rig2D, src_clip: &Clip2D, off: Vec2, flip: bool, delay: f64| {
+    let mut append_actor = |prefix: &str, src_rig: &Rig2D, src_clip: &Clip2D, off: Vec2, delay: f64| {
         let link_off = rig.links.len();
         let joint_off = rig.joints.len();
+        let named = |name: &str| format!("{prefix}_{name}");
+        let moved = |id: LinkId| LinkId(id.0 + link_off);
+        let placed = |tf: Transform2D| Transform2D { pos: tf.pos + off, ..tf };
 
-        for l in &src_rig.links {
-            let mut nl = l.clone();
-            nl.id = LinkId(l.id.0 + link_off);
-            nl.name = format!("{prefix}_{}", l.name);
-            nl.rest_world = Transform2D::from_pos_angle(
-                xform_pt(l.rest_world.pos, off, flip),
-                xform_ang(l.rest_world.rot.angle(), flip),
-            );
-            // Flip local mesh Y when horizontally mirroring a local +X bone so eye & limb silhouette stay outward!
-            if flip {
-                if let Some(ref m) = nl.mesh {
-                    let mut nm = (**m).clone();
-                    for p in &mut nm.positions {
-                        p.y = -p.y;
-                    }
-                    for o in &mut nm.outline {
-                        o.y = -o.y;
-                    }
-                    for tri in &mut nm.indices {
-                        tri.swap(1, 2);
-                    }
-                    nl.mesh = Some(std::sync::Arc::new(nm));
-                }
-            }
-            rig.links.push(nl);
-        }
-        for j in &src_rig.joints {
-            let mut nj = j.clone();
-            nj.id = JointId(j.id.0 + joint_off);
-            nj.name = format!("{prefix}_{}", j.name);
-            nj.parent = LinkId(j.parent.0 + link_off);
-            nj.child = LinkId(j.child.0 + link_off);
-            rig.joints.push(nj);
-        }
-        for sm in &src_rig.skinned_meshes {
-            rig.skinned_meshes.push(SkinnedMesh2D {
-                name: format!("{prefix}_{}", sm.name),
-                mesh: sm.mesh.clone(),
-                rest_world: Transform2D::from_pos_angle(
-                    xform_pt(sm.rest_world.pos, off, flip),
-                    xform_ang(sm.rest_world.rot.angle(), flip),
-                ),
-                joint_links: sm.joint_links.iter().map(|id| LinkId(id.0 + link_off)).collect(),
-                inverse_bind_transforms: sm.inverse_bind_transforms.clone(),
-                joints: sm.joints.clone(),
-                weights: sm.weights.clone(),
-                cor_centers: sm.cor_centers.clone(),
-                deform_mode: sm.deform_mode,
-                z_order: sm.z_order,
-            });
-        }
-        for sock in &src_rig.sockets {
-            rig.sockets.push(Socket2D {
-                name: format!("{prefix}_{}", sock.name),
-                parent: LinkId(sock.parent.0 + link_off),
-                local_offset: Vec2::new(sock.local_offset.x, if flip { -sock.local_offset.y } else { sock.local_offset.y }),
-                local_angle: if flip { -sock.local_angle } else { sock.local_angle },
-                scale: sock.scale,
-            });
-        }
-        for ep in &src_rig.equipped_props {
-            let mut mesh = (*ep.mesh).clone();
-            if flip {
-                for p in &mut mesh.positions {
-                    p.y = -p.y;
-                }
-                for o in &mut mesh.outline {
-                    o.y = -o.y;
-                }
-                for tri in &mut mesh.indices {
-                    tri.swap(1, 2);
-                }
-            }
-            rig.equipped_props.push(EquippedProp2D {
-                name: format!("{prefix}_{}", ep.name),
-                socket_name: format!("{prefix}_{}", ep.socket_name),
-                parent: LinkId(ep.parent.0 + link_off),
-                local_offset: Vec2::new(ep.local_offset.x, if flip { -ep.local_offset.y } else { ep.local_offset.y }),
-                local_angle: if flip { -ep.local_angle } else { ep.local_angle },
-                mesh: std::sync::Arc::new(mesh),
-                base_local: Vec2::new(ep.base_local.x, if flip { -ep.base_local.y } else { ep.base_local.y }),
-                tip_local: Vec2::new(ep.tip_local.x, if flip { -ep.tip_local.y } else { ep.tip_local.y }),
-                offhand_grip_local: ep.offhand_grip_local.map(|g| Vec2::new(g.x, if flip { -g.y } else { g.y })),
-                z_order: ep.z_order,
-            });
-        }
+        rig.links.extend(src_rig.links.iter().map(|l| Link2D {
+            id: moved(l.id),
+            name: named(&l.name),
+            rest_world: placed(l.rest_world),
+            ..l.clone()
+        }));
+        rig.joints.extend(src_rig.joints.iter().map(|j| Joint2D {
+            id: JointId(j.id.0 + joint_off),
+            name: named(&j.name),
+            parent: moved(j.parent),
+            child: moved(j.child),
+            ..j.clone()
+        }));
+        rig.contact_excludes.extend(src_rig.contact_excludes.iter().map(|&(a, b)| (moved(a), moved(b))));
+        rig.skinned_meshes.extend(src_rig.skinned_meshes.iter().map(|sm| SkinnedMesh2D {
+            name: named(&sm.name),
+            rest_world: placed(sm.rest_world),
+            joint_links: sm.joint_links.iter().map(|&id| moved(id)).collect(),
+            ..sm.clone()
+        }));
+        rig.sockets.extend(src_rig.sockets.iter().map(|sock| Socket2D {
+            name: named(&sock.name),
+            parent: moved(sock.parent),
+            ..sock.clone()
+        }));
+        rig.equipped_props.extend(src_rig.equipped_props.iter().map(|ep| EquippedProp2D {
+            name: named(&ep.name),
+            socket_name: named(&ep.socket_name),
+            parent: moved(ep.parent),
+            ..ep.clone()
+        }));
         for cl in &src_rig.cloths {
-            let cname = format!("{prefix}_{}", cl.name);
-            let rest_positions: Vec<Vec2> = cl
-                .rest_positions
-                .iter()
-                .map(|&p| xform_pt(p, off, flip))
-                .collect();
-            let pins: Vec<ClothPin2D> = cl
-                .pins
-                .iter()
-                .map(|p| ClothPin2D {
-                    vertex: p.vertex,
-                    link: LinkId(p.link.0 + link_off),
-                    local_offset: Vec2::new(p.local_offset.x, if flip { -p.local_offset.y } else { p.local_offset.y }),
-                })
-                .collect();
-            let mut tris = cl.triangles.clone();
-            if flip {
-                for tri in &mut tris {
-                    tri.swap(1, 2);
-                }
-            }
+            let garment_name = named(&cl.name);
             rig.cloths.push(ClothGarment2D {
-                name: cname.clone(),
-                rest_positions,
-                triangles: tris,
-                outline_indices: cl.outline_indices.clone(),
-                uvs: cl.uvs.clone(),
-                color: cl.color,
-                stroke: cl.stroke,
-                z_order: cl.z_order,
-                pins,
-                material: cl.material,
+                name: garment_name.clone(),
+                rest_positions: cl.rest_positions.iter().map(|&p| p + off).collect(),
+                pins: cl.pins.iter().map(|p| ClothPin2D { link: moved(p.link), ..p.clone() }).collect(),
+                ..cl.clone()
             });
             let mut frames = Vec::with_capacity(nf);
             for &t in &clip.times {
                 let lt = (t - delay).clamp(0.0, src_clip.duration);
-                let verts = src_clip
-                    .sample_cloth_positions(&cl.name, lt)
-                    .unwrap_or_else(|| cl.rest_positions.clone());
-                frames.push(verts.into_iter().map(|p| xform_pt(p, off, flip)).collect());
+                let verts = src_clip.sample_cloth_positions(&cl.name, lt).unwrap_or_else(|| cl.rest_positions.clone());
+                frames.push(verts.into_iter().map(|p| p + off).collect());
             }
-            clip.cloth_tracks.push(ClothTrack2D {
-                garment_name: cname,
-                frames,
-            });
+            clip.cloth_tracks.push(ClothTrack2D { garment_name, frames });
         }
 
         for l in &src_rig.links {
-            let mut positions = Vec::with_capacity(nf);
-            let mut angles = Vec::with_capacity(nf);
-            let mut scales = Vec::with_capacity(nf);
-            let mut shears = Vec::with_capacity(nf);
+            let mut track = LinkTrack2D {
+                link_id: moved(l.id),
+                link_name: named(&l.name),
+                positions: Vec::with_capacity(nf),
+                angles: Vec::with_capacity(nf),
+                scales: Vec::with_capacity(nf),
+                shears: Vec::with_capacity(nf),
+            };
             for &t in &clip.times {
                 let lt = (t - delay).clamp(0.0, src_clip.duration);
                 let pose = src_clip.sample_link_pose(l.id, lt).unwrap_or(l.rest_world);
-                positions.push(xform_pt(pose.pos, off, flip));
-                angles.push(xform_ang(pose.rot.angle(), flip));
-                scales.push(pose.scale);
-                shears.push(pose.shear);
+                let raw = pose.rot.angle();
+                track.positions.push(pose.pos + off);
+                track.angles.push(track.angles.last().map_or(raw, |&prev| prev + angle_diff(prev, raw)));
+                track.scales.push(pose.scale);
+                track.shears.push(pose.shear);
             }
-            clip.link_tracks.push(LinkTrack2D {
-                link_id: LinkId(l.id.0 + link_off),
-                link_name: format!("{prefix}_{}", l.name),
-                positions,
-                angles,
-                scales,
-                shears,
-            });
+            clip.link_tracks.push(track);
         }
         for ev in &src_clip.events {
             clip.events.push(AnimEvent {
@@ -439,39 +341,123 @@ pub fn compose_pair_scene_2d(
                 value: ev.value.clone(),
             });
         }
-        for hb in &src_clip.hitboxes {
-            clip.hitboxes.push(HitboxWindow2D {
-                name: format!("{prefix}_{}", hb.name),
-                bone: LinkId(hb.bone.0 + link_off),
-                start_time: hb.start_time + delay,
-                end_time: hb.end_time + delay,
-                local_offset: Vec2::new(hb.local_offset.x, if flip { -hb.local_offset.y } else { hb.local_offset.y }),
-                radius: hb.radius,
-                damage: hb.damage,
-                kind: hb.kind,
-            });
-        }
-        for sm in &src_clip.smear_arcs {
-            clip.smear_arcs.push(SmearArc2D {
-                name: format!("{prefix}_{}", sm.name),
-                bone: LinkId(sm.bone.0 + link_off),
-                start_time: sm.start_time + delay,
-                end_time: sm.end_time + delay,
-                base_local: Vec2::new(sm.base_local.x, if flip { -sm.base_local.y } else { sm.base_local.y }),
-                tip_local: Vec2::new(sm.tip_local.x, if flip { -sm.tip_local.y } else { sm.tip_local.y }),
-                color: sm.color,
-            });
-        }
-        for sw in &src_clip.slot_swaps {
-            clip.slot_swaps.push(SlotSwap2D {
-                time: sw.time + delay,
-                slot: format!("{prefix}_{}", sw.slot),
-                attachment: sw.attachment.clone(),
-            });
-        }
+        clip.hitboxes.extend(src_clip.hitboxes.iter().map(|hb| HitboxWindow2D {
+            name: named(&hb.name),
+            bone: moved(hb.bone),
+            start_time: hb.start_time + delay,
+            end_time: hb.end_time + delay,
+            ..hb.clone()
+        }));
+        clip.smear_arcs.extend(src_clip.smear_arcs.iter().map(|arc| SmearArc2D {
+            name: named(&arc.name),
+            bone: moved(arc.bone),
+            start_time: arc.start_time + delay,
+            end_time: arc.end_time + delay,
+            ..arc.clone()
+        }));
+        clip.slot_swaps.extend(src_clip.slot_swaps.iter().map(|swap| SlotSwap2D {
+            time: swap.time + delay,
+            slot: named(&swap.slot),
+            attachment: swap.attachment.clone(),
+        }));
     };
 
-    append_actor("a", rig_a, clip_a, offset_a, flip_a, 0.0);
-    append_actor("b", rig_b, clip_b, offset_b, flip_b, b_delay);
+    let actors = [("a", rig_a, clip_a, offset_a, flip_a, 0.0), ("b", rig_b, clip_b, offset_b, flip_b, b_delay)];
+    for (prefix, src_rig, src_clip, off, flip, delay) in actors {
+        if flip {
+            append_actor(prefix, &turned_rig_2d(src_rig), &turned_clip_2d(src_clip), off, delay);
+        } else {
+            append_actor(prefix, src_rig, src_clip, off, delay);
+        }
+    }
     (rig, clip)
+}
+
+/// `p` on a bone that is turned over.
+fn over(p: Vec2) -> Vec2 {
+    Vec2::new(p.x, -p.y)
+}
+
+/// `p` in a mirror that swaps left and right.
+fn across(p: Vec2) -> Vec2 {
+    Vec2::new(-p.x, p.y)
+}
+
+/// A bone in that mirror, when everything on the bone is turned over too, so that no scale turns negative.
+fn turned(tf: &Transform2D) -> Transform2D {
+    Transform2D { scale: tf.scale, ..tf.mirrored() }
+}
+
+fn turned_mesh_2d(mesh: &Mesh2D) -> Mesh2D {
+    let mut mesh = mesh.clone();
+    mesh.positions.iter_mut().chain(&mut mesh.outline).for_each(|p| *p = over(*p));
+    mesh.outline.reverse();
+    mesh.indices.iter_mut().for_each(|tri| tri.swap(1, 2));
+    mesh
+}
+
+/// The figure facing the other way: the mirror image of `rig`, with the same names.
+fn turned_rig_2d(rig: &Rig2D) -> Rig2D {
+    let mut out = rig.clone();
+    for l in &mut out.links {
+        l.rest_world = turned(&l.rest_world);
+        l.mesh = l.mesh.as_deref().map(|m| Arc::new(turned_mesh_2d(m)));
+        l.colliders = l.colliders.iter().map(|c| c.scaled(over(Vec2::ONE))).collect();
+        l.inertial.com_local = over(l.inertial.com_local);
+    }
+    for j in &mut out.joints {
+        for p in [&mut j.anchor_parent, &mut j.anchor_child, &mut j.axis_parent, &mut j.axis_child] {
+            *p = over(*p);
+        }
+        j.rest_rel_angle = -j.rest_rel_angle;
+        match &mut j.kind {
+            JointKind2D::Revolute { range } => *range = range.map(|(lo, hi)| (-hi, -lo)),
+            JointKind2D::Prismatic { axis, .. } | JointKind2D::Wheel { axis, .. } => *axis = over(*axis),
+            _ => {}
+        }
+    }
+    for sm in &mut out.skinned_meshes {
+        sm.mesh = Arc::new(turned_mesh_2d(&sm.mesh));
+        sm.rest_world = turned(&sm.rest_world);
+        for bind in &mut sm.inverse_bind_transforms {
+            *bind = Transform2D { pos: over(bind.pos), rot: bind.rot.inverse(), scale: bind.scale, shear: -bind.shear };
+        }
+        sm.cor_centers.iter_mut().flatten().for_each(|p| *p = over(*p));
+    }
+    for sock in &mut out.sockets {
+        sock.local_offset = over(sock.local_offset);
+        sock.local_angle = -sock.local_angle;
+    }
+    for ep in &mut out.equipped_props {
+        ep.mesh = Arc::new(turned_mesh_2d(&ep.mesh));
+        ep.local_angle = -ep.local_angle;
+        for p in [&mut ep.local_offset, &mut ep.base_local, &mut ep.tip_local].into_iter().chain(&mut ep.offhand_grip_local) {
+            *p = over(*p);
+        }
+    }
+    for cl in &mut out.cloths {
+        cl.rest_positions.iter_mut().for_each(|p| *p = across(*p));
+        cl.pins.iter_mut().for_each(|p| p.local_offset = over(p.local_offset));
+        cl.triangles.iter_mut().for_each(|tri| tri.swap(1, 2));
+    }
+    out
+}
+
+/// `clip` on the figure that [`turned_rig_2d`] makes.
+fn turned_clip_2d(clip: &Clip2D) -> Clip2D {
+    let mut out = clip.clone();
+    for tr in &mut out.link_tracks {
+        tr.positions.iter_mut().for_each(|p| *p = across(*p));
+        tr.angles.iter_mut().for_each(|a| *a = std::f64::consts::PI - *a);
+        tr.shears.iter_mut().for_each(|s| *s = -*s);
+    }
+    for frame in out.cloth_tracks.iter_mut().flat_map(|tr| &mut tr.frames) {
+        frame.iter_mut().for_each(|p| *p = across(*p));
+    }
+    out.hitboxes.iter_mut().for_each(|hb| hb.local_offset = over(hb.local_offset));
+    for arc in &mut out.smear_arcs {
+        arc.base_local = over(arc.base_local);
+        arc.tip_local = over(arc.tip_local);
+    }
+    out
 }

@@ -5,8 +5,7 @@
 
 use crate::d2::procedural::{apply_secondary_chain_2d, init_link_tracks_2d, push_frame_poses_2d};
 use crate::locomotion::{stance_beta, MAX_HIP_DROP};
-use bonedry_core::d2::angle_diff;
-use bonedry_core::{Clip2D, LinkId, Rig2D, Rot2, Transform2D, Vec2};
+use bonedry_core::{Clip2D, LinkId, Mat2, Rig2D, Rot2, Transform2D, Vec2};
 use bonedry_solve::{solve_two_bone_ik_2d, TwoBone2DConfig};
 use std::f64::consts::PI;
 
@@ -237,11 +236,13 @@ pub(crate) fn generate_step_cycle_2d(
             -lean + 0.03 * (2.0 * theta).sin(),
         )
     };
-    // Where the leg joins the body. A front leg hangs from the spine, which turns less than the pelvis.
+    // Where the leg joins the body. A front leg hangs from the spine, all of which turns by the same amount, less
+    // than the pelvis.
     let hip_at = |thigh: LinkId, (pos, rot): (Vec2, f64)| {
         let hip = rig.links[thigh.0].rest_world.pos;
-        let spine = parent_of[thigh.0].filter(|p| spine_ids.contains(p));
-        let joint = spine.map_or(hip, |s| rig.links[s.0].rest_world.pos);
+        let spine_above = |l: LinkId| parent_of[l.0].filter(|p| spine_ids.contains(p));
+        let lowest = std::iter::successors(spine_above(thigh), |&s| spine_above(s)).take(spine_ids.len()).last();
+        let joint = lowest.map_or(hip, |s| rig.links[s.0].rest_world.pos);
         pos + Rot2::from_angle(rot).rotate(joint - pelvis_rest.pos)
             + Rot2::from_angle(rot * SPINE_TURN).rotate(hip - joint)
     };
@@ -299,22 +300,15 @@ pub(crate) fn generate_step_cycle_2d(
 
         // 2. Spine & Head follow pelvis
         for &sid in &spine_ids {
-            let rel_pos = rig.links[sid.0].rest_world.pos - pelvis_rest.pos;
-            let world_p = poses[pelvis_id.0].pos + Rot2::from_angle(pelvis_rot_delta).rotate(rel_pos);
-            let rot = rig.links[sid.0]
-                .rest_world
-                .rot
-                .mul(Rot2::from_angle(pelvis_rot_delta * SPINE_TURN))
-                .normalize();
-            poses[sid.0] = Transform2D::from_pos_rot(world_p, rot);
+            let rest = rig.links[sid.0].rest_world;
+            let rot = rest.rot.mul(Rot2::from_angle(pelvis_rot_delta * SPINE_TURN)).normalize();
+            poses[sid.0] = Transform2D { pos: hip_at(sid, pelvis_now), rot, ..rest };
             posed[sid.0] = true;
         }
         for &hid in &head_ids {
-            let rel_pos = rig.links[hid.0].rest_world.pos - pelvis_rest.pos;
-            let world_p = poses[pelvis_id.0].pos + Rot2::from_angle(pelvis_rot_delta).rotate(rel_pos);
+            follow_parent_2d(hid.0, rig, &parent_of, &mut posed, &mut poses);
             // Head stays level (counter-rotates lean)
-            poses[hid.0] = Transform2D::from_pos_rot(world_p, rig.links[hid.0].rest_world.rot);
-            posed[hid.0] = true;
+            poses[hid.0].rot = rig.links[hid.0].rest_world.rot;
         }
 
         // 3. Stride-wheel legs solved via Analytic 2D Soft 2-Bone IK
@@ -350,25 +344,16 @@ pub(crate) fn generate_step_cycle_2d(
         }
 
         // 4. Counter-swinging arms
-        let shoulder_parent = spine_ids.first().copied().unwrap_or(pelvis_id);
-        let sp_rest = rig.links[shoulder_parent.0].rest_world;
-        let sp_cur = poses[shoulder_parent.0];
-        let sp_drot = angle_diff(sp_rest.rot.angle(), sp_cur.rot.angle());
         for &(upper, lower_opt, phase_off) in &arms {
             let p = (u + phase_off).rem_euclid(1.0);
             let swing = cfg.arm_swing_rad * (2.0 * PI * p).sin();
-            let sh_rel = rig.links[upper.0].rest_world.pos - sp_rest.pos;
-            let sh_w = sp_cur.pos + Rot2::from_angle(sp_drot).rotate(sh_rel);
             let u_ang = rig.links[upper.0].rest_world.rot.angle() + swing;
-            let u_len = rig.links[upper.0].bone_length.unwrap_or(0.30);
-            poses[upper.0] = Transform2D::from_pos_rot(sh_w, Rot2::from_angle(u_ang));
-            posed[upper.0] = true;
+            follow_parent_2d(upper.0, rig, &parent_of, &mut posed, &mut poses);
+            poses[upper.0].rot = Rot2::from_angle(u_ang);
             if let Some(lower) = lower_opt {
-                let elbow_w = sh_w + Rot2::from_angle(u_ang).rotate(Vec2::new(u_len, 0.0));
                 let bend = 0.25 + 0.28 * (0.5 + 0.5 * (2.0 * PI * p).sin());
-                let l_ang = u_ang + bend;
-                poses[lower.0] = Transform2D::from_pos_rot(elbow_w, Rot2::from_angle(l_ang));
-                posed[lower.0] = true;
+                follow_parent_2d(lower.0, rig, &parent_of, &mut posed, &mut poses);
+                poses[lower.0].rot = Rot2::from_angle(u_ang + bend);
             }
         }
 
@@ -418,40 +403,35 @@ pub fn generate_jump_cycle_2d(
     let n = clip.num_frames();
     let mut tracks = init_link_tracks_2d(rig, n);
     let pelvis_id = rig.links_with_tag("pelvis").first().copied().unwrap_or(rig.root);
-    let pelvis_rest = rig.links[pelvis_id.0].rest_world;
+    let middle = Vec2::new(rig.links[pelvis_id.0].rest_world.pos.x, rig.ground_y.unwrap_or(0.0));
 
     for fi in 0..n {
         let u = (fi as f64) / ((n - 1).max(1) as f64);
-        let (dy, sx, sy) = if u < 0.20 {
+        // Height of the feet, and how much taller the figure is than at rest.
+        let (dy, tall) = if u < 0.20 {
             // Anticipation crouch
-            let s = (u / 0.20 * PI).sin();
-            (-0.14 * s, 1.0 + 0.14 * s, 1.0 / (1.0 + 0.14 * s))
+            (0.0, 1.0 / (1.0 + 0.14 * (u / 0.20 * PI).sin()))
         } else if u < 0.80 {
             // Parabolic flight arc
             let s = (u - 0.20) / 0.60;
-            let arc = 4.0 * s * (1.0 - s);
-            let stretch = (1.0 - (2.0 * s - 1.0).abs()).max(0.0);
-            let sy_f = 1.0 + 0.15 * (1.0 - stretch);
-            (jump_height_m * arc, 1.0 / sy_f, sy_f)
+            // Stretched on the way up and down, not at the top.
+            (jump_height_m * 4.0 * s * (1.0 - s), 1.0 + 0.15 * (2.0 * PI * s).sin().powi(2))
         } else {
             // Landing squash & recovery
-            let s = ((u - 0.80) / 0.20 * PI).sin();
-            (-0.12 * s, 1.0 + 0.16 * s, 1.0 / (1.0 + 0.16 * s))
+            (0.0, 1.0 / (1.0 + 0.16 * ((u - 0.80) / 0.20 * PI).sin()))
         };
+        // The whole figure as one, about the ground below the hips, so nothing comes apart and the feet stay down.
+        let squash = |p: Vec2| Vec2::new(p.x / tall, p.y * tall);
 
         let poses: Vec<Transform2D> = rig
             .links
             .iter()
             .map(|l| {
-                let mut tf = l.rest_world;
-                tf.pos.y += dy;
-                if l.id == pelvis_id || l.tags.iter().any(|t| t == "spine") {
-                    tf.scale = Vec2::new(tf.scale.x * sx, tf.scale.y * sy);
-                }
-                tf
+                let [x, y] = l.rest_world.linear_mat2().cols;
+                let pos = middle + squash(l.rest_world.pos - middle) + Vec2::new(0.0, dy);
+                Transform2D::from_pos_mat2(pos, Mat2::from_cols(squash(x), squash(y)))
             })
             .collect();
-        let _ = pelvis_rest;
         push_frame_poses_2d(&mut tracks, &poses);
     }
 

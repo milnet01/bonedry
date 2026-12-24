@@ -1,9 +1,14 @@
 //! Seamless Velocity-Matched Animated → Articulated XPBD Ragdoll Collapse (`ragdoll_death`)
 //! for both 3D (`RigGraph`/`Clip`) and 2D (`Rig2D`/`Clip2D`).
 
+use crate::d2::procedural::{init_link_tracks_2d, push_frame_poses_2d};
+use bonedry_bind::limp_range_2d;
+use bonedry_core::d2::angle_diff;
 use bonedry_core::{
-    AnimEvent, Clip, Clip2D, LinkId, LinkTrack, LinkTrack2D, Quat, Rig2D, RigGraph, Vec2, Vec3,
+    AnimEvent, Clip, Clip2D, JointKind2D, LinkId, LinkTrack, Quat, Rig2D, RigGraph, Rot2, Transform2D, Vec2, Vec3,
 };
+use bonedry_solve::{XpbdConfig2D, XpbdSolver2D};
+use std::collections::HashMap;
 
 /// Transition an animated 3D clip seamlessly into live articulated XPBD ragdoll collapse at `trigger_time`,
 /// preserving incoming bone velocities, applying knockback `impulse`, and resolving joint + ground constraints.
@@ -207,7 +212,41 @@ pub fn generate_ragdoll_death_3d(
     out
 }
 
-/// Transition an animated 2D clip seamlessly into live articulated 2D XPBD ragdoll collapse at `trigger_time`.
+/// `rig` as it stands in `poses`, for the solver, which knows no bone scale: a stretched or mirrored bone becomes a
+/// bone of that shape. Every link is free to fall. A figure on two legs bends its joints only as far as a body does.
+fn limp_rig_2d(rig: &Rig2D, poses: &[Transform2D]) -> Rig2D {
+    let mut limp = rig.clone();
+    let shape_of = |l: LinkId| Transform2D { pos: Vec2::ZERO, rot: Rot2::IDENTITY, ..poses[l.0] };
+    let flipped = |l: LinkId| poses[l.0].is_flipped() != rig.links[l.0].rest_world.is_flipped();
+    for link in &mut limp.links {
+        let shape = shape_of(link.id);
+        link.rest_world = Transform2D::from_pos_rot(poses[link.id.0].pos, poses[link.id.0].rot);
+        link.inertial.com_local = shape.transform_point(link.inertial.com_local);
+        link.colliders = link.colliders.iter().map(|c| c.scaled(shape.scale)).collect();
+        link.is_static = false;
+    }
+    let two_legs = rig.link_id("shin_L").is_some();
+    for j in &mut limp.joints {
+        j.anchor_parent = shape_of(j.parent).transform_point(j.anchor_parent);
+        j.anchor_child = shape_of(j.child).transform_point(j.anchor_child);
+        let side = if flipped(j.child) { -1.0 } else { 1.0 };
+        j.rest_rel_angle *= side;
+        if let JointKind2D::Revolute { range } = &mut j.kind {
+            let own = range.or_else(|| limp_range_2d(&rig.links[j.child.0].name).filter(|_| two_legs));
+            // The clip may have bent it farther already.
+            let turn = poses[j.child.0].rot.angle() - poses[j.parent.0].rot.angle() - j.rest_rel_angle;
+            let start = angle_diff(0.0, turn);
+            *range = own.map(|(lo, hi)| {
+                let (a, b) = (lo * side, hi * side);
+                (a.min(b).min(start), a.max(b).max(start))
+            });
+        }
+    }
+    limp
+}
+
+/// Let the figure of an animated 2D clip fall limp at `trigger_time`: it goes on from the pose and speed that it has
+/// then, pushed by `impulse` (m/s).
 #[must_use]
 pub fn generate_ragdoll_death_2d(
     rig: &Rig2D,
@@ -218,158 +257,60 @@ pub fn generate_ragdoll_death_2d(
     name: impl Into<String>,
 ) -> Clip2D {
     let fps = src_clip.fps.max(24.0);
-    let dt_frame = 1.0 / fps;
     let trig = trigger_time.clamp(0.0, src_clip.duration);
     let total_dur = (trig + extra_duration.max(0.5)).max(0.6);
     let mut out = Clip2D::new(name, total_dur, fps, false);
     out.is_physics_sim = true;
-    let nf = out.num_frames();
-    let n_links = rig.links.len();
+    let mut tracks = init_link_tracks_2d(rig, out.num_frames());
 
-    let mut tracks: Vec<LinkTrack2D> = rig
-        .links
-        .iter()
-        .map(|l| LinkTrack2D {
-            link_id: l.id,
-            link_name: l.name.clone(),
-            positions: Vec::with_capacity(nf),
-            angles: Vec::with_capacity(nf),
-            scales: Vec::with_capacity(nf),
-            shears: Vec::with_capacity(nf),
-        })
-        .collect();
-
-    let mut bone_edges: Vec<(usize, usize, f64)> = Vec::new();
-    for j in &rig.joints {
-        if !j.is_loop_closure {
-            let p = j.parent.0;
-            let c = j.child.0;
-            let len = (rig.links[c].rest_world.pos - rig.links[p].rest_world.pos)
-                .length()
-                .max(0.06);
-            bone_edges.push((p, c, len));
-        }
+    let start = src_clip.sample_all_links(rig, trig);
+    let limp = limp_rig_2d(rig, &start);
+    let cfg = XpbdConfig2D { gravity: rig.gravity, velocity_damping: 0.4, angular_damping: 1.0, ..XpbdConfig2D::default() };
+    let mut solver = XpbdSolver2D::from_rig(&limp, cfg);
+    let t_prev = (trig - 1.0 / fps).max(0.0);
+    let before = src_clip.sample_all_links(rig, t_prev);
+    let h = (trig - t_prev).max(1e-3);
+    for (link, l) in rig.links.iter().zip(&limp.links) {
+        let (now, then) = (&start[l.id.0], &before[l.id.0]);
+        let com = link.inertial.com_local;
+        let push = if l.name.contains("torso") || l.name.contains("head") {
+            1.25
+        } else if l.name.contains("foot") {
+            0.25
+        } else {
+            0.80
+        };
+        let vel = (now.transform_point(com) - then.transform_point(com)) / h + impulse * push;
+        solver.set_link_velocity(l.id, vel, angle_diff(then.rot.angle(), now.rot.angle()) / h);
     }
 
-    let mut pos: Vec<Vec2> = vec![Vec2::ZERO; n_links];
-    let mut vel: Vec<Vec2> = vec![Vec2::ZERO; n_links];
-    let mut ang: Vec<f64> = vec![0.0; n_links];
-    let mut sim_started = false;
-    let mut thud_emitted = false;
-    let gravity = rig.gravity;
-    let floor_y = rig.ground_y.unwrap_or(0.0) + 0.05;
-
-    for (fi, &t) in out.times.iter().enumerate() {
+    let floor_y = rig.ground_y.unwrap_or(0.0);
+    let trunk = rig.link_id("torso").unwrap_or(rig.root);
+    let mut thud = None;
+    let mut fell_at = None;
+    let mut now = trig;
+    for &t in &out.times {
         if t <= trig + 1e-6 {
-            for (li, l) in rig.links.iter().enumerate() {
-                let tf = src_clip.sample_link_pose(l.id, t).unwrap_or(l.rest_world);
-                pos[li] = tf.pos;
-                ang[li] = tf.rot.angle();
-                tracks[li].positions.push(tf.pos);
-                tracks[li].angles.push(tf.rot.angle());
-                tracks[li].scales.push(tf.scale);
-                tracks[li].shears.push(tf.shear);
-            }
+            push_frame_poses_2d(&mut tracks, &src_clip.sample_all_links(rig, t));
             continue;
         }
-
-        if !sim_started {
-            sim_started = true;
-            let t_prev = (trig - dt_frame).max(0.0);
-            let h = (trig - t_prev).max(1e-3);
-            for (li, l) in rig.links.iter().enumerate() {
-                let p_cur = src_clip.sample_link_pose(l.id, trig).unwrap_or(l.rest_world).pos;
-                let p_prv = src_clip.sample_link_pose(l.id, t_prev).unwrap_or(l.rest_world).pos;
-                let w_imp = if l.name.contains("torso") || l.name.contains("head") {
-                    1.25
-                } else if l.name.contains("foot") {
-                    0.25
-                } else {
-                    0.80
-                };
-                vel[li] = (p_cur - p_prv) / h + impulse * w_imp;
-            }
-            out.events.push(AnimEvent {
-                time: t,
-                name: "sfx_ragdoll_collapse".into(),
-                value: None,
-            });
+        fell_at.get_or_insert(t);
+        solver.step(&limp, t - now, &HashMap::new());
+        now = t;
+        let mut poses = solver.link_transforms();
+        for (pose, first) in poses.iter_mut().zip(&start) {
+            (pose.scale, pose.shear) = (first.scale, first.shear);
         }
-
-        let substeps = 10usize;
-        let dt = (t - out.times[fi - 1]).max(1e-4) / (substeps as f64);
-        for _ in 0..substeps {
-            let prev = pos.clone();
-            for li in 0..n_links {
-                vel[li] += gravity * dt;
-                vel[li] *= (1.0 - 0.85 * dt).max(0.0);
-                pos[li] += vel[li] * dt;
-            }
-            for _ in 0..5 {
-                for &(p, c, len) in &bone_edges {
-                    let delta = pos[c] - pos[p];
-                    let d = delta.length().max(1e-6);
-                    let corr = delta * ((d - len) / d) * 0.5;
-                    pos[p] += corr;
-                    pos[c] -= corr;
-                }
-                for li in 0..n_links {
-                    if pos[li].y < floor_y {
-                        pos[li].y = floor_y;
-                        let dx = pos[li].x - prev[li].x;
-                        pos[li].x = prev[li].x + dx * 0.65;
-                    }
-                }
-            }
-            for li in 0..n_links {
-                vel[li] = (pos[li] - prev[li]) / dt;
-                if pos[li].y <= floor_y + 1e-3 && vel[li].y < 0.0 {
-                    vel[li].y = -vel[li].y * 0.12;
-                }
-            }
+        if thud.is_none() && poses[trunk.0].pos.y <= floor_y + 0.17 {
+            thud = Some(t);
         }
-
-        // Recompute link angles from solved parent->child bone directions
-        let mut set_ang = vec![false; n_links];
-        for &(p, c, _) in &bone_edges {
-            let d = pos[c] - pos[p];
-            if d.length_sq() > 1e-5 {
-                ang[p] = d.y.atan2(d.x);
-                set_ang[p] = true;
-            }
-        }
-        for &(p, c, _) in &bone_edges {
-            if !set_ang[c] {
-                let d_rel = rig.links[c].rest_world.rot.angle() - rig.links[p].rest_world.rot.angle();
-                ang[c] = ang[p] + d_rel;
-            }
-        }
-
-        if !thud_emitted {
-            let check = rig.link_id("torso").unwrap_or(LinkId(0));
-            if pos[check.0].y <= floor_y + 0.12 {
-                thud_emitted = true;
-                out.events.push(AnimEvent {
-                    time: t,
-                    name: "sfx_body_thud".into(),
-                    value: None,
-                });
-            }
-        }
-
-        for li in 0..n_links {
-            tracks[li].positions.push(pos[li]);
-            tracks[li].angles.push(ang[li]);
-            tracks[li].scales.push(Vec2::ONE);
-            tracks[li].shears.push(Vec2::ZERO);
-        }
+        push_frame_poses_2d(&mut tracks, &poses);
     }
 
-    for ev in &src_clip.events {
-        if ev.time <= trig {
-            out.events.push(ev.clone());
-        }
+    for (time, name) in [(fell_at, "sfx_ragdoll_collapse"), (thud, "sfx_body_thud")] {
+        out.events.extend(time.map(|time| AnimEvent { time, name: name.into(), value: None }));
     }
+    out.events.extend(src_clip.events.iter().filter(|ev| ev.time <= trig).cloned());
     out.link_tracks = tracks;
     out
 }

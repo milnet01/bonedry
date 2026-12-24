@@ -254,7 +254,8 @@ pub fn generate_actuate_2d(
         let angles = solver.link_angles();
         for (tr, (tf, &ang)) in tracks.iter_mut().zip(poses.iter().zip(angles.iter())) {
             tr.positions.push(tf.pos);
-            tr.angles.push(ang);
+            // The path and aim constraints above may have turned the bone; the solver counts whole turns.
+            tr.angles.push(ang + angle_diff(ang, tf.rot.angle()));
             tr.scales.push(tf.scale);
             tr.shears.push(tf.shear);
         }

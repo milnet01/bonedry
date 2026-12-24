@@ -16,6 +16,30 @@ pub enum Shape2D {
 }
 
 impl Shape2D {
+    /// This collider on a bone stretched by `scale`; a negative factor turns it over.
+    /// A round shape stays round, with the mean of the two factors.
+    #[must_use]
+    pub fn scaled(&self, scale: Vec2) -> Self {
+        let round = (scale.x * scale.y).abs().sqrt();
+        let all = |points: &[Vec2]| {
+            let mut out: Vec<Vec2> = points.iter().map(|p| p.comp_mul(scale)).collect();
+            // Turned over, a counter-clockwise outline runs clockwise.
+            if scale.x * scale.y < 0.0 {
+                out.reverse();
+            }
+            out
+        };
+        match self {
+            Shape2D::Circle { center, radius } => Shape2D::Circle { center: center.comp_mul(scale), radius: radius * round },
+            Shape2D::Capsule { a, b, radius } => Shape2D::Capsule { a: a.comp_mul(scale), b: b.comp_mul(scale), radius: radius * round },
+            Shape2D::Rect { center, half_extents } => {
+                Shape2D::Rect { center: center.comp_mul(scale), half_extents: half_extents.comp_mul(scale.abs()) }
+            }
+            Shape2D::ConvexPoly { verts } => Shape2D::ConvexPoly { verts: all(verts) },
+            Shape2D::EdgeChain { points, closed } => Shape2D::EdgeChain { points: all(points), closed: *closed },
+        }
+    }
+
     /// Local axis-aligned bounding box of this collider primitive.
     #[must_use]
     pub fn local_aabb(&self) -> Aabb2 {

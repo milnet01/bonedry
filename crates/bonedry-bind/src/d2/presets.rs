@@ -243,6 +243,22 @@ pub fn build_biped_2d(name: impl Into<String>, style: &str) -> Rig2D {
     rig
 }
 
+/// How far a limp two-legged figure turns the joint that holds `child`, from rest.
+#[must_use]
+pub fn limp_range_2d(child: &str) -> Option<(f64, f64)> {
+    if child.starts_with("shin_") {
+        Some((-2.1, 0.05))
+    } else if child.starts_with("forearm_") {
+        Some((-0.05, 2.2))
+    } else if child == "head" {
+        Some((-0.65, 0.65))
+    } else if child.contains("cape") {
+        None
+    } else {
+        Some((-1.4, 1.4))
+    }
+}
+
 /// Build a 2D physics ragdoll with revolute joint limits and grounded collisions.
 #[must_use]
 pub fn build_ragdoll_2d(name: impl Into<String>) -> Rig2D {
@@ -261,19 +277,7 @@ pub fn build_ragdoll_2d(name: impl Into<String>) -> Rig2D {
         }
     }
     for j in &mut rig.joints {
-        let cname = rig.links[j.child.0].name.as_str();
-        let range = if cname.starts_with("shin_") {
-            Some((-2.1, 0.05))
-        } else if cname.starts_with("forearm_") {
-            Some((-0.05, 2.2))
-        } else if cname == "head" {
-            Some((-0.65, 0.65))
-        } else if j.name.contains("cape") {
-            None
-        } else {
-            Some((-1.4, 1.4))
-        };
-        j.kind = JointKind2D::Revolute { range };
+        j.kind = JointKind2D::Revolute { range: limp_range_2d(&rig.links[j.child.0].name) };
         j.damping = 0.18;
     }
 
