@@ -2407,7 +2407,7 @@ impl BoneDryEngine {
                     let cname = arg1.as_str()?;
                     match env.get(cname) {
                         Some(RuntimeVal::ClipBuilder { clip, .. }) => clip.clone(),
-                        _ => None,
+                        _ => return Err(format!("export(): '{cname}' is not a clip")),
                     }
                 } else {
                     None

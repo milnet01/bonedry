@@ -185,3 +185,13 @@ fn a_3d_joint_that_cannot_be_driven_is_refused() {
     assert!(err("hip_L").contains("ball joint"), "{}", err("hip_L"));
     assert!(err("neck").contains("fixed"), "{}", err("neck"));
 }
+
+#[test]
+fn an_export_of_a_clip_that_is_not_there_is_refused() {
+    let script = |clip: &str| format!("h = humanoid_balance_rig(\"h\")\nwalk = h | animate(name=\"w\") | walk_cycle()\nexport(h, {clip}, out=[\"h.glb\"])\n");
+    assert_eq!(run(&script("walk"), false).err(), None);
+    for wrong in ["wlak", "h"] {
+        let err = run(&script(wrong), false).err().unwrap_or_default();
+        assert!(err.contains(&format!("'{wrong}' is not a clip")), "{err}");
+    }
+}
