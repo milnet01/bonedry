@@ -4,5 +4,5 @@ rig = rope_2d("bridge_2d", from=(-1.2, 1.15), to=(1.2, 1.15), segments=10, radiu
 
 clip = rig
   | animate(name="bridge_sway", duration=1.8, fps=60, loop=false)
-  | simulate(gravity=(0, -9.81), substeps=20, impulse=(0.0, -3.5), target="seg_5")
+  | simulate(gravity=(0, -9.81), substeps=30, impulse=(0.0, -3.5), target="seg_5")
   | lint(swept_collision=false)
