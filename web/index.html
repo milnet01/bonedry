@@ -1130,7 +1130,13 @@ clip = rig
     function toast(title, detail = "") {
       const el = document.createElement("div");
       el.className = "toast";
-      el.innerHTML = `<span>${title}</span>${detail ? `<span class="toast-mono">${detail}</span>` : ""}`;
+      // Text, not markup: the detail can hold the name of a dropped file.
+      for (const [text, cls] of detail ? [[title, ""], [detail, "toast-mono"]] : [[title, ""]]) {
+        const span = document.createElement("span");
+        span.className = cls;
+        span.textContent = text;
+        el.appendChild(span);
+      }
       toastRegion.appendChild(el);
       let remaining = 2600;
       let started = performance.now();
@@ -1459,8 +1465,8 @@ clip = rig
 
     function loadLive3DFromWasm() {
       if (!wasm || lastIs2d) return;
-      const { resp, artifacts } = wasm.callJson({ cmd: "export", out: ["live3d.glb"] });
-      if (!resp.ok || !artifacts.length) return;
+      const { error, artifacts } = wasm.tool("export", { out: ["live3d.glb"] });
+      if (error || !artifacts.length) return;
       const sc = parseGlbScene(artifacts[0].bytes);
       if (!sc) return;
       viewer3d.scene = sc;
@@ -1480,9 +1486,13 @@ clip = rig
         viewer3d.center = [0, 0.5*(minY+maxY), 0];
         viewer3d.dist = Math.max(0.85, Math.max(maxY - minY, maxR * 2) * 1.95);
       }
-      l3dClip.innerHTML = sc.anims.length
-        ? sc.anims.map((a, i) => `<option value="${i}">${a.name} (${a.duration.toFixed(2)}s)</option>`).join("")
-        : `<option value="0">rest pose</option>`;
+      const clipNames = sc.anims.length ? sc.anims.map((a) => `${a.name} (${a.duration.toFixed(2)}s)`) : ["rest pose"];
+      l3dClip.replaceChildren(...clipNames.map((name, i) => {
+        const option = document.createElement("option");
+        option.value = String(i);
+        option.textContent = name;
+        return option;
+      }));
       renderLive3D();
     }
 
@@ -1587,8 +1597,20 @@ clip = rig
       const readUtf8 = (ptr, len) => decoder.decode(new Uint8Array(ex.memory.buffer, ptr, len));
       const readCopy = (ptr, len) => new Uint8Array(ex.memory.buffer.slice(ptr, ptr + len));
 
+      const mounted = new Map();
       wasm = {
+        // Forgets every run before this one; the dropped file stays.
+        startClean() {
+          wasm.tool("tx", { action: "reset" });
+          for (const [name, data] of mounted) wasm.mountFile(name, data);
+        },
+        tool(name, args) {
+          const { resp, artifacts } = wasm.callJson({ cmd: "mcp_tool", params: { name, arguments: args } });
+          const failed = !resp.ok || resp.result.isError;
+          return { error: failed ? resp.error ?? resp.result.content[0].text : null, artifacts };
+        },
         mountFile(name, data) {
+          mounted.set(name, data);
           const p = writeBytes(encoder.encode(name));
           const d = writeBytes(data);
           ex.bonedry_mount_file(sid, p.ptr, p.len, d.ptr, d.len);
@@ -1632,6 +1654,7 @@ clip = rig
       lastIs2d = is2d;
       viewer3d.dirty = true;
       const t0 = performance.now();
+      wasm.startClean();
       const { resp, artifacts } = wasm.callJson({
         cmd: "eval",
         code: editor.value,
@@ -1646,6 +1669,7 @@ clip = rig
         lintSummaryMeta.textContent = "Error";
         consoleEl.textContent = resp.error;
         previewImg.classList.remove("swapping");
+        exportBtns.forEach((b) => { b.disabled = true; });
         return;
       }
 
@@ -1716,12 +1740,9 @@ clip = rig
           toast("Exported contact sheet", `${(lastPngBytes.length / 1024).toFixed(1)} KB`);
           return;
         }
-        const { resp, artifacts } = wasm.callJson({
-          cmd: "export",
-          out: [`bonedry_export.${ext}`],
-        });
-        if (!resp.ok) {
-          consoleEl.textContent = resp.error;
+        const { error, artifacts } = wasm.tool("export", { out: [`bonedry_export.${ext}`] });
+        if (error) {
+          consoleEl.textContent = error;
           toast("Export failed", ext);
           return;
         }
@@ -1759,16 +1780,18 @@ clip = rig
     async function mountUploadedFile(file) {
       if (!file || !wasm) return;
       const u8 = new Uint8Array(await file.arrayBuffer());
-      wasm.mountFile(file.name, u8);
+      // The name goes into the script, inside quotes and a comment.
+      const name = file.name.replace(/["\\\p{Cc}]/gu, "_");
+      wasm.mountFile(name, u8);
       wasm.mountFile("-", u8);
       const kb = (u8.length / 1024).toFixed(1);
-      mountedLabel.textContent = `VFS: ${file.name} (${kb} KB)`;
-      if (file.name.toLowerCase().endsWith(".svg")) {
-        editor.value = `// Mounted 2D SVG Vector Asset: ${file.name}\nasm = load_svg("${file.name}", ppu=100)\nrig = asm | rig_from_parts(name="imported_svg_2d")\nclip = rig | animate(name="preview", duration=1.5, fps=30, loop=true) | lint(swept_collision=false)`;
-        toast("Mounted SVG in WASM VFS", `${file.name} · ${kb} KB`);
+      mountedLabel.textContent = `VFS: ${name} (${kb} KB)`;
+      if (name.toLowerCase().endsWith(".svg")) {
+        editor.value = `// Mounted 2D SVG Vector Asset: ${name}\nasm = load_svg("${name}", ppu=100)\nrig = asm | rig_from_parts(name="imported_svg_2d")\nclip = rig | animate(name="preview", duration=1.5, fps=30, loop=true) | lint(swept_collision=false)`;
+        toast("Mounted SVG in WASM VFS", `${name} · ${kb} KB`);
       } else {
-        editor.value = `// Mounted Forma / Hullyeah GLB: ${file.name}\nasm = load("${file.name}")\nrig = asm | rig_from_parts(name="imported_rig")\nclip = rig | animate(name="preview", duration=2.0, fps=30, loop=true) | turntable(turns=1, axis=z)`;
-        toast("Mounted GLB in WASM VFS", `${file.name} · ${kb} KB`);
+        editor.value = `// Mounted Forma / Hullyeah GLB: ${name}\nasm = load("${name}")\nrig = asm | rig_from_parts(name="imported_rig")\nclip = rig | animate(name="preview", duration=2.0, fps=30, loop=true) | turntable(turns=1, axis=z)`;
+        toast("Mounted GLB in WASM VFS", `${name} · ${kb} KB`);
       }
       syncGutter();
       runEval({ animateSwap: true });

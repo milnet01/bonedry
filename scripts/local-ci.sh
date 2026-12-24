@@ -49,6 +49,8 @@ step_build() {
     rm -rf "$OUT/npm"
     mkdir -p "$OUT"
     cp -r npm "$OUT/npm"
+    # One of the npm tests runs the playground page.
+    rm -rf "$OUT/web"; cp -r web "$OUT/web"
     cp target/wasm32-unknown-unknown/release/bonedry_wasm.wasm "$OUT/npm/wasm/bonedry.wasm"
     built=1
 }
