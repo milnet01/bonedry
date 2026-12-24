@@ -109,6 +109,9 @@ pub struct EvalOutput {
     /// One entry per skinned mesh processed by `refine_skin()` (omitted when unused).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub skin_refine: Vec<SkinRefineSummary>,
+    /// What a stage had to leave out.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<String>,
 }
 
 /// Compact `refine_skin()` outcome: whether the gate kept new weights, and why.
@@ -151,6 +154,8 @@ pub struct BoneDryEngine {
     pub roots: Roots,
     /// `refine_skin()` outcomes of the script being evaluated.
     skin_refine_log: RefCell<Vec<SkinRefineSummary>>,
+    /// What stages of the script being evaluated had to leave out.
+    pub(crate) notes: RefCell<Vec<String>>,
 }
 
 impl Default for BoneDryEngine {
@@ -202,6 +207,7 @@ impl BoneDryEngine {
             captured_outputs: Vec::new(),
             roots: Roots::default(),
             skin_refine_log: RefCell::new(Vec::new()),
+            notes: RefCell::default(),
         }
     }
 
@@ -300,6 +306,7 @@ impl BoneDryEngine {
         base_dir: Option<&Path>,
     ) -> Result<EvalOutput, String> {
         self.skin_refine_log.borrow_mut().clear();
+        self.notes.borrow_mut().clear();
         let prog = parse_program(code)?;
         let requested: Vec<PathBuf> = extra_out.iter().map(|p| join_base(p, base_dir)).collect();
         self.check_writes(requested.iter().map(PathBuf::as_path))?;
@@ -468,6 +475,7 @@ impl BoneDryEngine {
                 exported: exported_paths,
                 lint: lint_out,
                 skin_refine: self.skin_refine_log.take(),
+            notes: self.notes.take(),
             });
         }
 
@@ -503,6 +511,7 @@ impl BoneDryEngine {
             exported: exported_paths,
             lint: lint_out,
             skin_refine: self.skin_refine_log.take(),
+            notes: self.notes.take(),
         })
     }
 

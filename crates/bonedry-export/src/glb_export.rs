@@ -323,14 +323,18 @@ fn push_vertices(bin: &mut BinBuilder, mesh: &TriMesh) -> (usize, usize) {
 }
 
 fn material_json(m: &MaterialPbr) -> Value {
-    json!({
+    let mut out = json!({
         "name": m.name,
         "pbrMetallicRoughness": {
             "baseColorFactor": m.base_color,
             "metallicFactor": m.metallic,
             "roughnessFactor": m.roughness
         }
-    })
+    });
+    if m.base_color[3] < 1.0 {
+        out["alphaMode"] = json!("BLEND");
+    }
+    out
 }
 
 /// Per-vertex change of `rest`'s normals when `offsets` are applied, so light follows the shape.

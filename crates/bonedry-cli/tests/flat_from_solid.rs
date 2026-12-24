@@ -108,3 +108,25 @@ fn gears_and_closed_loops_come_along() {
     // The two axes point opposite ways, so in the picture the wheels turn opposite ways.
     assert_eq!(ratio, Some(-2.0));
 }
+
+#[test]
+fn a_leaning_slide_goes_as_far_as_the_eye_sees() {
+    let (_, flat) = both(&format!("{ARM} | joint(\"j\", type=\"slider\", parent=\"base\", child=\"arm\", axis=(0.6,0.8,0), range=(-0.5, 1))"), "xz");
+    let JointKind2D::Prismatic { range: Some((lo, hi)), .. } = flat.joints[0].kind else { panic!("{:?}", flat.joints[0].kind) };
+    assert!((lo + 0.3).abs() < 1e-9 && (hi - 0.6).abs() < 1e-9, "{lo} to {hi}");
+}
+
+/// A wheel geared to one the picture cannot turn would stand still for good.
+#[test]
+fn a_gear_on_a_wheel_seen_edge_on_is_left_out_and_said_so() {
+    let mut engine = BoneDryEngine::new_in_memory();
+    let out = engine.eval_script(r#"r = assembly() | part_box("base", size=(0.1,0.1,0.4)) | part_box("a", size=(0.1,0.1,0.1), at=(0.3,0,0)) | part_box("b", size=(0.1,0.1,0.1), at=(0.6,0,0)) | rig_from_parts(root="base", name="m")
+  | joint("ja", parent="base", child="a", axis=(1,0,0)) | joint("jb", parent="base", child="b", axis=(0,-1,0)) | gear_couple("bevel", master="ja", slave="jb", ratio=2)
+c = r | project_2d() | animate(duration=1, fps=10, loop=false) | actuate("jb", from=0, to=90)
+"#, false, &[], None).unwrap();
+    let now = engine.store.current.clone();
+    let clip = &now.clips_2d[now.active_clip_2d.as_ref().unwrap()];
+    let turned = clip.link_tracks.iter().find(|t| t.link_name == "b").unwrap().angles[10];
+    assert!((turned.abs().to_degrees() - 90.0).abs() < 1.0, "b turned by {}", turned.to_degrees());
+    assert!(serde_json::to_string(&out).unwrap().contains("bevel"));
+}

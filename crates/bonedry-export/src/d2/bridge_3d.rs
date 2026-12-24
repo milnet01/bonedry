@@ -13,14 +13,75 @@ use std::sync::Arc;
 
 /// Extrude a 2D triangulated [`Mesh2D`] into a watertight 3D [`TriMesh`] lying in the XZ plane
 /// with thickness `depth` along Y.
+/// A shape with a line and no fill becomes a solid line.
 #[must_use]
 pub fn extrude_mesh2d_to_3d(mesh: &Mesh2D, depth: f64) -> TriMesh {
+    extrude_with_sources(mesh, depth).0
+}
+
+/// [`extrude_mesh2d_to_3d`], and which point of `mesh` each point of the solid stands for.
+fn extrude_with_sources(mesh: &Mesh2D, depth: f64) -> (TriMesh, Vec<usize>) {
     let half_d = 0.5 * depth.abs().max(0.004);
     let n = mesh.positions.len();
     if n < 3 || mesh.indices.is_empty() {
-        return TriMesh::make_box(&mesh.name, 0.05, depth.max(0.01), 0.05)
+        let stub = TriMesh::make_box(&mesh.name, 0.05, depth.max(0.01), 0.05)
             .with_color(mesh.style.fill[0], mesh.style.fill[1], mesh.style.fill[2]);
+        let sources = vec![0; stub.positions.len()];
+        return (stub, sources);
     }
+    // The point of the shape at each corner of its outline.
+    let corners: Vec<u32> = mesh
+        .outline
+        .iter()
+        .map(|&op| {
+            mesh.positions
+                .iter()
+                .enumerate()
+                .min_by(|(_, a), (_, b)| a.distance_sq(op).total_cmp(&b.distance_sq(op)))
+                .map_or(0, |(i, _)| i as u32)
+        })
+        .collect();
+    let (positions, indices, sources, color) = match mesh.style.stroke {
+        Some((color, width)) if mesh.style.fill[3] <= 0.0 && corners.len() >= 3 => {
+            let (positions, indices) = line_solid(&mesh.outline, 0.5 * width, half_d);
+            (positions, indices, corners.iter().flat_map(|&c| [c as usize; 4]).collect(), color)
+        }
+        _ => {
+            let (positions, indices) = shape_solid(mesh, &corners, half_d);
+            (positions, indices, (0..n).chain(0..n).collect(), mesh.style.fill)
+        }
+    };
+    let mut out = TriMesh::new(&mesh.name, positions, indices);
+    out.material = MaterialPbr { name: mesh.style.name.clone(), base_color: color, metallic: 0.12, roughness: 0.55 };
+    (out, sources)
+}
+
+/// A closed line through `outline`, `half_w` to each side of it. Each corner has four points: the outer and the inner
+/// one in front, then the same behind.
+fn line_solid(outline: &[Vec2], half_w: f64, half_d: f64) -> (Vec<Vec3>, Vec<[u32; 3]>) {
+    let n = outline.len();
+    let mut positions = Vec::with_capacity(4 * n);
+    let mut indices = Vec::with_capacity(8 * n);
+    for (k, &p) in outline.iter().enumerate() {
+        let out_of = |from: Vec2, to: Vec2| -(to - from).normalize_or_zero().perp();
+        let next = (k + 1) % n;
+        let (a, b) = (out_of(outline[(k + n - 1) % n], p), out_of(p, outline[next]));
+        // As far as keeps the line as wide round the corner, but no spike at a sharp one.
+        let off = (a + b) * (half_w / (1.0 + a.dot(b)).max(0.25));
+        for y in [-half_d, half_d] {
+            positions.extend([p + off, p - off].map(|q| Vec3::new(q.x, y, q.y)));
+        }
+        let ([o, i, o2, i2], [u, v, u2, v2]) = ([0, 1, 2, 3].map(|c| (4 * k) as u32 + c), [0, 1, 2, 3].map(|c| (4 * next) as u32 + c));
+        for [a, b, c, d] in [[o, u, v, i], [o2, i2, v2, u2], [o, o2, u2, u], [i, v, v2, i2]] {
+            indices.extend([[a, b, c], [a, c, d]]);
+        }
+    }
+    (positions, indices)
+}
+
+/// The shape as a slab, with walls along its outline `corners`.
+fn shape_solid(mesh: &Mesh2D, corners: &[u32], half_d: f64) -> (Vec<Vec3>, Vec<[u32; 3]>) {
+    let n = mesh.positions.len();
     let mut positions = Vec::with_capacity(n * 2);
     // Front face at y = -half_d (facing viewer in BoneDry 3D Z-up), back face at y = +half_d
     for &p in &mesh.positions {
@@ -43,20 +104,9 @@ pub fn extrude_mesh2d_to_3d(mesh: &Mesh2D, depth: f64) -> TriMesh {
     // Side walls along boundary outline indices (match outline points to positions)
     let no = mesh.outline.len();
     if no >= 3 {
-        let mut o_idx = Vec::with_capacity(no);
-        for &op in &mesh.outline {
-            let best = mesh
-                .positions
-                .iter()
-                .enumerate()
-                .min_by(|(_, a), (_, b)| a.distance_sq(op).total_cmp(&b.distance_sq(op)))
-                .map(|(i, _)| i as u32)
-                .unwrap_or(0);
-            o_idx.push(best);
-        }
         for k in 0..no {
-            let u = o_idx[k];
-            let v = o_idx[(k + 1) % no];
+            let u = corners[k];
+            let v = corners[(k + 1) % no];
             if u != v {
                 indices.push([u, off + u, off + v]);
                 indices.push([u, off + v, v]);
@@ -64,14 +114,7 @@ pub fn extrude_mesh2d_to_3d(mesh: &Mesh2D, depth: f64) -> TriMesh {
         }
     }
 
-    let mut out = TriMesh::new(&mesh.name, positions, indices);
-    out.material = MaterialPbr {
-        name: mesh.style.name.clone(),
-        base_color: mesh.style.fill,
-        metallic: 0.12,
-        roughness: 0.55,
-    };
-    out
+    (positions, indices)
 }
 
 /// Convert a 2D transform `(x, y, theta, sx, sy)` into a 3D Z-up XZ-plane transform
@@ -186,19 +229,18 @@ pub fn extrude_rig_2d_to_3d(rig_2d: &Rig2D, depth: f64) -> RigGraph {
 
     for sm in &rig_2d.skinned_meshes {
         let rest_world = tf2d_to_3d_xz(&sm.rest_world, lift.layer(sm.z_order));
-        let half_d = 0.5 * depth;
+        let (solid, sources) = extrude_with_sources(&sm.mesh, depth);
         rig.skinned_meshes.push(SkinnedMesh {
             name: sm.name.clone(),
-            mesh: Arc::new(extrude_mesh2d_to_3d(&sm.mesh, depth)),
             rest_world,
             joint_links: sm.joint_links.clone(),
             inverse_bind_transforms: sm.joint_links.iter().map(|l| rig.links[l.0].rest_world.inverse_rigid().compose(&rest_world)).collect(),
-            // The front face, then the back one.
-            joints: sm.joints.repeat(2),
-            weights: sm.weights.repeat(2),
+            joints: sources.iter().map(|&i| sm.joints[i]).collect(),
+            weights: sources.iter().map(|&i| sm.weights[i]).collect(),
             cor_centers: sm.cor_centers.as_ref().map(|c| {
-                [-half_d, half_d].iter().flat_map(|&y| c.iter().map(move |p| Vec3::new(p.x, y, p.y))).collect()
+                sources.iter().zip(&solid.positions).map(|(&i, p)| Vec3::new(c[i].x, p.y, c[i].y)).collect()
             }),
+            mesh: Arc::new(solid),
             deform_mode: match sm.deform_mode {
                 DeformMode2D::Lbs => DeformMode::Lbs,
                 DeformMode2D::DualComplex => DeformMode::Dqs,
@@ -366,9 +408,10 @@ pub fn extrude_clip_2d_to_3d(rig_2d: &Rig2D, clip_2d: &Clip2D, depth: f64) -> Cl
     clip
 }
 
-/// Project a 3D [`RigGraph`] onto the `"xz"` (side-view) or `"xy"` (top-down) plane as a [`Rig2D`].
+/// Project a 3D [`RigGraph`] onto the `"xz"` (side-view) or `"xy"` (top-down) plane as a [`Rig2D`], and say what the
+/// picture had to leave out.
 #[must_use]
-pub fn project_rig_3d_to_2d(rig_3d: &RigGraph, plane: &str) -> Rig2D {
+pub fn project_rig_3d_to_2d(rig_3d: &RigGraph, plane: &str) -> (Rig2D, Vec<String>) {
     let use_xy = plane.eq_ignore_ascii_case("xy");
     let proj_pt = |v: Vec3| -> Vec2 {
         if use_xy { Vec2::new(v.x, v.y) } else { Vec2::new(v.x, v.z) }
@@ -462,7 +505,11 @@ pub fn project_rig_3d_to_2d(rig_3d: &RigGraph, plane: &str) -> Rig2D {
             }
             JointKind::Slider { axis, range } => {
                 let along = proj_pt(parent.rot.rotate_vec3(axis).normalize_or_zero());
-                let kind = if along.length() < 0.5 { JointKind2D::Fixed } else { JointKind2D::Prismatic { axis: along, range } };
+                let kind = if along.length() < 0.5 { JointKind2D::Fixed } else {
+                    // A slide that leans towards the eye looks shorter.
+                    let range = range.map(|(lo, hi)| (lo * along.length(), hi * along.length()));
+                    JointKind2D::Prismatic { axis: along, range }
+                };
                 (kind, along)
             }
             JointKind::Ball { swing_limit, .. } => {
@@ -476,7 +523,16 @@ pub fn project_rig_3d_to_2d(rig_3d: &RigGraph, plane: &str) -> Rig2D {
 
     let flat: Vec<Transform2D> = rig.links.iter().map(|l| l.rest_world).collect();
     let pin = |l: LinkId, p: Vec3| flat[l.0].inverse().transform_point(proj_pt(rig_3d.links[l.0].rest_world.transform_point(p)));
+    let mut left_out = Vec::new();
     for e in &rig_3d.equalities {
+        if let EqualityConstraint::GearCouple { name, master_joint, slave_joint, .. } = e {
+            // Geared to a joint that stands still, the other one could not move either.
+            let still = [master_joint, slave_joint].into_iter().find(|j| matches!(rig.joints[j.0].kind, JointKind2D::Fixed));
+            if let Some(j) = still {
+                left_out.push(format!("project_2d(): gear '{name}' is left out, as joint '{}' does not move in this view", rig.joints[j.0].name));
+                continue;
+            }
+        }
         rig.equalities.push(match e.clone() {
             EqualityConstraint::Connect { name, link_a, anchor_a, link_b, anchor_b, compliance } => EqualityConstraint2D::PinConnect {
                 name, link_a, anchor_a: pin(link_a, anchor_a), link_b, anchor_b: pin(link_b, anchor_b), compliance,
@@ -513,5 +569,5 @@ pub fn project_rig_3d_to_2d(rig_3d: &RigGraph, plane: &str) -> Rig2D {
             compliance: p.compliance,
         });
     }
-    rig
+    (rig, left_out)
 }

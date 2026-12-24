@@ -380,7 +380,8 @@ pub fn import_glb_bytes(bytes: &[u8]) -> Result<Vec<ImportedPart>, String> {
                                             cf[0].as_f64().unwrap_or(0.7) as f32,
                                             cf[1].as_f64().unwrap_or(0.7) as f32,
                                             cf[2].as_f64().unwrap_or(0.7) as f32,
-                                            cf[3].as_f64().unwrap_or(1.0) as f32,
+                                            // Only a see-through material counts its alpha.
+                                            if mv["alphaMode"].as_str() == Some("BLEND") { cf[3].as_f64().unwrap_or(1.0) as f32 } else { 1.0 },
                                         ];
                                     }
                                 }

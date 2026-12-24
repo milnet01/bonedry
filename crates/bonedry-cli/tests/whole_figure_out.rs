@@ -152,3 +152,38 @@ fn the_json_of_a_2d_figure_leaves_nothing_out() {
         assert!(list.iter().all(|m| m["mesh"]["positions"].as_array().is_some_and(|p| p.len() > 2)), "{kind}");
     }
 }
+
+#[test]
+fn an_svg_outline_is_no_slab_in_glb_and_clear_paint_is_clear() {
+    let script = r##"a = load_svg("<svg viewBox='0 0 100 100'><rect id='ring' width='40' height='40' fill='none' stroke='#ff0000' stroke-width='2'/><rect id='glass' x='50' width='40' height='40' fill='#0000ff' opacity='0.5'/><rect id='wall' y='50' width='40' height='40' fill='#00ff00'/></svg>") | rig_from_parts(root="wall", name="s")
+s = a | extrude_3d(depth=0.02)
+"##;
+    let mut engine = run(script);
+    let rig = engine.store.current.rig.clone().unwrap();
+    // How much of a part the eye sees from the front.
+    let seen = |name: &str| {
+        let mesh = rig.links[rig.link_id(name).unwrap().0].mesh.clone().unwrap();
+        let area = |t: &[u32; 3]| {
+            let [a, b, c] = t.map(|i| front(mesh.positions[i as usize]));
+            (b - a).cross(c - a).max(0.0) * 0.5
+        };
+        (mesh.indices.iter().map(area).sum::<f64>(), mesh.material.base_color)
+    };
+    // A line 2 wide on the edge of a square 40 wide, at 100 to the metre.
+    assert!((seen("ring").0 - 4.0 * 0.4 * 0.02).abs() < 1e-3, "{:?}", seen("ring"));
+    assert_eq!(seen("ring").1, [1.0, 0.0, 0.0, 1.0]);
+    assert!((seen("wall").0 - 0.16).abs() < 1e-9);
+    engine.eval_script(script, false, &[PathBuf::from("s.glb")], None).unwrap();
+    let glb = engine.take_captured_outputs().remove(0).bytes;
+    let len = u32::from_le_bytes(glb[12..16].try_into().unwrap()) as usize;
+    let gltf: serde_json::Value = serde_json::from_slice(&glb[20..20 + len]).unwrap();
+    let modes: Vec<Option<&str>> = gltf["materials"].as_array().unwrap().iter().map(|m| m["alphaMode"].as_str()).collect();
+    assert_eq!(modes, [None, Some("BLEND"), None]);
+    // Read back, only paint that is marked as see-through is.
+    let alphas = |glb: &[u8]| bonedry_export::glb_import::import_glb_bytes(glb).unwrap().iter().map(|p| p.mesh.material.base_color[3]).collect::<Vec<_>>();
+    assert_eq!(alphas(&glb), [1.0, 0.5, 1.0]);
+    let mut plain = glb.clone();
+    let mark = plain.windows(9).position(|w| w == b"alphaMode").unwrap();
+    plain[mark..mark + 9].copy_from_slice(b"alphaNone");
+    assert_eq!(alphas(&plain), [1.0, 1.0, 1.0]);
+}

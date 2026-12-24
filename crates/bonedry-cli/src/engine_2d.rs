@@ -914,7 +914,11 @@ pub(crate) fn eval_call_2d(
         "project_2d" => {
             let plane = opt_str(get_pos_or_kw(&call.args, 0, "plane"))?.unwrap_or("xz");
             match input {
-                RuntimeVal::Rig(r3) => Ok(RuntimeVal::Rig2D(project_rig_3d_to_2d(&r3, plane))),
+                RuntimeVal::Rig(r3) => {
+                    let (flat, left_out) = project_rig_3d_to_2d(&r3, plane);
+                    engine.notes.borrow_mut().extend(left_out);
+                    Ok(RuntimeVal::Rig2D(flat))
+                }
                 _ => Err("project_2d expects a 3D rig input".into()),
             }
         }
