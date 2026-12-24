@@ -59,3 +59,26 @@ fn a_loose_part_lags_swings_and_settles_2d() {
     assert!(hair.angles[nf - 2] > 0.03, "it does not lean back: {}", hair.angles[nf - 2]);
     assert_eq!(clip.link_tracks[1].positions, path, "a part that was not named moved");
 }
+
+/// The free end of a part lags, whichever way the part points.
+#[test]
+fn a_part_that_hangs_down_swings_its_lower_end_back() {
+    let frames = |clip_len: usize| (0..clip_len).map(|k| travelled(k as f64 / FPS)).collect::<Vec<f64>>();
+    let mut rig = Rig2D::new("r");
+    rig.add_bone_world("braid", None, Vec2::new(0.0, 1.0), Vec2::new(0.0, 0.6), 0, None);
+    let mut clip = Clip2D::new("start", 4.0, FPS, false);
+    let nf = clip.num_frames();
+    let down = rig.links[0].rest_world.rot.angle();
+    clip.link_tracks.push(LinkTrack2D { link_id: LinkId(0), link_name: "braid".into(), positions: frames(nf).iter().map(|&x| Vec2::new(x, 1.0)).collect(), angles: vec![down; nf], scales: Vec::new(), shears: Vec::new() });
+    apply_jiggle_bone_2d(&rig, &mut clip, &["braid".into()], STIFFNESS, 4.0, 1.0, 0.0);
+    let end = Rot2::from_angle(clip.link_tracks[0].angles[nf - 2]).rotate(Vec2::X);
+    assert!(end.x < -0.03 && end.y < 0.0, "in 2D its end points to {end:?}");
+
+    let mut rig = RigGraph::new("r");
+    rig.add_bone_world("braid", None, Vec3::new(0.0, 0.0, 1.0), Vec3::new(0.0, 0.0, 0.6), None);
+    let mut clip = Clip::new("start", 4.0, FPS, false);
+    clip.link_tracks.push(LinkTrack { link_id: LinkId(0), link_name: "braid".into(), positions: frames(nf).iter().map(|&x| Vec3::new(x, 0.0, 1.0)).collect(), rotations: vec![rig.links[0].rest_world.rot; nf], scales: Vec::new() });
+    apply_jiggle_bone_3d(&rig, &mut clip, &["braid".into()], STIFFNESS, 4.0, 1.0, 0.0);
+    let end = clip.link_tracks[0].rotations[nf - 2].rotate_vec3(Vec3::Z);
+    assert!(end.x < -0.03 && end.z < 0.0, "in 3D its end points to {end:?}");
+}

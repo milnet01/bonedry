@@ -1,6 +1,7 @@
 //! 2D figures stay in one piece, and start and end where they should (BONEDRY-0070).
 
 use bonedry_bind::*;
+use bonedry_core::d2::angle_diff;
 use bonedry_core::*;
 use bonedry_motion::*;
 use bonedry_solve::XpbdConfig2D;
@@ -186,4 +187,62 @@ fn a_turned_actor_is_a_mirror_image() {
     assert_eq!(pair.contact_excludes.len(), 2 * rig.contact_excludes.len());
     let com = |l: usize| pair.links[l].rest_world.transform_point(pair.links[l].inertial.com_local);
     (0..n).for_each(|l| same("the centre of mass", com(l), com(l + n)));
+}
+
+/// Bones without a ground line or a shape of their own come to rest on the floor all the same.
+#[test]
+fn a_bare_2d_skeleton_falls_to_the_floor_and_no_farther() {
+    for (ground, floor) in [(None, 0.0), (Some(-0.3), -0.3)] {
+        let mut rig = Rig2D::new("bare");
+        let torso = rig.add_bone_world("torso", None, Vec2::new(0.0, 1.0), Vec2::new(0.0, 1.5), 0, None);
+        let arm = rig.add_bone_world("arm", Some(torso), Vec2::new(0.0, 1.5), Vec2::new(0.4, 1.5), 0, None);
+        rig.add_bone_world("hand", Some(arm), Vec2::new(0.4, 1.5), Vec2::new(0.5, 1.5), 0, None);
+        for l in &mut rig.links {
+            l.colliders.clear();
+            l.mesh = None;
+        }
+        rig.ground_y = ground;
+        let still = generate_actuate_2d(&rig, "still", 0.5, 30.0, false, &[], XpbdConfig2D { gravity: Vec2::ZERO, ..XpbdConfig2D::default() });
+        let clip = generate_ragdoll_death_2d(&rig, &still, 0.2, 2.5, Vec2::new(0.5, 0.0), "fall");
+        for (l, end) in rig.links.iter().zip(clip.sample_all_links(&rig, clip.duration)) {
+            for p in [Vec2::ZERO, Vec2::new(l.bone_length.unwrap(), 0.0)] {
+                let y = end.transform_point(p).y - floor;
+                assert!((-0.01..0.6).contains(&y), "ground {ground:?}: {} ends {y:.2} m over the floor", l.name);
+            }
+        }
+    }
+}
+
+/// Two figures in one scene, whose bones have their figure's letter in front, bend as far as one alone.
+#[test]
+fn both_figures_of_a_pair_fall_with_knees_that_bend_one_way() {
+    let one = build_biped_2d("hero", "side");
+    let run = generate_run_cycle_2d(&one, "run", 0.6, 60.0, 3.0, 1.2);
+    // How far past its limit each knee and elbow goes, by the name of its bone.
+    let past_limits = |rig: &Rig2D, clip: &Clip2D, prefix: usize| {
+        let fall = generate_ragdoll_death_2d(rig, clip, 0.2, 1.5, Vec2::new(-2.5, 1.0), "death");
+        let mut past = Vec::new();
+        for j in &rig.joints {
+            let name = &rig.links[j.child.0].name;
+            if !(name[prefix..].starts_with("shin_") || name[prefix..].starts_with("forearm_")) {
+                continue;
+            }
+            let (lo, hi) = limp_range_2d(&name[prefix..]).unwrap();
+            let worst = fall.times.iter().filter(|&&t| t > 0.2).map(|&t| {
+                let poses = fall.sample_all_links(rig, t);
+                let bend = angle_diff(0.0, poses[j.child.0].rot.angle() - poses[j.parent.0].rot.angle() - j.rest_rel_angle);
+                (lo - bend).max(bend - hi)
+            });
+            past.push((name.clone(), worst.fold(f64::MIN, f64::max)));
+        }
+        past
+    };
+    let alone = past_limits(&one, &run, 0);
+    let (rig, clip) = compose_pair_scene_2d(&one, &run, Vec2::new(-1.0, 0.0), false, &one, &run, Vec2::new(1.0, 0.0), false, false, "pair");
+    let both = past_limits(&rig, &clip, 2);
+    assert_eq!((alone.len(), both.len()), (4, 8));
+    for (name, past) in both {
+        let single = alone.iter().find(|a| a.0 == name[2..]).unwrap().1;
+        assert!(past < single.max(0.0) + 0.02, "{name} bends {past:.2} rad past its limit, {single:.2} alone");
+    }
 }

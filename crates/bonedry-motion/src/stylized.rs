@@ -7,7 +7,7 @@
 //! - `jiggle_bone`: Parent-acceleration-driven under-damped spring dynamics on secondary bones
 //!   (chest, shoulders, pauldrons, belly, ears, tail — Santa Monica *God of War Ragnarök* style).
 
-use bonedry_core::{AnimEvent, Clip, Clip2D, Quat, Rig2D, RigGraph, Vec2, Vec3};
+use bonedry_core::{AnimEvent, Clip, Clip2D, Quat, Rig2D, RigGraph, Rot2, Vec2, Vec3};
 
 /// Quantize bone poses on a 3D [`Clip`] to `target_fps` (e.g. `12.0` for "on-2s", `8.0` for "on-3s")
 /// while optionally keeping root translation smooth at native clip FPS for responsive game controls.
@@ -452,7 +452,7 @@ pub fn apply_hitstop_2d(clip: &mut Clip2D, at_time: f64, hold_frames: usize, sha
 /// Uses semi-implicit under-damped spring integration with periodic warm-up on looped clips so
 /// recoil & overshoot wrap seamlessly across `t = 0 == t = duration`.
 pub fn apply_jiggle_bone_3d(
-    _rig: &RigGraph,
+    rig: &RigGraph,
     clip: &mut Clip,
     bone_names: &[String],
     stiffness: f64,
@@ -527,10 +527,12 @@ pub fn apply_jiggle_bone_3d(
             disp[nf - 1] = disp[0];
         }
 
+        let tail = rig.links.get(tr.link_id.0).and_then(|l| l.bone_tail_local);
         for fi in 0..nf {
             tr.positions[fi] += disp[fi];
-            // Couple linear jiggle lag into subtle pitch/roll angular overshoot
-            let ang = Vec3::new(-disp[fi].y * 6.0, disp[fi].x * 6.0, 0.0);
+            // The free end of the part lags too, whichever way it points: up, for a part without a direction.
+            let along = tail.map_or(Vec3::Z, |t| tr.rotations[fi].rotate_vec3(t).normalize_or_zero());
+            let ang = along.cross(disp[fi]) * 6.0;
             let mag = ang.length();
             if mag > 1e-6 {
                 let dq = Quat::from_axis_angle(ang / mag, mag.min(0.35));
@@ -542,7 +544,7 @@ pub fn apply_jiggle_bone_3d(
 
 /// Apply parent-acceleration-driven dynamic spring jiggle to selected 2D bones.
 pub fn apply_jiggle_bone_2d(
-    _rig: &Rig2D,
+    rig: &Rig2D,
     clip: &mut Clip2D,
     bone_names: &[String],
     stiffness: f64,
@@ -615,10 +617,11 @@ pub fn apply_jiggle_bone_2d(
             disp[nf - 1] = disp[0];
         }
 
+        let is_bone = rig.links.get(tr.link_id.0).is_some_and(|l| l.bone_length.is_some());
         for fi in 0..nf {
             tr.positions[fi] += disp[fi];
-            // Anticlockwise is positive, so a part that lags towards -X tips that way.
-            tr.angles[fi] -= (disp[fi].x * 5.0).clamp(-0.35, 0.35);
+            let along = if is_bone { Rot2::from_angle(tr.angles[fi]).rotate(Vec2::X) } else { Vec2::Y };
+            tr.angles[fi] += (along.cross(disp[fi]) * 5.0).clamp(-0.35, 0.35);
         }
     }
 }

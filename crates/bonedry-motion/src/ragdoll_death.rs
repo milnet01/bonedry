@@ -5,7 +5,7 @@ use crate::d2::procedural::{init_link_tracks_2d, push_frame_poses_2d};
 use bonedry_bind::limp_range_2d;
 use bonedry_core::d2::angle_diff;
 use bonedry_core::{
-    AnimEvent, Clip, Clip2D, JointKind2D, LinkId, LinkTrack, Quat, Rig2D, RigGraph, Rot2, Transform2D, Vec2, Vec3,
+    AnimEvent, Clip, Clip2D, JointKind2D, LinkId, LinkTrack, Quat, Rig2D, RigGraph, Rot2, Shape2D, Transform2D, Vec2, Vec3,
 };
 use bonedry_solve::{XpbdConfig2D, XpbdSolver2D};
 use std::collections::HashMap;
@@ -212,8 +212,12 @@ pub fn generate_ragdoll_death_3d(
     out
 }
 
+/// How thick a bone is for the ground when the rig gives it no shape, in metres.
+const BARE_BONE_RADIUS: f64 = 0.02;
+
 /// `rig` as it stands in `poses`, for the solver, which knows no bone scale: a stretched or mirrored bone becomes a
-/// bone of that shape. Every link is free to fall. A figure on two legs bends its joints only as far as a body does.
+/// bone of that shape. Every link is free to fall, as far as the ground, or to height 0 without one. A figure on two
+/// legs bends its joints only as far as a body does.
 fn limp_rig_2d(rig: &Rig2D, poses: &[Transform2D]) -> Rig2D {
     let mut limp = rig.clone();
     let shape_of = |l: LinkId| Transform2D { pos: Vec2::ZERO, rot: Rot2::IDENTITY, ..poses[l.0] };
@@ -224,15 +228,24 @@ fn limp_rig_2d(rig: &Rig2D, poses: &[Transform2D]) -> Rig2D {
         link.inertial.com_local = shape.transform_point(link.inertial.com_local);
         link.colliders = link.colliders.iter().map(|c| c.scaled(shape.scale)).collect();
         link.is_static = false;
+        if link.colliders.is_empty() && link.mesh.is_none() {
+            // A bare bone is a thin rod, and only for the ground: it passed through other parts before.
+            let end = shape.transform_point(Vec2::new(link.bone_length.unwrap_or(0.0), 0.0));
+            link.colliders.push(Shape2D::Capsule { a: Vec2::ZERO, b: end, radius: BARE_BONE_RADIUS });
+            limp.contact_excludes.extend(rig.links.iter().map(|other| (link.id.min(other.id), link.id.max(other.id))));
+        }
     }
-    let two_legs = rig.link_id("shin_L").is_some();
+    limp.ground_y.get_or_insert(0.0);
+    // In a scene of two figures each name has its figure's letter in front.
+    let two_legged: Vec<&str> = rig.links.iter().filter_map(|l| l.name.strip_suffix("shin_L")).collect();
+    let body_range = |name: &str| two_legged.iter().find_map(|figure| name.strip_prefix(figure)).and_then(limp_range_2d);
     for j in &mut limp.joints {
         j.anchor_parent = shape_of(j.parent).transform_point(j.anchor_parent);
         j.anchor_child = shape_of(j.child).transform_point(j.anchor_child);
         let side = if flipped(j.child) { -1.0 } else { 1.0 };
         j.rest_rel_angle *= side;
         if let JointKind2D::Revolute { range } = &mut j.kind {
-            let own = range.or_else(|| limp_range_2d(&rig.links[j.child.0].name).filter(|_| two_legs));
+            let own = range.or_else(|| body_range(&rig.links[j.child.0].name));
             // The clip may have bent it farther already.
             let turn = poses[j.child.0].rot.angle() - poses[j.parent.0].rot.angle() - j.rest_rel_angle;
             let start = angle_diff(0.0, turn);
@@ -284,7 +297,7 @@ pub fn generate_ragdoll_death_2d(
         solver.set_link_velocity(l.id, vel, angle_diff(then.rot.angle(), now.rot.angle()) / h);
     }
 
-    let floor_y = rig.ground_y.unwrap_or(0.0);
+    let floor_y = limp.ground_y.unwrap_or(0.0);
     let trunk = rig.link_id("torso").unwrap_or(rig.root);
     let mut thud = None;
     let mut fell_at = None;
