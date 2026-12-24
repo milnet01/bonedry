@@ -144,6 +144,15 @@ mod tests {
         assert!((s.ap_p_m - 0.002).abs() < 1e-12);
         // l = [0.001, 0.001], S_l = 0 → RP = 0.001
         assert!((s.rp_l_m - 0.001).abs() < 1e-12);
+
+        // Four attempts around a point 3 mm above: 1, 1, 2 and 2 mm from their middle.
+        let pts = [(0.001, 0.0), (-0.001, 0.0), (0.0, 0.002), (0.0, -0.002)].map(|(x, y)| Vec3::new(1.0 + x, y, 0.003));
+        let s = PositionPoseStats::from_attained(c, &pts);
+        assert!((s.ap_p_m - 0.003).abs() < 1e-12);
+        assert!((s.l_mean_m - 0.0015).abs() < 1e-12);
+        // S_l = √(4 · 0.5² / 3) = 0.57735 mm, over n − 1 → RP = 1.5 + 3 · 0.57735 = 3.23205 mm
+        assert!((s.l_std_m - 0.001 / 3f64.sqrt()).abs() < 1e-12);
+        assert!((s.rp_l_m - (0.0015 + 0.003 / 3f64.sqrt())).abs() < 1e-12);
     }
 
     #[test]
