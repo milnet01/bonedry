@@ -415,6 +415,10 @@ pub fn emit_godot2d_tscn(rig: &Rig2D, clip: Option<&Clip2D>) -> String {
         let _ = writeln!(out, "_data = {{ {} }}\n", lib_entries.join(", "));
     }
 
+    // Godot reads a scene in order: every sub-resource stands before the first node.
+    if let Some(sm) = clip.and_then(|c| c.state_machine.as_ref()) {
+        emit_godot_state_machine_resources(&mut out, sm);
+    }
     let _ = writeln!(out, "[node name=\"{}\" type=\"Node2D\"]\n", rig.name);
     let _ = writeln!(out, "[node name=\"Skeleton2D\" type=\"Skeleton2D\" parent=\".\"]");
     if has_ik {
@@ -579,8 +583,7 @@ pub fn emit_godot2d_tscn(rig: &Rig2D, clip: Option<&Clip2D>) -> String {
         let _ = writeln!(out, "[node name=\"AnimationPlayer\" type=\"AnimationPlayer\" parent=\".\"]");
         let _ = writeln!(out, "libraries = {{ \"\": SubResource(\"AnimationLibrary_1\") }}\n");
     }
-    if let Some(sm) = clip.and_then(|c| c.state_machine.as_ref()) {
-        emit_godot_state_machine_resources(&mut out, sm);
+    if clip.is_some_and(|c| c.state_machine.is_some()) {
         let _ = writeln!(out, "[node name=\"AnimationTree\" type=\"AnimationTree\" parent=\".\"]");
         let _ = writeln!(out, "tree_root = SubResource(\"StateMachine_1\")");
         let _ = writeln!(out, "anim_player = NodePath(\"../AnimationPlayer\")");

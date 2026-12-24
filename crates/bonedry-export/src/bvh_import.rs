@@ -225,10 +225,7 @@ pub fn import_bvh_str(
             }
             "ROOT" | "JOINT" => {
                 idx += 1;
-                let raw_name = (*tokens
-                    .get(idx)
-                    .ok_or_else(|| "BVH: missing joint name".to_string())?)
-                .to_string();
+                let raw_name = bonedry_core::clean_name(tokens.get(idx).ok_or("BVH: missing joint name")?);
                 idx += 1;
                 if tokens.get(idx).copied() != Some("{") {
                     return Err(format!("BVH: expected '{{' after joint '{raw_name}'"));
@@ -298,7 +295,7 @@ pub fn import_bvh_str(
                     .last()
                     .ok_or_else(|| "BVH: CHANNELS outside joint block".to_string())?;
                 nodes[cur].channel_start = total_channels;
-                let mut chs = Vec::with_capacity(count);
+                let mut chs = Vec::new();
                 for _ in 0..count {
                     let tok = *tokens
                         .get(idx)
@@ -357,6 +354,11 @@ pub fn import_bvh_str(
         return Err("BVH: MOTION section contains 0 frames".into());
     }
 
+    // Checked before allocating: the count comes from the file.
+    let values = tokens.len().saturating_sub(idx);
+    if total_channels == 0 || num_frames > values / total_channels {
+        return Err(format!("BVH: {num_frames} frames of {total_channels} channels, but only {values} motion values"));
+    }
     let mut frame_data: Vec<Vec<f64>> = Vec::with_capacity(num_frames);
     for fi in 0..num_frames {
         let mut row = Vec::with_capacity(total_channels);

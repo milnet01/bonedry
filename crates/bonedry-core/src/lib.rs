@@ -1,3 +1,10 @@
+/// A name read from a file, made safe for every exporter to write: characters that could end a
+/// quoted string, a tag or a line become `_`.
+#[must_use]
+pub fn clean_name(name: &str) -> String {
+    name.chars().map(|c| if c.is_control() || matches!(c, '"' | '\\' | '<' | '>') { '_' } else { c }).collect()
+}
+
 pub mod addon;
 pub mod clip;
 pub mod cloth;

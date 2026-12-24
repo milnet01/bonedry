@@ -1,6 +1,6 @@
 //! 3D Cloth, Combat, Traversal, Quadruped, Ragdoll, Synced Duel, Facial, Retarget & State-Machine DSL Dispatch.
 
-use crate::engine::{forward_kw, get_kw, get_pos_or_kw, BoneDryEngine, RuntimeVal};
+use crate::engine::{count_kw, forward_kw, get_kw, get_pos_or_kw, rig_with_bones, BoneDryEngine, RuntimeVal, MAX_CLOTH_SIDE};
 use bonedry_core::dsl::{CallExpr, Value};
 use bonedry_core::{
     AnimEvent, Clip, ClothGarment3D, ClothMaterial, GroomCurves3D, HitboxKind, HitboxWindow3D,
@@ -76,9 +76,7 @@ impl BoneDryEngine {
         let units_scale = &sc;
         match call.name.as_str() {
             "cloth_cape" => {
-                let RuntimeVal::Rig(mut rig) = input else {
-                    return Err("cloth_cape() requires a 3D rig input".into());
-                };
+                let mut rig = rig_with_bones(input, "cloth_cape()")?;
                 let name = get_pos_or_kw(&call.args, 0, "name")
                     .map(|v| v.as_str())
                     .transpose()?
@@ -121,14 +119,8 @@ impl BoneDryEngine {
                     .transpose()?
                     .unwrap_or(0.95)
                     * sc;
-                let cols = get_kw(&call.args, "cols")
-                    .map(|v| v.as_f64())
-                    .transpose()?
-                    .unwrap_or(7.0) as usize;
-                let rows = get_kw(&call.args, "rows")
-                    .map(|v| v.as_f64())
-                    .transpose()?
-                    .unwrap_or(10.0) as usize;
+                let cols = count_kw(&call.args, "cols", 7, MAX_CLOTH_SIDE)?;
+                let rows = count_kw(&call.args, "rows", 10, MAX_CLOTH_SIDE)?;
                 let col_v = get_kw(&call.args, "color")
                     .map(|v| v.as_vec3())
                     .transpose()?
@@ -163,9 +155,7 @@ impl BoneDryEngine {
             }
 
             "cloth_skirt" => {
-                let RuntimeVal::Rig(mut rig) = input else {
-                    return Err("cloth_skirt() requires a 3D rig input".into());
-                };
+                let mut rig = rig_with_bones(input, "cloth_skirt()")?;
                 let name = get_pos_or_kw(&call.args, 0, "name")
                     .map(|v| v.as_str())
                     .transpose()?
@@ -198,15 +188,9 @@ impl BoneDryEngine {
                     .transpose()?
                     .unwrap_or(0.48)
                     * sc;
-                let segs = get_kw(&call.args, "segs")
-                    .or_else(|| get_kw(&call.args, "cols"))
-                    .map(|v| v.as_f64())
-                    .transpose()?
-                    .unwrap_or(16.0) as usize;
-                let rows = get_kw(&call.args, "rows")
-                    .map(|v| v.as_f64())
-                    .transpose()?
-                    .unwrap_or(7.0) as usize;
+                let around = if get_kw(&call.args, "segs").is_some() { "segs" } else { "cols" };
+                let segs = count_kw(&call.args, around, 16, MAX_CLOTH_SIDE)?;
+                let rows = count_kw(&call.args, "rows", 7, MAX_CLOTH_SIDE)?;
                 let col_v = get_kw(&call.args, "color")
                     .map(|v| v.as_vec3())
                     .transpose()?
@@ -235,9 +219,7 @@ impl BoneDryEngine {
             }
 
             "cloth_panel" => {
-                let RuntimeVal::Rig(mut rig) = input else {
-                    return Err("cloth_panel() requires a 3D rig input".into());
-                };
+                let mut rig = rig_with_bones(input, "cloth_panel()")?;
                 let name = get_pos_or_kw(&call.args, 0, "name")
                     .map(|v| v.as_str())
                     .transpose()?
@@ -267,14 +249,8 @@ impl BoneDryEngine {
                     .transpose()?
                     .unwrap_or(0.8)
                     * sc;
-                let cols = get_kw(&call.args, "cols")
-                    .map(|v| v.as_f64())
-                    .transpose()?
-                    .unwrap_or(8.0) as usize;
-                let rows = get_kw(&call.args, "rows")
-                    .map(|v| v.as_f64())
-                    .transpose()?
-                    .unwrap_or(10.0) as usize;
+                let cols = count_kw(&call.args, "cols", 8, MAX_CLOTH_SIDE)?;
+                let rows = count_kw(&call.args, "rows", 10, MAX_CLOTH_SIDE)?;
                 let col_v = get_kw(&call.args, "color")
                     .map(|v| v.as_vec3())
                     .transpose()?
@@ -302,9 +278,7 @@ impl BoneDryEngine {
             }
 
             "cloth_hair" => {
-                let RuntimeVal::Rig(mut rig) = input else {
-                    return Err("cloth_hair() requires a 3D rig input".into());
-                };
+                let mut rig = rig_with_bones(input, "cloth_hair()")?;
                 let name = get_pos_or_kw(&call.args, 0, "name")
                     .map(|v| v.as_str())
                     .transpose()?
@@ -333,14 +307,8 @@ impl BoneDryEngine {
                     .transpose()?
                     .unwrap_or(0.45)
                     * sc;
-                let cols = get_kw(&call.args, "cols")
-                    .map(|v| v.as_f64())
-                    .transpose()?
-                    .unwrap_or(4.0) as usize;
-                let rows = get_kw(&call.args, "rows")
-                    .map(|v| v.as_f64())
-                    .transpose()?
-                    .unwrap_or(7.0) as usize;
+                let cols = count_kw(&call.args, "cols", 4, MAX_CLOTH_SIDE)?;
+                let rows = count_kw(&call.args, "rows", 7, MAX_CLOTH_SIDE)?;
                 let col_v = get_kw(&call.args, "color")
                     .map(|v| v.as_vec3())
                     .transpose()?
@@ -1177,6 +1145,7 @@ impl BoneDryEngine {
                         (r, sn)
                     }
                 };
+                let dst_rig = rig_with_bones(RuntimeVal::Rig(dst_rig), "retarget()")?;
                 let (src_rig, src_clip) = match env.get(src_name) {
                     Some(RuntimeVal::ClipBuilder { rig, clip: Some(c), .. }) => (rig.clone(), c.clone()),
                     _ => return Err(format!("retarget(): 3D source clip '{src_name}' not found")),
@@ -1525,9 +1494,7 @@ impl BoneDryEngine {
             }
 
             "groom_curves" => {
-                let RuntimeVal::Rig(mut rig) = input else {
-                    return Err("groom_curves() requires a 3D rig input".into());
-                };
+                let mut rig = rig_with_bones(input, "groom_curves()")?;
                 let name = get_pos_or_kw(&call.args, 0, "name")
                     .map(|v| v.as_str())
                     .transpose()?

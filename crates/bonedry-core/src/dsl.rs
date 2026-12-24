@@ -204,6 +204,10 @@ fn tokenize(src: &str) -> Result<Vec<Tok>, String> {
                 let s = std::str::from_utf8(&bytes[start..i])
                     .map_err(|e| e.to_string())?
                     .to_string();
+                // Names go into exported scripts, where a carriage return ends a comment.
+                if s.contains(char::is_control) {
+                    return Err(format!("control character in the string {s:?}"));
+                }
                 toks.push(Tok::Str(s));
                 i += 1;
             }

@@ -173,10 +173,10 @@ fn in_circumcircle(p: Vec2, a: Vec2, b: Vec2, c: Vec2) -> bool {
     let by = b.y - p.y;
     let cx = c.x - p.x;
     let cy = c.y - p.y;
-    let det = (ax * ax + ay * ay) * (bx * cy - cx * by)
-        - (bx * bx + by * by) * (ax * cy - cx * ay)
-        + (cx * cx + cy * cy) * (ax * by - bx * ay);
-    det > 1e-12
+    let (a2, b2, c2) = (ax * ax + ay * ay, bx * bx + by * by, cx * cx + cy * cy);
+    let det = a2 * (bx * cy - cx * by) - b2 * (ax * cy - cx * ay) + c2 * (ax * by - bx * ay);
+    // Grows with the shape: on a huge one, rounding alone passes any fixed limit.
+    det > 1e-12f64.max(1e-14 * (a2 + b2 + c2).powi(2))
 }
 
 /// Bowyer–Watson Delaunay triangulation of a 2D point set, filtered to triangles whose
@@ -188,7 +188,17 @@ pub fn triangulate_polygon_refined(outline: &[Vec2], max_edge: f64) -> (Vec<Vec2
     if boundary.len() < 3 {
         return (boundary, Vec::new());
     }
-    let max_edge = max_edge.max(1e-4);
+    // Coarsened where a huge shape or a tiny edge would ask for more points than anyone can use, or
+    // for steps too small to move a coordinate this far from the origin.
+    let (mut lo, mut hi) = (boundary[0], boundary[0]);
+    let mut around = 0.0;
+    for (i, &p) in boundary.iter().enumerate() {
+        (lo, hi) = (lo.min(p), hi.max(p));
+        around += p.distance(boundary[(i + 1) % boundary.len()]);
+    }
+    let farthest = lo.x.abs().max(lo.y.abs()).max(hi.x.abs()).max(hi.y.abs());
+    let cells = ((hi.x - lo.x) * (hi.y - lo.y) / 16384.0).sqrt();
+    let max_edge = max_edge.max(1e-4).max(around / 4096.0).max(cells).max(farthest * 1e-12);
 
     // 1. Subdivide boundary edges longer than `max_edge`
     let mut poly: Vec<Vec2> = Vec::with_capacity(boundary.len() * 2);

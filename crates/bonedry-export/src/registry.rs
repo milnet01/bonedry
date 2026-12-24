@@ -153,6 +153,9 @@ impl AddonRegistry {
                 ctx.requested_path.display()
             )
         })?;
+        if ctx.rig.links.is_empty() {
+            return Err("nothing to export: the rig has no bones yet".into());
+        }
         exporter.export_2d(ctx)
     }
 }

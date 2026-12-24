@@ -1,0 +1,229 @@
+//! Broken or hostile files and extreme script values give an error, never a crash, and a name read
+//! from a file cannot add code or markup to an export. The release build aborts on a panic, so a
+//! panic here is a dead server.
+
+use bonedry_cli::BoneDryEngine;
+use bonedry_core::d2::{parse_svg_str, triangulate_polygon_refined, SvgImportOptions};
+use bonedry_core::Vec2;
+use bonedry_export::{import_bvh_str, import_glb_animated_bytes, import_glb_bytes, BvhImportOptions};
+use bonedry_motion::PolicyMlp;
+use std::path::PathBuf;
+
+fn glb(json: &str, bin: &[u8]) -> Vec<u8> {
+    let mut json = json.as_bytes().to_vec();
+    json.resize(json.len().next_multiple_of(4), b' ');
+    let mut out = b"glTF".to_vec();
+    out.extend(2u32.to_le_bytes());
+    out.extend(((28 + json.len() + bin.len()) as u32).to_le_bytes());
+    for (kind, data) in [(0x4E4F_534Au32, &json[..]), (0x004E_4942, bin)] {
+        out.extend((data.len() as u32).to_le_bytes());
+        out.extend(kind.to_le_bytes());
+        out.extend(data);
+    }
+    out
+}
+
+/// A one-triangle mesh on a node called `name`; `count` and the last of its three indices are the caller's.
+fn triangle(name: &str, count: u64, last: u16) -> Vec<u8> {
+    let mut bin: Vec<u8> = [0.0f32, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0].iter().flat_map(|v| v.to_le_bytes()).collect();
+    bin.extend([0u16, 1, last, 0].iter().flat_map(|v| v.to_le_bytes()));
+    let json = serde_json::json!({
+        "nodes": [{"name": name, "mesh": 0}],
+        "meshes": [{"primitives": [{"attributes": {"POSITION": 0}, "indices": 1}]}],
+        "accessors": [
+            {"bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3"},
+            {"bufferView": 1, "componentType": 5123, "count": count, "type": "SCALAR"}
+        ],
+        "bufferViews": [{"byteOffset": 0}, {"byteOffset": 36}]
+    });
+    glb(&json.to_string(), &bin)
+}
+
+fn run_script(script: &str, out: &str) -> Result<String, String> {
+    let mut engine = BoneDryEngine::new_in_memory();
+    engine.memory_only = true;
+    engine.eval_script(script, false, &[PathBuf::from(out)], None)?;
+    let made = engine.take_captured_outputs();
+    let art = made.iter().find(|a| a.path == PathBuf::from(out)).ok_or("nothing exported")?;
+    Ok(String::from_utf8_lossy(&art.bytes).into_owned())
+}
+
+#[test]
+fn a_broken_glb_is_refused() {
+    let loads = |b: &[u8]| import_glb_bytes(b).map(|p| p[0].name.clone());
+    assert_eq!(loads(&triangle("part", 3, 2)).as_deref(), Ok("part"));
+    assert_eq!(loads(&triangle("臂部", 3, 2)).as_deref(), Ok("臂部"));
+    assert!(loads(&triangle("part", 3, 9)).unwrap_err().contains("vertex index 9"));
+    assert!(loads(&triangle("part", 1 << 62, 2)).unwrap_err().contains("more than the file holds"));
+
+    let looped = glb(r#"{"scenes":[{"nodes":[0]}],"nodes":[{"children":[0]}]}"#, &[]);
+    let shared = glb(r#"{"scenes":[{"nodes":[0]}],"nodes":[{"children":[1,1]},{}]}"#, &[]);
+    for file in [&looped, &shared] {
+        assert!(import_glb_bytes(file).unwrap_err().contains("must form a tree"));
+    }
+    assert!(import_glb_animated_bytes(&looped).unwrap_err().contains("must form a tree"));
+}
+
+#[test]
+fn a_broken_animation_is_refused() {
+    let animated = |nodes: usize, times: [f32; 2], moves: usize| {
+        let mut bin: Vec<u8> = times.iter().flat_map(|t| t.to_le_bytes()).collect();
+        bin.resize(8 + 12 * moves, 0);
+        let json = serde_json::json!({
+            "nodes": vec![serde_json::json!({}); nodes],
+            "animations": [{
+                "samplers": [{"input": 0, "output": 1}],
+                "channels": [{"sampler": 0, "target": {"node": 0, "path": "translation"}}]
+            }],
+            "accessors": [
+                {"bufferView": 0, "componentType": 5126, "count": 2, "type": "SCALAR"},
+                {"bufferView": 1, "componentType": 5126, "count": moves, "type": "VEC3"}
+            ],
+            "bufferViews": [{"byteOffset": 0}, {"byteOffset": 8}]
+        });
+        import_glb_animated_bytes(&glb(&json.to_string(), &bin)).map(|(_, clips)| clips[0].num_frames())
+    };
+    assert_eq!(animated(3, [0.0, 1.0], 2), Ok(31));
+    assert_eq!(animated(3, [0.0, 1.0], 1), Ok(31));
+    assert!(animated(3, [f32::NAN, 1.0], 1).unwrap_err().contains("key time"));
+    assert!(animated(3, [0.0, f32::INFINITY], 1).unwrap_err().contains("key time"));
+    assert!(animated(10_000, [0.0, 3334.0], 2).unwrap_err().contains("limit"));
+}
+
+#[test]
+fn a_2d_rig_without_bones_is_not_exported() {
+    for out in ["x.spine.json", "x.puffer2d.py", "x.svg", "x.godot2d.tscn"] {
+        assert!(run_script("r = skeleton_2d(\"s\")", out).unwrap_err().contains("no bones"), "{out}");
+    }
+}
+
+#[test]
+fn a_very_deep_skeleton_loads() {
+    // Each node's parent comes after it, so the first one sits at the bottom of the chain.
+    let nodes: Vec<_> = (0..20_000).map(|i| if i == 0 { serde_json::json!({}) } else { serde_json::json!({"children": [i - 1]}) }).collect();
+    let (rig, _) = import_glb_animated_bytes(&glb(&serde_json::json!({ "nodes": nodes }).to_string(), &[])).unwrap();
+    assert_eq!(rig.links.len(), 20_000);
+}
+
+#[test]
+fn a_bvh_with_a_false_frame_count_is_refused() {
+    let bvh = |channels: &str, frames: &str| {
+        let text = format!("HIERARCHY ROOT hips {{ OFFSET 0 0 0 {channels} End Site {{ OFFSET 0 1 0 }} }} MOTION Frames: {frames} Frame Time: 0.03 1 2 3 4 5 6");
+        import_bvh_str(&text, "clip", BvhImportOptions::default()).map(|(_, c)| c.num_frames())
+    };
+    let three = "CHANNELS 3 Xposition Yposition Zposition";
+    assert!(bvh(three, "2").is_ok());
+    assert!(bvh(three, "1000000000000").unwrap_err().contains("motion values"));
+    assert!(bvh("CHANNELS 0", "1000000000000").unwrap_err().contains("motion values"));
+    assert!(bvh("CHANNELS 1000000000000000 Xposition", "1").is_err());
+}
+
+#[test]
+fn a_broken_svg_or_a_tiny_refine_does_no_harm() {
+    let parts = |attrs: &str| parse_svg_str(&format!("<svg><rect {attrs} width='10' height='10'/></svg>"), &SvgImportOptions::default()).unwrap();
+    assert_eq!(parts("fill='#€'").len(), 1);
+    assert_eq!(parts("fill='#aébcd'").len(), 1);
+    assert_eq!(parts(r#"id='x" onload="run()'"#)[0].name, "x_ onload=_run()");
+
+    let square = |at: f64, side: f64| [(0.0, 0.0), (side, 0.0), (side, side), (0.0, side)].map(|(x, y)| Vec2::new(at + x, at + y));
+    for (at, side, edge) in [(0.0, 1e12, 0.06), (0.0, 1.0, 0.0), (1e20, 1e5, 0.1)] {
+        let (points, _) = triangulate_polygon_refined(&square(at, side), edge);
+        assert!(points.len() <= 8300, "{} points", points.len());
+    }
+}
+
+#[test]
+fn a_policy_whose_sizes_do_not_fit_is_refused() {
+    let policy = |obs: usize, act: usize, i: usize, o: usize, weights: usize| {
+        let weights = vec![0.0; weights];
+        let layer = serde_json::json!({"in_dim": i, "out_dim": o, "weights": weights, "bias": [], "activation": "tanh"});
+        PolicyMlp::from_json_str(&serde_json::json!({"format": "bdpol", "obs_dim": obs, "act_dim": act, "layers": [layer]}).to_string())
+    };
+    assert_eq!(policy(3, 2, 3, 2, 6).unwrap().infer(&[1.0; 3]).len(), 2);
+    for (obs, act, i, o, w) in [(3, 2, 3, 2, 0), (3, 2, 4, 2, 8), (3, 1, 3, 2, 6), (1 << 32, 0, 1 << 32, 0, 0), (0, 1 << 50, 0, 1 << 50, 0)] {
+        assert!(policy(obs, act, i, o, w).is_err(), "{obs} {act} {i} {o} {w}");
+    }
+}
+
+#[test]
+fn extreme_script_values_are_refused() {
+    let bones = "skeleton(\"s\") | bone(\"a\", head=(0,0,0), tail=(0,0,1))";
+    let policy = concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples/policies/forma_arm_reach_ppo.bdpol.json");
+    let two = "assembly() | part_box(\"a\", size=(1,1,1)) | part_box(\"b\", size=(1,1,1), at=(0,0,2)) | rig_from_parts(root=\"a\")";
+    for (script, why) in [
+        (format!("c = {bones} | animate(duration=1000000000000, fps=30)"), "limit"),
+        ("g = assembly() | part_gear(\"g\", teeth=1000000000000000, module=0.01)".into(), "limit"),
+        (format!("r = {two} | joint(\"j\", parent=\"a\", child=\"b\", range=(90, -90))"), "lower limit"),
+        (format!("r = {two} | joint(\"j\", parent=\"a\", child=\"b\", type=\"slider\", range=(1, -1))"), "lower limit"),
+        (format!("r = {two} | joint(\"j\", parent=\"a\", child=\"b\", type=\"ball\", twist=(9, -9))"), "lower limit"),
+        ("r = skeleton(\"s\") | socket(\"x\")".into(), "no bones"),
+        ("r = skeleton(\"s\") | animate(duration=1)".into(), "no bones"),
+        ("r = skeleton_2d(\"s\") | socket(\"x\")".into(), "no bones"),
+        ("r = skeleton_2d(\"s\") | animate(duration=1)".into(), "no bones"),
+        ("r = skeleton(\"s\") | cloth_cape()".into(), "no bones"),
+        ("r = skeleton(\"s\") | cloth_skirt()".into(), "no bones"),
+        ("r = skeleton(\"s\") | cloth_panel()".into(), "no bones"),
+        ("r = skeleton(\"s\") | cloth_hair()".into(), "no bones"),
+        ("r = skeleton(\"s\") | groom_curves()".into(), "no bones"),
+        (format!("c = {bones} | animate(duration=1) | idle_breathe()\ne = skeleton(\"e\")\nr = e | retarget(\"c\")"), "no bones"),
+        (format!("r = {bones} | cloth_cape(cols=1000000, rows=1000000)"), "limit"),
+        (format!("r = {bones} | cloth_hair(rows=1000000000000)"), "limit"),
+        ("r = biped_2d(\"s\") | cloth_cape(cols=1000000, rows=1000000)".into(), "limit"),
+        ("r = biped_2d(\"s\") | animate(duration=1) | simulate_2d(substeps=1000000000000000)".into(), "limit"),
+        ("r = biped_2d(\"s\") | animate(duration=1) | simulate_2d(iterations=1000000000000000)".into(), "limit"),
+        (format!("c = {bones} | animate(duration=1) | idle_breathe() | policy_blend(\"{policy}\", duration=1000000000000)"), "limit"),
+        ("r = skeleton(\"a\rimport os\") | bone(\"a\", head=(0,0,0), tail=(0,0,1))".into(), "control character"),
+    ] {
+        let got = run_script(&script, "x.glb").expect_err(&script);
+        assert!(got.contains(why), "{script}: {got}");
+    }
+    let clip = bonedry_core::Clip::new("long", 1e12, 60.0, false);
+    assert!(clip.num_frames() <= 100_001 && clip.duration == 1e12);
+}
+
+#[test]
+fn a_name_cannot_put_code_in_a_python_export() {
+    let evil = "x'''+boom()+r'''";
+    let script = format!(
+        "r = assembly() | part_box(\"a\", size=(1,1,1)) | part_box(\"{evil}\", size=(1,1,1), at=(0,0,2)) \
+         | rig_from_parts(root=\"a\") | joint(\"j\", parent=\"a\", child=\"{evil}\", range=(-90, 90))"
+    );
+    let py = run_script(&script, "x.puffer.py").unwrap();
+    let line = py.lines().find(|l| l.starts_with("RIG_SPEC_JSON = ")).unwrap();
+    // One quoted string, holding the name as text.
+    let spec: String = serde_json::from_str(line.trim_start_matches("RIG_SPEC_JSON = ")).expect(line);
+    assert!(spec.contains(evil) && serde_json::from_str::<serde_json::Value>(&spec).is_ok());
+    // And a name read from a file loses what could end a string, a tag or a line.
+    let parts = import_glb_bytes(&triangle("a\"]\n<b\\", 3, 2)).unwrap();
+    assert_eq!(parts[0].name, "a_]__b_");
+}
+
+#[test]
+fn a_godot_scene_puts_its_resources_before_its_nodes() {
+    let script = r#"
+h = biped_2d("h", height=1.7)
+a = h | animate(name="a", duration=0.6, fps=30, loop=false) | swing_attack(arm="right")
+b = h | animate(name="b", duration=0.6, fps=30, loop=true) | run_cycle(speed=3.2)
+p = pack_clips([a, b]) | state_machine(name="SM", entry="a", transitions=[("a", "b", 0.1, "go")])
+"#;
+    let scene = run_script(script, "x.godot2d.tscn").unwrap();
+    let (last, first) = (scene.rfind("[sub_resource").unwrap(), scene.find("[node").unwrap());
+    assert!(last < first, "a sub-resource stands after the first node");
+    assert_eq!(scene.matches("id=\"StateMachine_1\"").count(), 1);
+    assert!(scene.contains("tree_root = SubResource(\"StateMachine_1\")"));
+}
+
+#[test]
+fn a_mujoco_file_names_only_bodies_it_holds() {
+    let script = r#"
+r = assembly() | part_box("a", size=(0.2,0.2,0.2)) | part_box("b", size=(0.2,0.2,0.2), at=(0,0,0.6))
+  | rig_from_parts(root="a") | joint("j", parent="a", child="b", range=(-20, 20))
+  | piston("p", base="a", target="b", base_anchor=(0.1,0,0), target_anchor=(0.1,0,0))
+"#;
+    let xml = run_script(script, "x.mjcf").unwrap();
+    for line in xml.lines().filter(|l| l.contains("<exclude")) {
+        for name in line.split('"').skip(1).step_by(2) {
+            assert!(xml.contains(&format!("<body name=\"{name}\"")), "no body {name}: {line}");
+        }
+    }
+}

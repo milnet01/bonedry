@@ -810,7 +810,7 @@ impl BoneDryEngine {
                 let segs = get_kw(&call.args, "segs")
                     .map(|v| v.as_f64())
                     .transpose()?
-                    .unwrap_or(24.0) as usize;
+                    .unwrap_or(24.0).min(4096.0) as usize;
                 let axis = parse_axis(get_kw(&call.args, "axis"))?;
                 let at = get_kw(&call.args, "at")
                     .map(|v| v.as_vec3())
@@ -849,6 +849,9 @@ impl BoneDryEngine {
                 let teeth = get_kw(&call.args, "teeth")
                     .ok_or("part_gear() requires teeth")?
                     .as_f64()? as usize;
+                if teeth > 4096 {
+                    return Err(format!("part_gear(): {teeth} teeth, the limit is 4096"));
+                }
                 let module = get_kw(&call.args, "module")
                     .ok_or("part_gear() requires module")?
                     .as_f64()?
@@ -901,7 +904,7 @@ impl BoneDryEngine {
                 let segs = get_kw(&call.args, "segs")
                     .map(|v| v.as_f64())
                     .transpose()?
-                    .unwrap_or(16.0) as usize;
+                    .unwrap_or(16.0).min(4096.0) as usize;
                 let axis = parse_axis(get_kw(&call.args, "axis"))?;
                 let at = get_kw(&call.args, "at")
                     .map(|v| v.as_vec3())
@@ -1172,7 +1175,7 @@ impl BoneDryEngine {
                 Ok(val)
             }
             "equip" => {
-                let mut rig = expect_rig(input, "equip()")?;
+                let mut rig = rig_with_bones(input, "equip()")?;
                 let preset = get_pos_or_kw(&call.args, 0, "preset")
                     .ok_or("equip() requires preset (sword, greatsword, axe, staff, shield, rifle)")?
                     .as_str()?;
@@ -1277,7 +1280,7 @@ impl BoneDryEngine {
                 Ok(RuntimeVal::Rig(rig))
             }
             "socket" => {
-                let mut rig = expect_rig(input, "socket()")?;
+                let mut rig = rig_with_bones(input, "socket()")?;
                 let sname = get_pos_or_kw(&call.args, 0, "name")
                     .ok_or("socket() requires name")?
                     .as_str()?
@@ -1578,17 +1581,11 @@ impl BoneDryEngine {
                 let kind = match jtype {
                     "fixed" => JointKind::Fixed,
                     "hinge" => {
-                        let range = get_kw(&call.args, "range")
-                            .map(|v| v.as_pair_f64())
-                            .transpose()?
-                            .map(|(lo, hi)| (lo.to_radians(), hi.to_radians()));
+                        let range = range_kw(&call.args, "range")?.map(|(lo, hi)| (lo.to_radians(), hi.to_radians()));
                         JointKind::Hinge { axis, range }
                     }
                     "slider" => {
-                        let range = get_kw(&call.args, "range")
-                            .map(|v| v.as_pair_f64())
-                            .transpose()?
-                            .map(|(lo, hi)| (lo * sc, hi * sc));
+                        let range = range_kw(&call.args, "range")?.map(|(lo, hi)| (lo * sc, hi * sc));
                         JointKind::Slider { axis, range }
                     }
                     "ball" => {
@@ -1596,10 +1593,7 @@ impl BoneDryEngine {
                             .map(|v| v.as_f64())
                             .transpose()?
                             .map(|d| d.to_radians());
-                        let twist_limit = get_kw(&call.args, "twist")
-                            .map(|v| v.as_pair_f64())
-                            .transpose()?
-                            .map(|(lo, hi)| (lo.to_radians(), hi.to_radians()));
+                        let twist_limit = range_kw(&call.args, "twist")?.map(|(lo, hi)| (lo.to_radians(), hi.to_radians()));
                         JointKind::Ball { swing_limit, twist_limit }
                     }
                     other => return Err(format!("unknown joint type '{other}'")),
@@ -1735,10 +1729,7 @@ impl BoneDryEngine {
                     .transpose()?
                     .unwrap_or(Vec3::ZERO)
                     * sc;
-                let (s_lo, s_hi) = get_kw(&call.args, "stroke")
-                    .map(|v| v.as_pair_f64())
-                    .transpose()?
-                    .unwrap_or((0.05, 0.50));
+                let (s_lo, s_hi) = range_kw(&call.args, "stroke")?.unwrap_or((0.05, 0.50));
                 let stroke_range = (s_lo * sc, s_hi * sc);
 
                 // Create telescoping visual cylinder & rod sub-links automatically
@@ -1904,6 +1895,7 @@ impl BoneDryEngine {
                 } else {
                     (expect_rig(input, "animate()")?, None)
                 };
+                let rig = rig_with_bones(RuntimeVal::Rig(rig), "animate()")?;
                 let duration = get_kw(&call.args, "duration")
                     .map(|v| v.as_f64())
                     .transpose()?
@@ -1912,6 +1904,7 @@ impl BoneDryEngine {
                     .map(|v| v.as_f64())
                     .transpose()?
                     .unwrap_or(60.0);
+                check_frames(duration, fps)?;
                 let looped = get_kw(&call.args, "loop")
                     .map(|v| v.as_bool())
                     .transpose()?
@@ -2259,6 +2252,7 @@ impl BoneDryEngine {
                     .transpose()?
                     .unwrap_or(3.0)
                     .max(0.5);
+                check_frames(rl_dur, fps)?;
                 let seed = get_kw(&call.args, "seed")
                     .map(|v| v.as_f64())
                     .transpose()?
@@ -2815,6 +2809,35 @@ impl BoneDryEngine {
             other => Err(format!("unknown BoneDry-Pipe operation '{other}'")),
         }
     }
+}
+
+/// `expect_rig` for a stage that needs a bone to work on.
+pub(crate) fn rig_with_bones(val: RuntimeVal, op: &str) -> Result<RigGraph, String> {
+    expect_rig(val, op).and_then(|r| if r.links.is_empty() { Err(format!("{op}: the rig has no bones yet")) } else { Ok(r) })
+}
+
+/// A `(low, high)` argument; the solvers panic on a reversed one.
+pub(crate) fn range_kw(args: &[Arg], key: &str) -> Result<Option<(f64, f64)>, String> {
+    let range = get_kw(args, key).map(|v| v.as_pair_f64()).transpose()?;
+    match range {
+        Some((lo, hi)) if !(lo <= hi) => Err(format!("{key}=({lo}, {hi}): the lower limit comes first")),
+        _ => Ok(range),
+    }
+}
+
+/// The most columns or rows of points a garment may have.
+pub(crate) const MAX_CLOTH_SIDE: usize = 256;
+
+/// A whole-number argument, refused above `max`: memory and time grow with it.
+pub(crate) fn count_kw(args: &[Arg], key: &str, default: usize, max: usize) -> Result<usize, String> {
+    let n = get_kw(args, key).map(|v| v.as_f64()).transpose()?.unwrap_or(default as f64);
+    if n <= max as f64 { Ok(n as usize) } else { Err(format!("{key}={n}: the limit is {max}")) }
+}
+
+/// Refuse a clip longer than `MAX_FRAMES`.
+pub(crate) fn check_frames(duration: f64, fps: f64) -> Result<(), String> {
+    let max = bonedry_core::clip::MAX_FRAMES;
+    if duration * fps <= max as f64 { Ok(()) } else { Err(format!("{duration} s at {fps} fps is over the limit of {max} frames")) }
 }
 
 fn expect_rig(val: RuntimeVal, op: &str) -> Result<RigGraph, String> {

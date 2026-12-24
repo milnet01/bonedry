@@ -1,6 +1,6 @@
 use crate::coords::{gltf_to_z_up_quat, gltf_to_z_up_vec3};
 use bonedry_core::{
-    Clip, JointKind, Link, LinkId, LinkTrack, MassProperties, MaterialPbr, Mat3, Quat, RigGraph,
+    clean_name, Clip, JointKind, Link, LinkId, LinkTrack, MassProperties, MaterialPbr, Mat3, Quat, RigGraph,
     SkinBinding, Transform, TriMesh, Vec3,
 };
 use serde_json::Value;
@@ -18,10 +18,7 @@ pub struct ImportedPart {
 
 /// Detect Hullyeah / Unreal convex collision hull naming: `UCX_<owner>_<idx>` or `UCX_<owner>` or `UCX_<idx>`.
 fn parse_ucx_owner(name: &str) -> Option<(String, Option<String>)> {
-    if name.len() < 4 || !name[..4].eq_ignore_ascii_case("ucx_") {
-        return None;
-    }
-    let rest = &name[4..];
+    let rest = name.get(..4).filter(|p| p.eq_ignore_ascii_case("ucx_")).map(|_| &name[4..])?;
     if rest.is_empty() {
         return Some((String::new(), None));
     }
@@ -155,6 +152,10 @@ fn accessor_slice<'a>(
     let stride = bv["byteStride"].as_u64().unwrap_or(0) as usize;
     let start = bv_off + acc_off;
     let slice = bin.get(start..).ok_or("accessor offset out of BIN range")?;
+    // An element takes a byte at least, so this bounds what the callers allocate.
+    if count > slice.len() {
+        return Err(format!("accessor {acc_idx} counts {count} elements, more than the file holds"));
+    }
     Ok((slice, count, comp_type, stride))
 }
 
@@ -294,10 +295,14 @@ pub fn import_glb_bytes(bytes: &[u8]) -> Result<Vec<ImportedPart>, String> {
         .map(|i| (i, Transform::IDENTITY))
         .collect();
 
+    let mut seen = vec![false; nodes.len()];
     while let Some((n_idx, parent_world_yup)) = stack.pop() {
         let Some(node) = nodes.get(n_idx) else {
             continue;
         };
+        if std::mem::replace(&mut seen[n_idx], true) {
+            return Err(format!("GLB node {n_idx} is reached twice; glTF nodes must form a tree"));
+        }
         let local_yup = parse_node_local_tf(node);
         let world_yup = parent_world_yup.compose(&local_yup);
 
@@ -306,7 +311,7 @@ pub fn import_glb_bytes(bytes: &[u8]) -> Result<Vec<ImportedPart>, String> {
                 let name = node["name"]
                     .as_str()
                     .or_else(|| mesh_val["name"].as_str())
-                    .map(|s| s.to_string())
+                    .map(clean_name)
                     .unwrap_or_else(|| format!("part_{n_idx}"));
 
                 let mut positions = Vec::new();
@@ -347,6 +352,9 @@ pub fn import_glb_bytes(bytes: &[u8]) -> Result<Vec<ImportedPart>, String> {
                                     5121 => *islice.get(i).ok_or("EOF u8 index")? as u32,
                                     _ => return Err(format!("unsupported index type {icomp}")),
                                 };
+                                if v as usize >= count {
+                                    return Err(format!("vertex index {v} is out of range ({count} vertices)"));
+                                }
                                 raw_idx.push(base_v + v);
                             }
                             for tri in raw_idx.chunks_exact(3) {
@@ -363,7 +371,7 @@ pub fn import_glb_bytes(bytes: &[u8]) -> Result<Vec<ImportedPart>, String> {
                         if let Some(mi) = prim["material"].as_u64().map(|v| v as usize) {
                             if let Some(mv) = materials.get(mi) {
                                 if let Some(mname) = mv["name"].as_str() {
-                                    mat.name = mname.to_string();
+                                    mat.name = clean_name(mname);
                                 }
                                 let pbr = &mv["pbrMetallicRoughness"];
                                 if let Some(cf) = pbr["baseColorFactor"].as_array() {
@@ -577,6 +585,9 @@ fn sample_quat(times: &[f64], vals: &[Quat], t: f64) -> Quat {
     vals[i].slerp(vals[i + 1], a)
 }
 
+/// The most poses, frames times nodes over every clip, one file may ask for: about 800 MB.
+const MAX_POSES: usize = 10_000_000;
+
 /// Import an animated glTF 2.0 `.glb` (Mixamo, Blender, UE5, or BoneDry) into a canonical Z-up
 /// `(RigGraph, Vec<Clip>)` suitable for inspection or `retarget(...)`.
 pub fn import_glb_animated_bytes(bytes: &[u8]) -> Result<(RigGraph, Vec<Clip>), String> {
@@ -617,29 +628,27 @@ pub fn import_glb_animated_bytes(bytes: &[u8]) -> Result<(RigGraph, Vec<Clip>), 
         }
     }
 
+    // Every node after its parent.
+    let mut children = vec![Vec::new(); n];
+    let mut order = Vec::with_capacity(n);
+    for (i, parent) in parent_of.iter().enumerate() {
+        match parent {
+            Some(p) => children[*p].push(i),
+            None => order.push(i),
+        }
+    }
+    let mut next = 0;
+    while let Some(&i) = order.get(next) {
+        order.append(&mut children[i]);
+        next += 1;
+    }
+    if order.len() < n {
+        return Err("GLB nodes form a cycle; glTF nodes must form a tree".into());
+    }
     let eval_world_y = |locals: &[Transform]| -> Vec<Transform> {
         let mut world = vec![Transform::IDENTITY; n];
-        let mut done = vec![false; n];
-        fn visit(
-            i: usize,
-            parent_of: &[Option<usize>],
-            locals: &[Transform],
-            world: &mut [Transform],
-            done: &mut [bool],
-        ) {
-            if done[i] {
-                return;
-            }
-            world[i] = if let Some(p) = parent_of[i] {
-                visit(p, parent_of, locals, world, done);
-                world[p].compose(&locals[i])
-            } else {
-                locals[i]
-            };
-            done[i] = true;
-        }
-        for i in 0..n {
-            visit(i, &parent_of, locals, &mut world, &mut done);
+        for &i in &order {
+            world[i] = parent_of[i].map_or(locals[i], |p| world[p].compose(&locals[i]));
         }
         world
     };
@@ -656,7 +665,7 @@ pub fn import_glb_animated_bytes(bytes: &[u8]) -> Result<(RigGraph, Vec<Clip>), 
         let name = nd["name"]
             .as_str()
             .filter(|s| !s.is_empty())
-            .map(ToOwned::to_owned)
+            .map(clean_name)
             .unwrap_or_else(|| format!("node_{ni}"));
         let id = LinkId(ni);
         rig.links.push(Link {
@@ -691,12 +700,13 @@ pub fn import_glb_animated_bytes(bytes: &[u8]) -> Result<(RigGraph, Vec<Clip>), 
     }
 
     let mut clips = Vec::new();
+    let mut poses = 0;
     if let Some(anims) = json.get("animations").and_then(|v| v.as_array()) {
         for (ai, anim) in anims.iter().enumerate() {
             let cname = anim["name"]
                 .as_str()
                 .filter(|s| !s.is_empty())
-                .map(ToOwned::to_owned)
+                .map(clean_name)
                 .unwrap_or_else(|| format!("clip_{ai}"));
             let samplers = anim["samplers"].as_array().map(Vec::as_slice).unwrap_or(&[]);
             let channels = anim["channels"].as_array().map(Vec::as_slice).unwrap_or(&[]);
@@ -721,6 +731,9 @@ pub fn import_glb_animated_bytes(bytes: &[u8]) -> Result<(RigGraph, Vec<Clip>), 
                 let Some(in_acc) = smp["input"].as_u64().map(|v| v as usize) else { continue };
                 let Some(out_acc) = smp["output"].as_u64().map(|v| v as usize) else { continue };
                 let Ok(ts) = read_f32_scalars(&json, bin, in_acc) else { continue };
+                if ts.iter().any(|t| !t.is_finite()) {
+                    return Err(format!("animation '{cname}' has a key time that is not a number"));
+                }
                 if let Some(&last) = ts.last() {
                     max_t = max_t.max(last);
                 }
@@ -749,6 +762,10 @@ pub fn import_glb_animated_bytes(bytes: &[u8]) -> Result<(RigGraph, Vec<Clip>), 
             let dur = max_t.max(1.0 / 30.0);
             let mut clip = Clip::new(cname, dur, 30.0, false);
             let nf = clip.num_frames();
+            poses += nf * n;
+            if poses > MAX_POSES {
+                return Err(format!("its animations need over {MAX_POSES} poses, the limit"));
+            }
             let mut tracks: Vec<LinkTrack> = rig
                 .links
                 .iter()

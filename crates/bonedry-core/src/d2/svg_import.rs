@@ -76,7 +76,7 @@ fn parse_color_hex(s: &str) -> Option<[f32; 4]> {
     if s.eq_ignore_ascii_case("none") || s.eq_ignore_ascii_case("transparent") {
         return None;
     }
-    if let Some(hex) = s.strip_prefix('#') {
+    if let Some(hex) = s.strip_prefix('#').filter(|h| h.is_ascii()) {
         if hex.len() == 6 {
             let r = u8::from_str_radix(&hex[0..2], 16).ok()?;
             let g = u8::from_str_radix(&hex[2..4], 16).ok()?;
@@ -748,7 +748,7 @@ pub fn parse_svg_str(svg: &str, opts: &SvgImportOptions) -> Result<Vec<SvgPart>,
         };
 
         let multi = raw_subpaths.len() > 1;
-        let base_id = parse_attr(tag_body, "id").filter(|s| !s.is_empty());
+        let base_id = parse_attr(tag_body, "id").filter(|s| !s.is_empty()).map(crate::clean_name);
 
         for (sp_idx, svg_pts) in raw_subpaths.into_iter().enumerate() {
             if svg_pts.len() < 3 {
@@ -780,11 +780,11 @@ pub fn parse_svg_str(svg: &str, opts: &SvgImportOptions) -> Result<Vec<SvgPart>,
             let center = (min_p + max_p) * 0.5;
             let local_pts: Vec<Vec2> = world_pts.iter().map(|&p| p - center).collect();
 
-            let name = if let Some(id) = base_id {
+            let name = if let Some(id) = &base_id {
                 if multi {
                     format!("{id}_{}", sp_idx + 1)
                 } else {
-                    id.to_owned()
+                    id.clone()
                 }
             } else {
                 auto_idx += 1;

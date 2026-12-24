@@ -1,8 +1,8 @@
 //! 2D Cloth, Props, Combat, Traversal, Quadruped, Ragdoll, Synced Duel, Facial, Retarget & State-Machine DSL Dispatch.
 
-use crate::engine::{get_kw, get_pos_or_kw, BoneDryEngine, RuntimeVal};
+use crate::engine::{count_kw, get_kw, get_pos_or_kw, BoneDryEngine, RuntimeVal, MAX_CLOTH_SIDE};
 use crate::engine_2d::{
-    ensure_clip_2d, expect_rig_2d, finalize_clip_builder_2d, parse_color_rgb, parse_str_list,
+    ensure_clip_2d, expect_rig_2d, finalize_clip_builder_2d, parse_color_rgb, parse_str_list, rig_with_bones_2d,
 };
 use bonedry_bind::{
     build_chest_prop_2d, build_rope_2d, build_sign_prop_2d, build_weapon_prop_2d,
@@ -60,7 +60,7 @@ pub(crate) fn eval_gamedev_call_2d(
     let _ = engine;
     match call.name.as_str() {
         "cloth_cape" | "cloth_cape_2d" => {
-            let mut rig = expect_rig_2d(input, &call.name)?;
+            let mut rig = rig_with_bones_2d(input, &call.name)?;
             let name = get_pos_or_kw(&call.args, 0, "name")
                 .map(|v| v.as_str())
                 .transpose()?
@@ -101,14 +101,8 @@ pub(crate) fn eval_gamedev_call_2d(
                 .transpose()?
                 .unwrap_or(0.72)
                 * sc;
-            let cols = get_kw(&call.args, "cols")
-                .map(|v| v.as_f64())
-                .transpose()?
-                .unwrap_or(4.0) as usize;
-            let rows = get_kw(&call.args, "rows")
-                .map(|v| v.as_f64())
-                .transpose()?
-                .unwrap_or(7.0) as usize;
+            let cols = count_kw(&call.args, "cols", 4, MAX_CLOTH_SIDE)?;
+            let rows = count_kw(&call.args, "rows", 7, MAX_CLOTH_SIDE)?;
             let z_order = get_kw(&call.args, "z_order")
                 .map(|v| v.as_f64())
                 .transpose()?
@@ -146,7 +140,7 @@ pub(crate) fn eval_gamedev_call_2d(
         }
 
         "cloth_skirt" | "cloth_skirt_2d" | "cloth_panel" | "cloth_panel_2d" => {
-            let mut rig = expect_rig_2d(input, &call.name)?;
+            let mut rig = rig_with_bones_2d(input, &call.name)?;
             let is_panel = call.name.starts_with("cloth_panel");
             let name = get_pos_or_kw(&call.args, 0, "name")
                 .map(|v| v.as_str())
@@ -183,14 +177,8 @@ pub(crate) fn eval_gamedev_call_2d(
                 .transpose()?
                 .unwrap_or(if is_panel { 0.65 } else { 0.42 })
                 * sc;
-            let cols = get_kw(&call.args, "cols")
-                .map(|v| v.as_f64())
-                .transpose()?
-                .unwrap_or(5.0) as usize;
-            let rows = get_kw(&call.args, "rows")
-                .map(|v| v.as_f64())
-                .transpose()?
-                .unwrap_or(7.0) as usize;
+            let cols = count_kw(&call.args, "cols", 5, MAX_CLOTH_SIDE)?;
+            let rows = count_kw(&call.args, "rows", 7, MAX_CLOTH_SIDE)?;
             let z_order = get_kw(&call.args, "z_order")
                 .map(|v| v.as_f64())
                 .transpose()?
@@ -221,7 +209,7 @@ pub(crate) fn eval_gamedev_call_2d(
         }
 
         "cloth_hair" | "cloth_hair_2d" => {
-            let mut rig = expect_rig_2d(input, "cloth_hair()")?;
+            let mut rig = rig_with_bones_2d(input, "cloth_hair()")?;
             let name = get_pos_or_kw(&call.args, 0, "name")
                 .map(|v| v.as_str())
                 .transpose()?
@@ -249,14 +237,8 @@ pub(crate) fn eval_gamedev_call_2d(
                 .transpose()?
                 .unwrap_or(0.45)
                 * sc;
-            let cols = get_kw(&call.args, "cols")
-                .map(|v| v.as_f64())
-                .transpose()?
-                .unwrap_or(3.0) as usize;
-            let rows = get_kw(&call.args, "rows")
-                .map(|v| v.as_f64())
-                .transpose()?
-                .unwrap_or(6.0) as usize;
+            let cols = count_kw(&call.args, "cols", 3, MAX_CLOTH_SIDE)?;
+            let rows = count_kw(&call.args, "rows", 6, MAX_CLOTH_SIDE)?;
             let z_order = get_kw(&call.args, "z_order")
                 .map(|v| v.as_f64())
                 .transpose()?
@@ -415,7 +397,7 @@ pub(crate) fn eval_gamedev_call_2d(
         }
 
         "socket" => {
-            let mut rig = expect_rig_2d(input, "socket()")?;
+            let mut rig = rig_with_bones_2d(input, "socket()")?;
             let sname = get_pos_or_kw(&call.args, 0, "name")
                 .ok_or("socket() requires name")?
                 .as_str()?
@@ -456,7 +438,7 @@ pub(crate) fn eval_gamedev_call_2d(
         }
 
         "equip" => {
-            let mut rig = expect_rig_2d(input, "equip()")?;
+            let mut rig = rig_with_bones_2d(input, "equip()")?;
             let preset = get_pos_or_kw(&call.args, 0, "preset")
                 .ok_or("equip() requires preset (sword, greatsword, axe, staff, shield, rifle)")?
                 .as_str()?;
@@ -564,7 +546,7 @@ pub(crate) fn eval_gamedev_call_2d(
         }
 
         "retarget" => {
-            let dst_rig = expect_rig_2d(input, "retarget()")?;
+            let dst_rig = rig_with_bones_2d(input, "retarget()")?;
             let src_name = get_pos_or_kw(&call.args, 0, "clip")
                 .ok_or("retarget() requires 3D source clip variable name")?
                 .as_str()?;

@@ -229,7 +229,9 @@ pub fn emit_mjcf_xml(rig: &RigGraph) -> String {
     // Parent/child & explicit contact exclusions
     if !rig.contact_excludes.is_empty() {
         let _ = writeln!(xml, "  <contact>");
-        for &(a, b) in &rig.contact_excludes {
+        // MuJoCo refuses a file that names a body it does not hold.
+        let placed = |l: LinkId| l == rig.root || children_map.values().flatten().any(|c| c.0 == l);
+        for &(a, b) in rig.contact_excludes.iter().filter(|&&(a, b)| placed(a) && placed(b)) {
             let _ = writeln!(
                 xml,
                 "    <exclude body1=\"{}\" body2=\"{}\"/>",

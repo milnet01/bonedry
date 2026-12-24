@@ -74,11 +74,15 @@ pub struct Clip {
     pub peak_joint_torques: Vec<(String, f64)>,
 }
 
+/// The most frames a clip may ask for: 27 minutes at 60 fps.
+pub const MAX_FRAMES: usize = 100_000;
+
 impl Clip {
     pub fn new(name: impl Into<String>, duration: f64, fps: f64, looped: bool) -> Self {
         let fps = fps.max(1.0);
         let duration = duration.max(1.0 / fps);
-        let num_frames = ((duration * fps).round() as usize).max(2) + 1;
+        // Capped, so that a stray duration or fps cannot use up the memory.
+        let num_frames = ((duration * fps).round() as usize).clamp(2, MAX_FRAMES) + 1;
         let dt = duration / ((num_frames - 1) as f64);
         let times = (0..num_frames).map(|i| i as f64 * dt).collect();
         Self {

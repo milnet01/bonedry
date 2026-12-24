@@ -1,7 +1,7 @@
 //! 2D BoneDry-Pipe DSL evaluator (`engine_2d`), cleanly decoupled from 3D `engine.rs` while
 //! sharing `RuntimeVal`, `TxStore`, `AddonRegistry`, and polymorphic operator dispatch.
 
-use crate::engine::{get_kw, get_pos_or_kw, BoneDryEngine, RuntimeVal};
+use crate::engine::{check_frames, count_kw, get_kw, get_pos_or_kw, range_kw, BoneDryEngine, RuntimeVal};
 use bonedry_bind::{
     bind_rigid_2d, bind_skin_2d, build_biped_2d, build_car_2d, build_plant_2d, build_quadruped_2d,
     build_ragdoll_2d, recompute_rig2d_inertia, PartInput2D, Skin2DConfig, Skin2DMethod,
@@ -740,23 +740,15 @@ pub(crate) fn eval_call_2d(
                 "fixed" => JointKind2D::Fixed,
                 "weld" => JointKind2D::Weld { compliance },
                 "revolute" | "hinge" => {
-                    let range = get_kw(&call.args, "range")
-                        .map(|v| v.as_pair_f64())
-                        .transpose()?
-                        .map(|(lo, hi)| (lo.to_radians(), hi.to_radians()));
+                    let range = range_kw(&call.args, "range")?.map(|(lo, hi)| (lo.to_radians(), hi.to_radians()));
                     JointKind2D::Revolute { range }
                 }
                 "prismatic" | "slider" => {
-                    let range = get_kw(&call.args, "range")
-                        .map(|v| v.as_pair_f64())
-                        .transpose()?
-                        .map(|(lo, hi)| (lo * sc, hi * sc));
+                    let range = range_kw(&call.args, "range")?.map(|(lo, hi)| (lo * sc, hi * sc));
                     JointKind2D::Prismatic { axis, range }
                 }
                 "distance" => {
-                    let (min_d, max_d) = get_kw(&call.args, "range")
-                        .map(|v| v.as_pair_f64())
-                        .transpose()?
+                    let (min_d, max_d) = range_kw(&call.args, "range")?
                         .map(|(a, b)| (a * sc, b * sc))
                         .unwrap_or_else(|| {
                             let d = rig.links[parent.0].rest_world.pos.distance(rig.links[child.0].rest_world.pos);
@@ -783,10 +775,7 @@ pub(crate) fn eval_call_2d(
                         .map(|v| v.as_f64())
                         .transpose()?
                         .unwrap_or(800.0);
-                    let range = get_kw(&call.args, "range")
-                        .map(|v| v.as_pair_f64())
-                        .transpose()?
-                        .map(|(a, b)| (a * sc, b * sc));
+                    let range = range_kw(&call.args, "range")?.map(|(a, b)| (a * sc, b * sc));
                     JointKind2D::Wheel {
                         axis,
                         suspension_stiffness: stiffness,
@@ -1152,7 +1141,7 @@ pub(crate) fn eval_call_2d(
 
         // 2D Animation Pipeline
         "animate" | "animate_2d" => {
-            let rig = expect_rig_2d(input, &call.name)?;
+            let rig = rig_with_bones_2d(input, &call.name)?;
             let name = get_kw(&call.args, "name")
                 .map(|v| v.as_str())
                 .transpose()?
@@ -1166,6 +1155,7 @@ pub(crate) fn eval_call_2d(
                 .map(|v| v.as_f64())
                 .transpose()?
                 .unwrap_or(30.0);
+            check_frames(duration, fps)?;
             let looped = get_kw(&call.args, "loop")
                 .map(|v| v.as_bool())
                 .transpose()?
@@ -1201,14 +1191,8 @@ pub(crate) fn eval_call_2d(
             else {
                 return Err("simulate_2d requires a 2D animate() pipeline".into());
             };
-            let substeps = get_kw(&call.args, "substeps")
-                .map(|v| v.as_f64())
-                .transpose()?
-                .unwrap_or(12.0) as usize;
-            let iters = get_kw(&call.args, "iterations")
-                .map(|v| v.as_f64())
-                .transpose()?
-                .unwrap_or(6.0) as usize;
+            let substeps = count_kw(&call.args, "substeps", 12, 1000)?;
+            let iters = count_kw(&call.args, "iterations", 6, 1000)?;
             let damping = get_kw(&call.args, "damping")
                 .map(|v| v.as_f64())
                 .transpose()?
@@ -1933,6 +1917,7 @@ pub(crate) fn eval_call_2d(
                     .map(|v| v.as_f64())
                     .transpose()?
                     .unwrap_or(2.0);
+                check_frames(rl_dur, fps)?;
                 let blend = get_kw(&call.args, "blend")
                     .map(|v| v.as_f64())
                     .transpose()?
@@ -2070,6 +2055,11 @@ pub(crate) fn eval_call_2d(
 
         other => Err(format!("unsupported 2D operator '{other}'")),
     }
+}
+
+/// `expect_rig_2d` for a stage that needs a bone to work on.
+pub(crate) fn rig_with_bones_2d(val: RuntimeVal, op: &str) -> Result<Rig2D, String> {
+    expect_rig_2d(val, op).and_then(|r| if r.links.is_empty() { Err(format!("{op}: the rig has no bones yet")) } else { Ok(r) })
 }
 
 pub(crate) fn expect_rig_2d(val: RuntimeVal, op: &str) -> Result<Rig2D, String> {

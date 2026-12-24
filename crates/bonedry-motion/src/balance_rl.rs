@@ -64,7 +64,19 @@ pub struct PolicyLayer {
 
 impl PolicyMlp {
     pub fn from_json_str(s: &str) -> Result<Self, String> {
-        serde_json::from_str(s).map_err(|e| format!("failed to parse .bdpol.json: {e}"))
+        let policy: Self = serde_json::from_str(s).map_err(|e| format!("failed to parse .bdpol.json: {e}"))?;
+        // `infer` trusts these sizes.
+        let mut width = policy.obs_dim;
+        for (i, l) in policy.layers.iter().enumerate() {
+            if l.in_dim != width || l.in_dim.max(l.out_dim) > 16_384 || l.weights.len() != l.in_dim * l.out_dim {
+                return Err(format!(".bdpol.json layer {i}: {} in, {} out and {} weights do not fit", l.in_dim, l.out_dim, l.weights.len()));
+            }
+            width = l.out_dim;
+        }
+        if policy.layers.is_empty() || width != policy.act_dim {
+            return Err(format!(".bdpol.json: the layers give {width} actions, act_dim says {}", policy.act_dim));
+        }
+        Ok(policy)
     }
 
     pub fn to_json_string(&self) -> Result<String, String> {

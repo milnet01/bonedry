@@ -82,7 +82,8 @@ impl Clip2D {
     pub fn new(name: impl Into<String>, duration: f64, fps: f64, looped: bool) -> Self {
         let fps = fps.max(1.0);
         let duration = duration.max(1.0 / fps);
-        let num_frames = ((duration * fps).round() as usize).max(2) + 1;
+        // Capped, so that a stray duration or fps cannot use up the memory.
+        let num_frames = ((duration * fps).round() as usize).clamp(2, crate::clip::MAX_FRAMES) + 1;
         let dt = duration / ((num_frames - 1) as f64);
         let times = (0..num_frames).map(|i| i as f64 * dt).collect();
         Self {
