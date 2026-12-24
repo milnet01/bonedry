@@ -449,6 +449,9 @@ pub fn mirror_clip_3d(rig: &RigGraph, clip: &Clip, name: impl Into<String>) -> C
     let mirror_quat = |q: Quat| Quat::from_xyzw(-q.x, q.y, -q.z, q.w).normalize();
     out.declared_travel_dir = clip.declared_travel_dir.map(mirror_pos);
     out.declared_facing = clip.declared_facing.map(mirror_pos);
+    if let Some(sim) = &mut out.cloth_sim {
+        (sim.wind, sim.gravity) = (mirror_pos(sim.wind), mirror_pos(sim.gravity));
+    }
 
     let src_by_id: HashMap<LinkId, &LinkTrack> =
         clip.link_tracks.iter().map(|t| (t.link_id, t)).collect();

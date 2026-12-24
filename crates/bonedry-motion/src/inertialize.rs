@@ -82,6 +82,7 @@ pub fn transition_inertial_quintic(
     let fps = clip_b.fps.max(clip_a.fps).max(30.0);
     let total_dur = clip_a.duration + clip_b.duration;
     let mut out = Clip::new(name, total_dur, fps, false);
+    out.cloth_sim = clip_a.cloth_sim.clone().or_else(|| clip_b.cloth_sim.clone());
     let n_out = out.num_frames();
     let split_t = clip_a.duration;
     let dt_probe = (1.0 / fps).min(0.02);

@@ -2,7 +2,7 @@
 
 use crate::engine::{bool_kw, clip_named, count_kw, either, f64_kw, get_kw, get_pos_or_kw, name_at, named, need_at, opt_f64, opt_str, opt_vec2, str_kw, vec2_kw, BoneDryEngine, RuntimeVal, MAX_CLOTH_SIDE};
 use crate::engine_gamedev::{event_of, hitbox_kind, material_kw, new_name, rgba_kw, root_motion_mode, sim_kw, state_machine_of, time_of};
-use crate::engine_2d::{animated_2d, bone_2d, bones_2d, clip_named_2d, expect_rig_2d, hang_cloth_2d, moving_2d, parse_color_rgb, rig_with_bones_2d, Moving2D};
+use crate::engine_2d::{animated_2d, blow_2d, bone_2d, bones_2d, clip_named_2d, expect_rig_2d, hang_cloth_2d, moving_2d, parse_color_rgb, rig_with_bones_2d, Moving2D};
 use bonedry_bind::{
     build_chest_prop_2d, build_rope_2d, build_sign_prop_2d, build_weapon_prop_2d,
 };
@@ -20,7 +20,7 @@ use bonedry_motion::{
     generate_ragdoll_death_2d, generate_run_cycle_2d, generate_strafe_pack_2d,
     generate_swing_attack_2d, mirror_clip_2d, retarget_clip_3d_to_2d,
 };
-use bonedry_solve::{simulate_cloth_2d, ClothSim2DConfig};
+use bonedry_solve::ClothSim2DConfig;
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -193,8 +193,7 @@ pub(crate) fn eval_gamedev_call_2d(
             cfg.gravity = vec2_kw(&call.args, "gravity", cfg.gravity)?;
             cfg.wind = vec2_kw(&call.args, "wind", cfg.wind)?;
             sim_kw(&call.args, &mut cfg.gust_amp, &mut cfg.gust_hz, &mut cfg.substeps, &mut cfg.iterations, &mut cfg.collide_body)?;
-            simulate_cloth_2d(rig, c, &cfg);
-            c.cloth_sim = Some(cfg);
+            blow_2d(rig, c, &cfg);
             Ok(val)
         }
 
@@ -568,14 +567,10 @@ pub(crate) fn eval_gamedev_call_2d(
         }
 
         "state_machine" => {
-            let mut val = engine.finalize_val(input);
-            let RuntimeVal::ClipBuilder2D(m) = &mut val else {
-                return Err("state_machine() requires a 2D clip/pack pipeline".into());
-            };
-            if let Some(c) = &mut m.clip {
-                let clips = c.all_clips().iter().map(|c| (c.name.clone(), c.looped)).collect();
-                c.state_machine = Some(state_machine_of(call, "LocomotionSM2D", clips)?);
-            }
+            let mut val = input;
+            let (_, c) = moving_2d(&mut val, "state_machine()")?;
+            let clips = c.all_clips().iter().map(|c| (c.name.clone(), c.looped)).collect();
+            c.state_machine = Some(state_machine_of(call, "LocomotionSM2D", clips)?);
             Ok(val)
         }
 

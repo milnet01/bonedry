@@ -46,6 +46,25 @@ fn apart_2d(a: &Clip2D, b: &Clip2D) -> f64 {
         .fold(0.0, f64::max)
 }
 
+/// The farthest any point of the capes and the hair of one clip is from its place in the other.
+fn soft_gap(a: &Clip, b: &Clip) -> f64 {
+    let points = |c: &Clip| c.cloth_tracks.iter().flat_map(|t| &t.frames).chain(c.groom_tracks.iter().flat_map(|t| &t.frames)).flatten().copied().collect::<Vec<_>>();
+    let (a, b) = (points(a), points(b));
+    assert!(!a.is_empty() && a.len() == b.len());
+    a.iter().zip(&b).map(|(p, q)| (*p - *q).length()).fold(0.0, f64::max)
+}
+
+fn soft_gap_2d(a: &Clip2D, b: &Clip2D) -> f64 {
+    let points = |c: &Clip2D| c.cloth_tracks.iter().flat_map(|t| &t.frames).flatten().copied().collect::<Vec<_>>();
+    let (a, b) = (points(a), points(b));
+    assert!(!a.is_empty() && a.len() == b.len());
+    a.iter().zip(&b).map(|(p, q)| p.distance(*q)).fold(0.0, f64::max)
+}
+
+const HERO: &str = "hero = biped_rig(\"hero\", res=16, cor=false) | cloth_cape() | groom_curves(guides=4, strands=6)\n";
+
+const WALK: &str = "hero | animate(name=\"walk\", duration=0.6, fps=30, loop=true) | walk_cycle()";
+
 const HERO_2D: &str = "hero = biped_2d(\"hero\") | cloth_cape()\n";
 
 const WALK_2D: &str = "hero | animate(name=\"walk\", duration=0.6, fps=30, loop=true) | walk_cycle()";
@@ -124,6 +143,65 @@ fn a_driven_joint_moves_in_every_clip_of_a_pack() {
 }
 
 #[test]
+fn the_wind_blows_on_in_a_clip_made_from_another() {
+    let wind = "cloth_sim(wind=(1,5,0), gust=0)";
+    let policy = concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples/policies/balance_ppo.bdpol.json");
+    let walker = "hero = humanoid_balance_rig(\"hero\") | cloth_cape()\n";
+    for (rig, before, after) in [
+        (HERO, format!("c = {WALK} | {wind} | ragdoll_death()"), format!("c = {WALK} | ragdoll_death() | {wind}")),
+        (HERO, format!("a = {WALK} | {wind}\nc = transition(\"a\", \"a\")"), format!("a = {WALK}\nc = transition(\"a\", \"a\") | {wind}")),
+        (walker, format!("c = {WALK} | {wind} | policy_blend(\"{policy}\", duration=0.5)"), format!("c = {WALK} | policy_blend(\"{policy}\", duration=0.5) | {wind}")),
+        (HERO, format!("c = {WALK} | {wind} | run_cycle()"), format!("c = {WALK} | run_cycle() | {wind}")),
+    ] {
+        let gap = soft_gap(&solid(&format!("{rig}{before}\n")).1, &solid(&format!("{rig}{after}\n")).1);
+        assert!(gap < 1e-9, "{before}: the cape is {gap:.3} m from where the wind blows it");
+    }
+    let wind = "cloth_sim(wind=(-4,1), gust=0)";
+    for (before, after) in [
+        (format!("c = {WALK_2D} | {wind} | ragdoll_death()"), format!("c = {WALK_2D} | ragdoll_death() | {wind}")),
+        (format!("a = {WALK_2D} | {wind}\nc = transition(\"a\", \"a\")"), format!("a = {WALK_2D}\nc = transition(\"a\", \"a\") | {wind}")),
+        (format!("c = {WALK_2D} | {wind} | run_cycle()"), format!("c = {WALK_2D} | run_cycle() | {wind}")),
+        (format!("c = {WALK_2D} | secondary_chain(bones=[\"cape_0\"], wind=(-4,1)) | look_at((2,1))"), format!("c = {WALK_2D} | look_at((2,1)) | secondary_chain(bones=[\"cape_0\"], wind=(-4,1))")),
+    ] {
+        let gap = soft_gap_2d(&flat(&format!("{HERO_2D}{before}\n")).1, &flat(&format!("{HERO_2D}{after}\n")).1);
+        assert!(gap < 1e-9, "2D, {before}: the cape is {gap:.3} m from where the wind blows it");
+    }
+}
+
+#[test]
+fn the_wind_is_mirrored_and_turned_with_the_figure() {
+    let clip = |stages: &str| solid(&format!("{HERO}c = {WALK} | {stages}\n")).1;
+    let gap = soft_gap(&clip("cloth_sim(wind=(1,5,0), gust=0) | mirror_clip()"), &clip("mirror_clip() | cloth_sim(wind=(1,-5,0), gust=0)"));
+    assert!(gap < 1e-9, "mirrored: {gap:.3} m");
+    let gap = soft_gap(&clip("cloth_sim(wind=(5,0,0), gust=0) | turn(90) | look_at((0,2,1.2))"), &clip("turn(90) | cloth_sim(wind=(0,5,0), gust=0) | look_at((0,2,1.2))"));
+    assert!(gap < 1e-6, "turned: {gap:.3} m");
+    let clip = |stages: &str| flat(&format!("{HERO_2D}c = {WALK_2D} | {stages}\n")).1;
+    let gap = soft_gap_2d(&clip("cloth_sim(wind=(-4,1), gust=0) | mirror_clip()"), &clip("mirror_clip() | cloth_sim(wind=(4,1), gust=0)"));
+    assert!(gap < 1e-9, "mirrored in 2D: {gap:.3} m");
+}
+
+#[test]
+fn a_cape_turned_solid_keeps_its_wind() {
+    let of = |stages: &str| solid(&format!("{HERO_2D}c = {WALK_2D} | {stages} | extrude_3d()\n")).1;
+    let gap = soft_gap(&of("cloth_sim(wind=(-3,0)) | squash_stretch(bones=[\"torso\"])"), &of("squash_stretch(bones=[\"torso\"]) | cloth_sim(wind=(-3,0))"));
+    assert!(gap < 1e-9, "the cape is {gap:.3} m from where the wind blows it");
+    let later = solid(&format!("{HERO_2D}c = {WALK_2D} | cloth_sim(wind=(-3,0), gust=0.25) | extrude_3d()\n")).1.cloth_sim.expect("a later stage hears nothing of the wind");
+    assert_eq!((later.wind.x, later.wind.z, later.gust_amp), (-3.0, 0.0, 0.25));
+}
+
+#[test]
+fn an_empty_animation_is_exported_as_a_clip() {
+    let mut engine = run("r = biped_2d(\"b\") | cloth_cape()\nr | animate(name=\"c\", duration=2, fps=10) | export(out=[\"a.bd2d.json\"])\n").unwrap();
+    let text = String::from_utf8(engine.take_captured_outputs()[0].bytes.clone()).unwrap();
+    let file: serde_json::Value = serde_json::from_str(&text).unwrap();
+    let times = file["clip"]["times"].as_array().map_or(0, Vec::len);
+    assert_eq!(times, 21, "the 2D file has {times} frames");
+    assert_eq!(file["clip"]["cloth_tracks"].as_array().map_or(0, Vec::len), 1, "the cape hangs still in it");
+    let mut engine = run(&format!("{FAN}c = r | animate(name=\"c\", duration=2, fps=10)\nexport(r, c, out=[\"a.glb\"])\n")).unwrap();
+    assert!(String::from_utf8_lossy(&engine.take_captured_outputs()[0].bytes).contains("\"animations\""), "the 3D file has no clip");
+}
+
+#[test]
 fn keyframes_and_joint_moves_outlast_the_next_movement() {
     let key = "keyframe(time=0.3, link=\"head\", angle=140)";
     let start = "hero | animate(name=\"walk\", duration=0.6, fps=30, loop=true)";
@@ -164,4 +242,12 @@ fn a_joint_move_fits_the_clip_it_is_laid_on() {
     let of = |ask: &str| solid(&format!("{FAN}c = r | animate(name=\"w\", duration=1, fps=10, loop=true) | actuate(\"spin\", to=30{ask}) | turntable()\n"));
     let ((rig, plain), (_, asked)) = (of(""), of(", cyclic=false"));
     assert!(apart(&rig, &plain, &asked) > 1e-3);
+}
+
+#[test]
+fn the_wind_reaches_every_clip_of_a_pack() {
+    let pack = solid(&format!("{HERO}a = {WALK}\nc = {WALK} | pack_clips([\"a\"]) | cloth_sim(wind=(0,5,0))\n")).1;
+    assert!(soft_gap(&pack, &pack.packed_clips[0]) < 1e-9);
+    let pack = flat(&format!("{HERO_2D}a = {WALK_2D}\nc = {WALK_2D} | pack_clips([\"a\"]) | cloth_sim(wind=(-4,0))\n")).1;
+    assert!(soft_gap_2d(&pack, &pack.packed_clips[0]) < 1e-9);
 }

@@ -1,3 +1,4 @@
+use crate::engine_gamedev::clip_of;
 use crate::engine_2d::{eval_call_2d, is_2d_call, Moving2D};
 use bonedry_bind::{
     bake_twist_bones, bind_geodesic_voxel, bind_rigid_assembly, build_chest_prop_3d, spread_twist,
@@ -112,7 +113,12 @@ impl Moving {
 
     /// The same figure with a new movement, over which the joint moves are laid again.
     #[inline(never)]
-    pub(crate) fn with(mut self: Box<Self>, clip: Clip) -> RuntimeVal {
+    pub(crate) fn with(mut self: Box<Self>, mut clip: Clip) -> RuntimeVal {
+        if let Some(wind) = self.clip.and_then(|c| c.cloth_sim) {
+            // cloth_sim() counts for the next movement too.
+            clip.packed_clips.iter_mut().for_each(|c| c.cloth_sim = Some(wind.clone()));
+            clip.cloth_sim.get_or_insert(wind);
+        }
         self.name = clip.name.clone();
         self.duration = clip.duration;
         self.fps = clip.fps;
@@ -149,6 +155,11 @@ impl Moving {
         }
     }
 
+    /// A clip in which the figure stands still.
+    fn stand(&self) -> Clip {
+        standing(&self.rig, Clip::new(self.name.clone(), self.duration, self.fps, self.looped))
+    }
+
     #[inline(never)]
     fn finish(&mut self) {
         self.lay(XpbdConfig::default());
@@ -158,14 +169,25 @@ impl Moving {
     }
 }
 
-/// The figure and its movement, for a stage that changes the movement, with every joint move laid.
+/// The figure and its movement, for a stage that changes the movement, with every joint move laid. After animate()
+/// alone the figure stands still.
 #[inline(never)]
 pub(crate) fn moving<'a>(val: &'a mut RuntimeVal, op: &str) -> Result<&'a mut Moving, String> {
     let RuntimeVal::ClipBuilder(m) = val else {
         return Err(format!("{op}() must follow a 3D clip stage"));
     };
     m.finish();
+    if m.clip.is_none() {
+        m.clip = Some(Box::new(m.stand()));
+    }
     Ok(m)
+}
+
+/// `moving` for a stage that needs the figure and its clip only.
+#[inline(never)]
+pub(crate) fn moving_3d<'a>(val: &'a mut RuntimeVal, op: &str) -> Result<(&'a RigGraph, &'a mut Clip), String> {
+    let m = moving(val, op)?;
+    Ok((&*m.rig, m.clip.as_deref_mut().expect("moving() makes a clip")))
 }
 
 /// What animate() began, for a stage that makes a new movement.
@@ -1573,10 +1595,9 @@ impl BoneDryEngine {
                 // Smoothly splice an upstream procedural clip into a live `.bdpol.json` RL policy
                 // using Bollo non-overshooting quintic inertialization + warm-start state handoff.
                 let mut val = input;
-                let Moving { rig, name, fps, clip: Some(proc_clip), .. } = moving(&mut val, "policy_blend")? else {
-                    return Err("policy_blend() must follow an animated/procedural clip".into());
-                };
-                let fps = *fps;
+                let m = moving(&mut val, "policy_blend")?;
+                let (name, fps) = (m.name.clone(), m.fps);
+                let (rig, proc_clip) = clip_of(m, "policy_blend")?;
                 let (policy, balances) = self.read_policy(call, rig, base_dir)?;
 
                 let at_t = f64_kw(&call.args, "at", proc_clip.duration)?.clamp(0.05, proc_clip.duration.max(0.05));
@@ -1604,7 +1625,7 @@ impl BoneDryEngine {
                     let (rl_clip, mut primary_tel) = rollout_rig_policy(rig, &policy, &cfg)?;
                     let mut blended = transition_inertial_quintic(&proc_head, &rl_clip, blend_dur, name.clone());
                     if return_home {
-                        let home = build_rest_hold_clip(rig, 0.9, fps);
+                        let home = standing(rig, Clip::new("home_hold", 0.9, fps.max(10.0), false));
                         blended = transition_inertial_quintic(&blended, &home, blend_dur, name.clone());
                     }
 
@@ -1660,12 +1681,10 @@ impl BoneDryEngine {
 
             "secondary_chain" => {
                 let mut val = input;
-                let Moving { rig, clip, .. } = moving(&mut val, "secondary_chain")?;
+                let (rig, c) = moving_3d(&mut val, "secondary_chain")?;
                 let halflife = f64_kw(&call.args, "halflife", 0.08)?;
                 let ids = need(call, "bones=[...]")?.as_list()?.iter().map(|b| bone(rig, call, b)).collect::<Result<Vec<_>, _>>()?;
-                if let Some(c) = clip {
-                    apply_secondary_chain(rig, c, &ids, halflife);
-                }
+                apply_secondary_chain(rig, c, &ids, halflife);
                 Ok(val)
             }
             "transition" => {
@@ -1745,11 +1764,9 @@ impl BoneDryEngine {
             }
             "smooth" => {
                 let mut val = input;
-                let m = moving(&mut val, "smooth")?;
+                let (_, c) = moving_3d(&mut val, "smooth")?;
                 let halflife = f64_kw(&call.args, "halflife", 0.06)?;
-                if let Some(c) = &mut m.clip {
-                    **c = smooth_clip_spring(c, halflife);
-                }
+                *c = smooth_clip_spring(c, halflife);
                 Ok(val)
             }
             "lint" => {
@@ -1761,9 +1778,14 @@ impl BoneDryEngine {
                 let Some(RuntimeVal::Rig(rig)) = env.get(rname) else {
                     return Err(format!("export(): '{rname}' is not a rig"));
                 };
+                let mut still = None;
                 let clip_opt = match opt_str(get_pos_or_kw(&call.args, 1, "clip"))? {
                     Some(cname) => match env.get(cname) {
-                        Some(RuntimeVal::ClipBuilder(m)) => m.clip.as_deref(),
+                        Some(RuntimeVal::ClipBuilder(m)) => Some(m.clip.as_deref().unwrap_or_else(|| {
+                            let c = still.insert(m.stand());
+                            hang_cloth(&m.rig, c);
+                            c
+                        })),
                         _ => return Err(format!("export(): '{cname}' is not a clip")),
                     },
                     None => None,
@@ -2214,6 +2236,7 @@ fn slice_clip_head(clip: &Clip, duration: f64, fps: f64) -> Clip {
     let dur = duration.clamp(0.05, clip.duration.max(0.05));
     let fps = fps.max(clip.fps).max(10.0);
     let mut out = Clip::new(format!("{}_head", clip.name), dur, fps, false);
+    out.cloth_sim = clip.cloth_sim.clone();
     let n = out.num_frames();
     let mut tracks = Vec::with_capacity(clip.link_tracks.len());
     for tr in &clip.link_tracks {
@@ -2245,8 +2268,8 @@ fn slice_clip_head(clip: &Clip, duration: f64, fps: f64) -> Clip {
     out
 }
 
-fn build_rest_hold_clip(rig: &RigGraph, duration: f64, fps: f64) -> Clip {
-    let mut out = Clip::new("home_hold", duration.max(0.2), fps.max(10.0), false);
+/// `out` with each part at rest all the time.
+fn standing(rig: &RigGraph, mut out: Clip) -> Clip {
     let n = out.num_frames();
     out.link_tracks = rig
         .links

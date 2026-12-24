@@ -150,6 +150,14 @@ pub(crate) fn hang_cloth_2d(rig: &Rig2D, clip: &mut Clip2D) {
     clip.packed_clips.iter_mut().for_each(|c| hang_cloth_2d(rig, c));
 }
 
+/// Move the garments of a clip, and of the clips packed in it, by `cfg` from now on.
+pub(crate) fn blow_2d(rig: &Rig2D, clip: &mut Clip2D, cfg: &ClothSim2DConfig) {
+    clip.cloth_sim = Some(cfg.clone());
+    clip.cloth_tracks.clear();
+    hang_cloth_2d(rig, clip);
+    clip.packed_clips.iter_mut().for_each(|c| blow_2d(rig, c, cfg));
+}
+
 /// A 2D figure, and the movement that a script builds up for it from animate() on.
 #[derive(Debug, Clone)]
 pub(crate) struct Moving2D {
@@ -190,7 +198,12 @@ impl Moving2D {
 
     /// The same figure with a new movement, over which the joint moves, keyframes and draw orders are laid again.
     #[inline(never)]
-    pub(crate) fn with(mut self: Box<Self>, clip: Clip2D) -> RuntimeVal {
+    pub(crate) fn with(mut self: Box<Self>, mut clip: Clip2D) -> RuntimeVal {
+        if let Some(wind) = self.clip.and_then(|c| c.cloth_sim) {
+            // cloth_sim() counts for the next movement too.
+            clip.packed_clips.iter_mut().for_each(|c| c.cloth_sim = Some(wind.clone()));
+            clip.cloth_sim.get_or_insert(wind);
+        }
         self.name = clip.name.clone();
         self.duration = clip.duration;
         self.fps = clip.fps;
@@ -884,6 +897,7 @@ pub(crate) fn eval_call_2d(
                 RuntimeVal::Rig2D(r2) => Ok(RuntimeVal::Rig(extrude_rig_2d_to_3d(&r2, depth))),
                 mut val => {
                     let (rig, c) = moving_2d(&mut val, "extrude_3d()")?;
+                    hang_cloth_2d(rig, c);
                     Ok(Moving::of(Box::new(extrude_rig_2d_to_3d(rig, depth)), extrude_clip_2d_to_3d(rig, c, depth)))
                 }
             }
@@ -1121,15 +1135,7 @@ pub(crate) fn eval_call_2d(
             if !chain.is_empty() {
                 apply_secondary_chain_2d(rig, c, &chain, halflife, gravity, wind);
             } else if legacy_cape_only && !rig.cloths.is_empty() {
-                simulate_cloth_2d(
-                    rig,
-                    c,
-                    &ClothSim2DConfig {
-                        gravity,
-                        wind,
-                        ..ClothSim2DConfig::default()
-                    },
-                );
+                blow_2d(rig, c, &ClothSim2DConfig { gravity, wind, ..ClothSim2DConfig::default() });
             }
             Ok(val)
         }
@@ -1230,7 +1236,11 @@ pub(crate) fn eval_call_2d(
 
         "export" => {
             // Handed on as it was exported, so the strict check and any later stage see the same clip.
-            let done = engine.finalize_val(input);
+            let mut done = input;
+            if let RuntimeVal::ClipBuilder2D(m) = &mut done {
+                m.lay();
+                m.finish();
+            }
             let (rig, clip_opt) = match &done {
                 RuntimeVal::Rig2D(r) => (r, None),
                 RuntimeVal::ClipBuilder2D(m) => (&*m.rig, m.clip.as_deref()),

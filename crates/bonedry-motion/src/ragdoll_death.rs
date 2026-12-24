@@ -26,6 +26,7 @@ pub fn generate_ragdoll_death_3d(
     let trig = trigger_time.clamp(0.0, src_clip.duration);
     let total_dur = (trig + extra_duration.max(0.5)).max(0.6);
     let mut out = Clip::new(name, total_dur, fps, false);
+    out.cloth_sim = src_clip.cloth_sim.clone();
     let nf = out.num_frames();
     let n_links = rig.links.len();
 
@@ -273,6 +274,7 @@ pub fn generate_ragdoll_death_2d(
     let trig = trigger_time.clamp(0.0, src_clip.duration);
     let total_dur = (trig + extra_duration.max(0.5)).max(0.6);
     let mut out = Clip2D::new(name, total_dur, fps, false);
+    out.cloth_sim = src_clip.cloth_sim.clone();
     out.is_physics_sim = true;
     let mut tracks = init_link_tracks_2d(rig, out.num_frames());
 

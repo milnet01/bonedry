@@ -160,6 +160,9 @@ impl Clip {
                 *r = by.rot.mul(*r);
             }
         }
+        if let Some(sim) = &mut self.cloth_sim {
+            (sim.wind, sim.gravity) = (by.transform_dir(sim.wind), by.transform_dir(sim.gravity));
+        }
         for p in self.soft_frames_mut().flatten().flatten() {
             *p = by.transform_point(*p);
         }

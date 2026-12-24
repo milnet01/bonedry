@@ -1,6 +1,6 @@
 //! 3D Cloth, Combat, Traversal, Quadruped, Ragdoll, Synced Duel, Facial, Retarget & State-Machine DSL Dispatch.
 
-use crate::engine::{animated, bone, bool_kw, clip_named, count_kw, either, f64_kw, forward_kw, get_kw, get_pos_or_kw, hang_cloth, moving, name_at, named, need, need_at, opt_bool, opt_f64, opt_str, opt_vec3, rig_with_bones, str_kw, vec3_kw, BoneDryEngine, Moving, RuntimeVal, MAX_CLOTH_SIDE};
+use crate::engine::{animated, bone, bool_kw, clip_named, count_kw, either, f64_kw, forward_kw, get_kw, get_pos_or_kw, hang_cloth, moving, moving_3d, name_at, named, need, need_at, opt_bool, opt_f64, opt_str, opt_vec3, rig_with_bones, str_kw, vec3_kw, BoneDryEngine, Moving, RuntimeVal, MAX_CLOTH_SIDE};
 use bonedry_core::dsl::{Arg, CallExpr, Value};
 use bonedry_core::{
     AnimEvent, Clip, ClothGarment3D, ClothMaterial, GroomCurves3D, HitboxKind, HitboxWindow3D,
@@ -16,7 +16,7 @@ use bonedry_motion::{
     generate_strafe_pack_3d, generate_swing_attack_3d, mirror_clip_3d, retarget_clip_3d,
     CleanMocapConfig,
 };
-use bonedry_solve::{simulate_cloth_3d, simulate_grooms_3d, ClothSim3DConfig};
+use bonedry_solve::ClothSim3DConfig;
 use std::collections::HashMap;
 
 pub(crate) fn is_gamedev_3d_op(name: &str) -> bool {
@@ -217,20 +217,12 @@ impl BoneDryEngine {
 
             "cloth_sim" => {
                 let mut val = input;
-                let Moving { rig, clip, .. } = moving(&mut val, "cloth_sim")?;
+                let (rig, c) = moving_3d(&mut val, "cloth_sim")?;
                 let mut cfg = ClothSim3DConfig::default();
                 cfg.gravity = vec3_kw(&call.args, "gravity", cfg.gravity)?;
                 cfg.wind = vec3_kw(&call.args, "wind", cfg.wind)?;
                 sim_kw(&call.args, &mut cfg.gust_amp, &mut cfg.gust_hz, &mut cfg.substeps, &mut cfg.iterations, &mut cfg.collide_body)?;
-                if let Some(c) = clip {
-                    if !rig.cloths.is_empty() {
-                        simulate_cloth_3d(rig, c, &cfg);
-                    }
-                    if !rig.grooms.is_empty() {
-                        c.groom_tracks = simulate_grooms_3d(rig, c, &cfg);
-                    }
-                    c.cloth_sim = Some(cfg);
-                }
+                blow(rig, c, &cfg);
                 Ok(val)
             }
 
@@ -294,30 +286,27 @@ impl BoneDryEngine {
 
             "root_motion" => {
                 let mut val = input;
-                let Moving { rig, clip, .. } = moving(&mut val, "root_motion")?;
+                let (rig, c) = moving_3d(&mut val, "root_motion")?;
                 let mode = root_motion_mode(call)?;
-                if let Some(c) = clip {
-                    hang_cloth(rig, c);
-                    apply_root_motion_3d(rig, c, mode);
-                }
+                hang_cloth(rig, c);
+                apply_root_motion_3d(rig, c, mode);
                 Ok(val)
             }
 
             "event" => {
                 let mut val = input;
-                let Moving { clip, .. } = moving(&mut val, "event")?;
+                let (_, c) = moving_3d(&mut val, "event")?;
                 let event = event_of(call)?;
-                if let Some(c) = clip {
-                    c.events.push(event);
-                }
+                c.events.push(event);
                 Ok(val)
             }
 
             "tag" => {
                 let mut val = input;
-                let Moving { clip: Some(clip), .. } = moving(&mut val, "tag")? else {
+                if matches!(&val, RuntimeVal::ClipBuilder(m) if m.clip.is_none() && m.actuates.is_empty()) {
                     return Err("tag() must follow a 3D motion stage such as walk_cycle()".into());
-                };
+                }
+                let (_, clip) = moving_3d(&mut val, "tag")?;
                 let tag = name_at(call, 0, "name")?;
                 let from = opt_f64(get_kw(&call.args, "from"))?;
                 let to = opt_f64(get_kw(&call.args, "to"))?;
@@ -337,31 +326,29 @@ impl BoneDryEngine {
 
             "hitbox" => {
                 let mut val = input;
-                let Moving { rig, duration, clip, .. } = moving(&mut val, "hitbox")?;
+                let (rig, c) = moving_3d(&mut val, "hitbox")?;
                 let hb_name = named(call, "hitbox")?.to_string();
                 let bone = either(&call.args, "bone", "parent").map_or(Ok(rig.root), |b| bone(rig, call, b))?;
                 let start_time = opt_f64(either(&call.args, "from", "start"))?
                     .unwrap_or(0.0);
                 let end_time = opt_f64(either(&call.args, "to", "end"))?
-                    .unwrap_or(*duration);
+                    .unwrap_or(c.duration);
                 let local_offset = opt_vec3(either(&call.args, "at", "offset"))?
                     .unwrap_or(Vec3::ZERO)
                     * sc;
                 let radius = f64_kw(&call.args, "radius", 0.20)? * sc;
                 let damage = f64_kw(&call.args, "damage", 20.0)?;
                 let kind = hitbox_kind(call)?;
-                if let Some(c) = clip {
-                    c.hitboxes.push(HitboxWindow3D {
-                        name: hb_name,
-                        kind,
-                        bone,
-                        local_offset,
-                        radius,
-                        start_time,
-                        end_time,
-                        damage,
-                    });
-                }
+                c.hitboxes.push(HitboxWindow3D {
+                    name: hb_name,
+                    kind,
+                    bone,
+                    local_offset,
+                    radius,
+                    start_time,
+                    end_time,
+                    damage,
+                });
                 Ok(val)
             }
 
@@ -392,23 +379,19 @@ impl BoneDryEngine {
 
             "look_at" => {
                 let mut val = input;
-                let Moving { rig, clip, .. } = moving(&mut val, "look_at")?;
+                let (rig, c) = moving_3d(&mut val, "look_at")?;
                 let target = need_at(call, 0, "target=(x,y,z)")?.as_vec3()? * sc;
                 let weight = f64_kw(&call.args, "weight", 1.0)?;
-                if let Some(c) = clip {
-                    apply_look_at_3d(rig, c, target, weight);
-                }
+                apply_look_at_3d(rig, c, target, weight);
                 Ok(val)
             }
 
             "two_hand_grip" => {
                 let mut val = input;
-                let Moving { rig, clip, .. } = moving(&mut val, "two_hand_grip")?;
+                let (rig, c) = moving_3d(&mut val, "two_hand_grip")?;
                 let prop = opt_str(get_pos_or_kw(&call.args, 0, "prop"))?;
                 let arm = str_kw(&call.args, "arm", "left")?;
-                if let Some(c) = clip {
-                    apply_two_hand_grip_3d(rig, c, prop, arm);
-                }
+                apply_two_hand_grip_3d(rig, c, prop, arm);
                 Ok(val)
             }
 
@@ -458,11 +441,9 @@ impl BoneDryEngine {
 
             "state_machine" => {
                 let mut val = input;
-                let Moving { clip, .. } = moving(&mut val, "state_machine")?;
-                if let Some(c) = clip {
-                    let clips = c.all_clips().iter().map(|c| (c.name.clone(), c.looped)).collect();
-                    c.state_machine = Some(state_machine_of(call, "LocomotionSM", clips)?);
-                }
+                let (_, c) = moving_3d(&mut val, "state_machine")?;
+                let clips = c.all_clips().iter().map(|c| (c.name.clone(), c.looped)).collect();
+                c.state_machine = Some(state_machine_of(call, "LocomotionSM", clips)?);
                 Ok(val)
             }
 
@@ -486,21 +467,17 @@ impl BoneDryEngine {
 
             "foot_lock" => {
                 let mut val = input;
-                let Moving { rig, clip, .. } = moving(&mut val, "foot_lock")?;
+                let (rig, c) = moving_3d(&mut val, "foot_lock")?;
                 let thresh = f64_kw(&call.args, "thresh", 0.05)? * sc;
-                if let Some(c) = clip {
-                    apply_foot_lock_3d(rig, c, thresh);
-                }
+                apply_foot_lock_3d(rig, c, thresh);
                 Ok(val)
             }
 
             "polish_motion" => {
                 let mut val = input;
-                let Moving { rig, clip, .. } = moving(&mut val, "polish_motion")?;
+                let (rig, c) = moving_3d(&mut val, "polish_motion")?;
                 let passes = opt_f64(get_pos_or_kw(&call.args, 0, "passes"))?.unwrap_or(4.0) as usize;
-                if let Some(c) = clip {
-                    apply_motion_polish_3d(rig, c, passes);
-                }
+                apply_motion_polish_3d(rig, c, passes);
                 Ok(val)
             }
 
@@ -529,25 +506,21 @@ impl BoneDryEngine {
 
             "blink_cycle" => {
                 let mut val = input;
-                let Moving { clip, .. } = moving(&mut val, "blink_cycle")?;
+                let (_, c) = moving_3d(&mut val, "blink_cycle")?;
                 let interval = f64_kw(&call.args, "interval", 2.6)?;
                 let bdur = f64_kw(&call.args, "duration", 0.18)?;
                 let phase = f64_kw(&call.args, "phase", 0.25)?;
-                if let Some(c) = clip {
-                    apply_blink_cycle_3d(c, interval, bdur, phase);
-                }
+                apply_blink_cycle_3d(c, interval, bdur, phase);
                 Ok(val)
             }
 
             "lip_sync" => {
                 let mut val = input;
-                let Moving { clip, .. } = moving(&mut val, "lip_sync")?;
+                let (_, c) = moving_3d(&mut val, "lip_sync")?;
                 let text = name_at(call, 0, "text=\"...\"")?;
                 let at = f64_kw(&call.args, "at", 0.05)?;
                 let cps = f64_kw(&call.args, "cps", 12.0)?;
-                if let Some(c) = clip {
-                    apply_lip_sync_3d(c, text, at, cps);
-                }
+                apply_lip_sync_3d(c, text, at, cps);
                 Ok(val)
             }
 
@@ -579,19 +552,17 @@ impl BoneDryEngine {
 
             "stepped" => {
                 let mut val = input;
-                let Moving { rig, clip, .. } = moving(&mut val, "stepped")?;
+                let (rig, c) = moving_3d(&mut val, "stepped")?;
                 let target_fps = opt_f64(get_pos_or_kw(&call.args, 0, "fps"))?.unwrap_or(12.0);
                 let keep_root_smooth = bool_kw(&call.args, "keep_root_smooth", true)?;
-                if let Some(c) = clip {
-                    hang_cloth(rig, c);
-                    apply_stepped_3d(rig, c, target_fps, keep_root_smooth);
-                }
+                hang_cloth(rig, c);
+                apply_stepped_3d(rig, c, target_fps, keep_root_smooth);
                 Ok(val)
             }
 
             "squash_stretch" => {
                 let mut val = input;
-                let Moving { rig, clip, .. } = moving(&mut val, "squash_stretch")?;
+                let (rig, c) = moving_3d(&mut val, "squash_stretch")?;
                 let amount = get_kw(&call.args, "amount")
                     .or_else(|| get_pos_or_kw(&call.args, 0, "amount"))
                     .and_then(|v| v.as_f64().ok())
@@ -605,29 +576,25 @@ impl BoneDryEngine {
                         .collect(),
                     _ => Vec::new(),
                 };
-                if let Some(c) = clip {
-                    apply_squash_stretch_3d(rig, c, &bones, amount, at, window);
-                }
+                apply_squash_stretch_3d(rig, c, &bones, amount, at, window);
                 Ok(val)
             }
 
             "hitstop" => {
                 let mut val = input;
-                let Moving { rig, duration, clip, .. } = moving(&mut val, "hitstop")?;
-                let at = opt_f64(get_pos_or_kw(&call.args, 0, "at"))?.unwrap_or(*duration * 0.35);
+                let (rig, c) = moving_3d(&mut val, "hitstop")?;
+                let at = opt_f64(get_pos_or_kw(&call.args, 0, "at"))?.unwrap_or(c.duration * 0.35);
                 let frames = f64_kw(&call.args, "frames", 3.0)?
                     .max(1.0) as usize;
                 let shake = f64_kw(&call.args, "shake", 0.015)? * sc;
-                if let Some(c) = clip {
-                    hang_cloth(rig, c);
-                    apply_hitstop_3d(c, at, frames, shake);
-                }
+                hang_cloth(rig, c);
+                apply_hitstop_3d(c, at, frames, shake);
                 Ok(val)
             }
 
             "jiggle_bone" => {
                 let mut val = input;
-                let Moving { rig, clip, .. } = moving(&mut val, "jiggle_bone")?;
+                let (rig, c) = moving_3d(&mut val, "jiggle_bone")?;
                 let mut bones: Vec<String> = Vec::new();
                 if let Some(b) = get_pos_or_kw(&call.args, 0, "bone") {
                     if let Ok(s) = b.as_str() {
@@ -651,9 +618,7 @@ impl BoneDryEngine {
                 let damping = f64_kw(&call.args, "damping", 5.5)?;
                 let amp = f64_kw(&call.args, "amp", 0.45)?;
                 let gravity = f64_kw(&call.args, "gravity", 0.0)?;
-                if let Some(c) = clip {
-                    apply_jiggle_bone_3d(rig, c, &bones, stiffness, damping, amp, gravity);
-                }
+                apply_jiggle_bone_3d(rig, c, &bones, stiffness, damping, amp, gravity);
                 Ok(val)
             }
 
@@ -705,14 +670,12 @@ impl BoneDryEngine {
 
             "shutter" => {
                 let mut val = input;
-                let Moving { clip, .. } = moving(&mut val, "shutter")?;
+                let (_, c) = moving_3d(&mut val, "shutter")?;
                 let subframes = opt_f64(get_pos_or_kw(&call.args, 0, "subframes"))?.unwrap_or(3.0)
                     .clamp(1.0, 9.0) as usize;
                 let open = f64_kw(&call.args, "open", -0.25)?;
                 let close = f64_kw(&call.args, "close", 0.25)?;
-                if let Some(c) = clip {
-                    c.shutter = Some((subframes, open, close));
-                }
+                c.shutter = Some((subframes, open, close));
                 Ok(val)
             }
             other => Err(format!("unknown 3D gamedev operator '{other}'")),
@@ -723,6 +686,15 @@ impl BoneDryEngine {
 /// The clip of `m` and its figure.
 pub(crate) fn clip_of<'a>(m: &'a Moving, op: &str) -> Result<(&'a Box<RigGraph>, &'a Clip), String> {
     m.clip.as_deref().map(|c| (&m.rig, c)).ok_or_else(|| format!("{op}() must follow a 3D clip stage"))
+}
+
+/// Move the garments and hair of a clip, and of the clips packed in it, by `cfg` from now on.
+fn blow(rig: &RigGraph, clip: &mut Clip, cfg: &ClothSim3DConfig) {
+    clip.cloth_sim = Some(cfg.clone());
+    clip.cloth_tracks.clear();
+    clip.groom_tracks.clear();
+    hang_cloth(rig, clip);
+    clip.packed_clips.iter_mut().for_each(|c| blow(rig, c, cfg));
 }
 
 /// The name of a clip made from another.

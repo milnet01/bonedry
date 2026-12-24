@@ -4,7 +4,7 @@
 //! - `project_rig_3d_to_2d`: projects an existing 3D `RigGraph` onto the `"xz"` or `"xy"` plane as a `Rig2D`.
 
 use bonedry_core::{
-    d2::math::angle_diff, Clip, Clip2D, ClothGarment3D, ClothPin3D, ClothTrack3D, DeformMode, DeformMode2D, EqualityConstraint,
+    d2::math::angle_diff, Clip, Clip2D, ClothGarment3D, ClothPin3D, ClothSim3DConfig, ClothTrack3D, DeformMode, DeformMode2D, EqualityConstraint,
     EqualityConstraint2D, EquippedProp3D, HitboxWindow3D, JointKind, JointTrack, PistonSpec, SkinnedMesh, SmearArc3D, Socket3D, JointKind2D, Link, Link2D, LinkId, LinkTrack, MassProperties,
     MassProps2D, MaterialPbr, Mesh2D, Quat, Rig2D, RigGraph, Rot2, Shape2D, SkinBinding,
     Transform, Transform2D, TriMesh, Vec2, Vec3,
@@ -367,6 +367,16 @@ pub fn extrude_clip_2d_to_3d(rig_2d: &Rig2D, clip_2d: &Clip2D, depth: f64) -> Cl
             ClothTrack3D { garment_name: t.garment_name.clone(), frames }
         })
         .collect();
+    clip.cloth_sim = clip_2d.cloth_sim.as_ref().map(|s| ClothSim3DConfig {
+        gravity: Vec3::new(s.gravity.x, 0.0, s.gravity.y),
+        wind: Vec3::new(s.wind.x, 0.0, s.wind.y),
+        gust_amp: s.gust_amp,
+        gust_hz: s.gust_hz,
+        substeps: s.substeps,
+        iterations: s.iterations,
+        collide_body: s.collide_body,
+        ..ClothSim3DConfig::default()
+    });
     clip.joint_tracks = clip_2d
         .joint_tracks
         .iter()

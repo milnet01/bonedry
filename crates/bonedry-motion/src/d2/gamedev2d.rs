@@ -373,6 +373,9 @@ pub fn mirror_clip_2d(rig: &Rig2D, clip: &Clip2D, name: impl Into<String>) -> Cl
         ev.name = other_side(&ev.name);
     }
     out.declared_speed_mps = clip.declared_speed_mps.map(|v| -v);
+    if let Some(sim) = &mut out.cloth_sim {
+        (sim.wind.x, sim.gravity.x) = (-sim.wind.x, -sim.gravity.x);
+    }
     let twin = |l: LinkId| rig.links.get(l.0).and_then(|link| rig.link_id(&other_side(&link.name))).unwrap_or(l);
     // A place on a bone stays where it is on the bone, as the bone itself is turned over.
     for hit in &mut out.hitboxes {
