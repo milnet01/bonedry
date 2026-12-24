@@ -5,7 +5,7 @@ use crate::engine::{
     vec2_kw, BoneDryEngine, RuntimeVal, MAX_CLOTH_SIDE,
 };
 use crate::engine_2d::{
-    ensure_clip_2d, expect_rig_2d, finalize_clip_builder_2d, hang_cloth_2d, parse_color_rgb, parse_str_list, rig_with_bones_2d,
+    expect_rig_2d, finalize_clip_builder_2d, hang_cloth_2d, moving_2d, parse_color_rgb, parse_str_list, rig_with_bones_2d,
 };
 use bonedry_bind::{
     build_chest_prop_2d, build_rope_2d, build_sign_prop_2d, build_weapon_prop_2d,
@@ -201,22 +201,8 @@ pub(crate) fn eval_gamedev_call_2d(
         }
 
         "cloth_sim" | "cloth_sim_2d" => {
-            let RuntimeVal::ClipBuilder2D {
-                rig,
-                name,
-                duration,
-                fps,
-                looped,
-                mut actuates,
-                ik_tracks,
-                mut keyframes,
-                mut draw_orders,
-                mut clip,
-            } = input
-            else {
-                return Err("cloth_sim() requires a 2D animate() pipeline".into());
-            };
-            ensure_clip_2d(&rig, &name, duration, fps, looped, &mut actuates, &ik_tracks, &mut keyframes, &mut draw_orders, &mut clip);
+            let mut val = input;
+            let (rig, c) = moving_2d(&mut val, "cloth_sim()")?;
             let mut cfg = ClothSim2DConfig {
                 gravity: rig.gravity,
                 ..ClothSim2DConfig::default()
@@ -242,22 +228,9 @@ pub(crate) fn eval_gamedev_call_2d(
             if let Some(cb) = opt_bool(get_kw(&call.args, "collide_body"))? {
                 cfg.collide_body = cb;
             }
-            if let Some(ref mut c) = clip {
-                simulate_cloth_2d(&rig, c, &cfg);
-                c.cloth_sim = Some(cfg);
-            }
-            Ok(RuntimeVal::ClipBuilder2D {
-                rig,
-                name,
-                duration,
-                fps,
-                looped,
-                actuates,
-                ik_tracks,
-                keyframes,
-                draw_orders,
-                clip,
-            })
+            simulate_cloth_2d(rig, c, &cfg);
+            c.cloth_sim = Some(cfg);
+            Ok(val)
         }
 
         "rope_2d" => {
@@ -698,22 +671,8 @@ pub(crate) fn eval_gamedev_call_2d(
         }
 
         "root_motion" => {
-            let RuntimeVal::ClipBuilder2D {
-                rig,
-                name,
-                duration,
-                fps,
-                looped,
-                mut actuates,
-                ik_tracks,
-                mut keyframes,
-                mut draw_orders,
-                mut clip,
-            } = input
-            else {
-                return Err("root_motion() requires a 2D animate() pipeline".into());
-            };
-            ensure_clip_2d(&rig, &name, duration, fps, looped, &mut actuates, &ik_tracks, &mut keyframes, &mut draw_orders, &mut clip);
+            let mut val = input;
+            let (rig, c) = moving_2d(&mut val, "root_motion()")?;
             let mode = match opt_str(get_pos_or_kw(&call.args, 0, "mode"))?
             {
                 None | Some("extract") => RootMotionMode::Extract,
@@ -721,41 +680,14 @@ pub(crate) fn eval_gamedev_call_2d(
                 Some("none") => RootMotionMode::None,
                 Some(o) => return Err(format!("invalid root_motion mode '{o}'")),
             };
-            if let Some(ref mut c) = clip {
-                hang_cloth_2d(&rig, c);
-                apply_root_motion_2d(&rig, c, mode);
-            }
-            Ok(RuntimeVal::ClipBuilder2D {
-                rig,
-                name,
-                duration,
-                fps,
-                looped,
-                actuates,
-                ik_tracks,
-                keyframes,
-                draw_orders,
-                clip,
-            })
+            hang_cloth_2d(rig, c);
+            apply_root_motion_2d(rig, c, mode);
+            Ok(val)
         }
 
         "event" => {
-            let RuntimeVal::ClipBuilder2D {
-                rig,
-                name,
-                duration,
-                fps,
-                looped,
-                mut actuates,
-                ik_tracks,
-                mut keyframes,
-                mut draw_orders,
-                mut clip,
-            } = input
-            else {
-                return Err("event() requires a 2D animate() pipeline".into());
-            };
-            ensure_clip_2d(&rig, &name, duration, fps, looped, &mut actuates, &ik_tracks, &mut keyframes, &mut draw_orders, &mut clip);
+            let mut val = input;
+            let (_, c) = moving_2d(&mut val, "event()")?;
             let time = get_kw(&call.args, "at")
                 .or_else(|| get_kw(&call.args, "time"))
                 .ok_or("event() requires at=<seconds>")?
@@ -767,44 +699,17 @@ pub(crate) fn eval_gamedev_call_2d(
             let value = get_kw(&call.args, "value")
                 .map(|v| v.as_str().map(ToOwned::to_owned))
                 .transpose()?;
-            if let Some(ref mut c) = clip {
-                c.events.push(AnimEvent {
-                    time,
-                    name: ev_name,
-                    value,
-                });
-            }
-            Ok(RuntimeVal::ClipBuilder2D {
-                rig,
-                name,
-                duration,
-                fps,
-                looped,
-                actuates,
-                ik_tracks,
-                keyframes,
-                draw_orders,
-                clip,
-            })
+            c.events.push(AnimEvent {
+                time,
+                name: ev_name,
+                value,
+            });
+            Ok(val)
         }
 
         "hitbox" => {
-            let RuntimeVal::ClipBuilder2D {
-                rig,
-                name,
-                duration,
-                fps,
-                looped,
-                mut actuates,
-                ik_tracks,
-                mut keyframes,
-                mut draw_orders,
-                mut clip,
-            } = input
-            else {
-                return Err("hitbox() requires a 2D animate() pipeline".into());
-            };
-            ensure_clip_2d(&rig, &name, duration, fps, looped, &mut actuates, &ik_tracks, &mut keyframes, &mut draw_orders, &mut clip);
+            let mut val = input;
+            let (rig, c) = moving_2d(&mut val, "hitbox()")?;
             let hb_name = opt_str(get_pos_or_kw(&call.args, 0, "name"))?.unwrap_or("hitbox")
                 .to_string();
             let bone_name = opt_str(get_kw(&call.args, "bone").or_else(|| get_kw(&call.args, "parent")))?
@@ -816,7 +721,7 @@ pub(crate) fn eval_gamedev_call_2d(
             let start_time = opt_f64(get_kw(&call.args, "from").or_else(|| get_kw(&call.args, "start")))?
                 .unwrap_or(0.0);
             let end_time = opt_f64(get_kw(&call.args, "to").or_else(|| get_kw(&call.args, "end")))?
-                .unwrap_or(duration);
+                .unwrap_or(c.duration);
             let local_offset = opt_vec2(get_kw(&call.args, "at").or_else(|| get_kw(&call.args, "offset")))?
                 .unwrap_or(Vec2::ZERO)
                 * sc;
@@ -829,49 +734,22 @@ pub(crate) fn eval_gamedev_call_2d(
                 Some("iframe") | Some("i_frame") | Some("invuln") => HitboxKind::IFrame,
                 Some(o) => return Err(format!("invalid hitbox kind '{o}'")),
             };
-            if let Some(ref mut c) = clip {
-                c.hitboxes.push(HitboxWindow2D {
-                    name: hb_name,
-                    kind,
-                    bone,
-                    local_offset,
-                    radius,
-                    start_time,
-                    end_time,
-                    damage,
-                });
-            }
-            Ok(RuntimeVal::ClipBuilder2D {
-                rig,
-                name,
-                duration,
-                fps,
-                looped,
-                actuates,
-                ik_tracks,
-                keyframes,
-                draw_orders,
-                clip,
-            })
+            c.hitboxes.push(HitboxWindow2D {
+                name: hb_name,
+                kind,
+                bone,
+                local_offset,
+                radius,
+                start_time,
+                end_time,
+                damage,
+            });
+            Ok(val)
         }
 
         "swap_slot" => {
-            let RuntimeVal::ClipBuilder2D {
-                rig,
-                name,
-                duration,
-                fps,
-                looped,
-                mut actuates,
-                ik_tracks,
-                mut keyframes,
-                mut draw_orders,
-                mut clip,
-            } = input
-            else {
-                return Err("swap_slot() requires a 2D animate() pipeline".into());
-            };
-            ensure_clip_2d(&rig, &name, duration, fps, looped, &mut actuates, &ik_tracks, &mut keyframes, &mut draw_orders, &mut clip);
+            let mut val = input;
+            let (_, c) = moving_2d(&mut val, "swap_slot()")?;
             let time = get_kw(&call.args, "at")
                 .or_else(|| get_kw(&call.args, "time"))
                 .ok_or("swap_slot() requires at=<seconds>")?
@@ -885,25 +763,12 @@ pub(crate) fn eval_gamedev_call_2d(
                 .map(|v| v.as_str().map(ToOwned::to_owned))
                 .transpose()?
                 .unwrap_or_default();
-            if let Some(ref mut c) = clip {
-                c.slot_swaps.push(SlotSwap2D {
-                    time,
-                    slot,
-                    attachment,
-                });
-            }
-            Ok(RuntimeVal::ClipBuilder2D {
-                rig,
-                name,
-                duration,
-                fps,
-                looped,
-                actuates,
-                ik_tracks,
-                keyframes,
-                draw_orders,
-                clip,
-            })
+            c.slot_swaps.push(SlotSwap2D {
+                time,
+                slot,
+                attachment,
+            });
+            Ok(val)
         }
 
         "pack_clips" => {
@@ -960,78 +825,24 @@ pub(crate) fn eval_gamedev_call_2d(
         }
 
         "look_at" => {
-            let RuntimeVal::ClipBuilder2D {
-                rig,
-                name,
-                duration,
-                fps,
-                looped,
-                mut actuates,
-                ik_tracks,
-                mut keyframes,
-                mut draw_orders,
-                mut clip,
-            } = input
-            else {
-                return Err("look_at() requires a 2D animate() pipeline".into());
-            };
-            ensure_clip_2d(&rig, &name, duration, fps, looped, &mut actuates, &ik_tracks, &mut keyframes, &mut draw_orders, &mut clip);
+            let mut val = input;
+            let (rig, c) = moving_2d(&mut val, "look_at()")?;
             let target = get_pos_or_kw(&call.args, 0, "target")
                 .ok_or("look_at() requires target=(x,y)")?
                 .as_vec2()?
                 * sc;
             let weight = f64_kw(&call.args, "weight", 1.0)?;
-            if let Some(ref mut c) = clip {
-                apply_look_at_2d(&rig, c, target, weight);
-            }
-            Ok(RuntimeVal::ClipBuilder2D {
-                rig,
-                name,
-                duration,
-                fps,
-                looped,
-                actuates,
-                ik_tracks,
-                keyframes,
-                draw_orders,
-                clip,
-            })
+            apply_look_at_2d(rig, c, target, weight);
+            Ok(val)
         }
 
         "two_hand_grip" => {
-            let RuntimeVal::ClipBuilder2D {
-                rig,
-                name,
-                duration,
-                fps,
-                looped,
-                mut actuates,
-                ik_tracks,
-                mut keyframes,
-                mut draw_orders,
-                mut clip,
-            } = input
-            else {
-                return Err("two_hand_grip() requires a 2D animate() pipeline".into());
-            };
-            ensure_clip_2d(&rig, &name, duration, fps, looped, &mut actuates, &ik_tracks, &mut keyframes, &mut draw_orders, &mut clip);
+            let mut val = input;
+            let (rig, c) = moving_2d(&mut val, "two_hand_grip()")?;
             let prop = opt_str(get_pos_or_kw(&call.args, 0, "prop"))?;
             let arm = str_kw(&call.args, "arm", "left")?;
-            if let Some(ref mut c) = clip {
-                apply_two_hand_grip_2d(&rig, c, prop, arm);
-            }
-            Ok(RuntimeVal::ClipBuilder2D {
-                rig,
-                name,
-                duration,
-                fps,
-                looped,
-                actuates,
-                ik_tracks,
-                keyframes,
-                draw_orders,
-                clip,
-            })
+            apply_two_hand_grip_2d(rig, c, prop, arm);
+            Ok(val)
         }
 
         "jump_arc" => {
@@ -1287,74 +1098,20 @@ pub(crate) fn eval_gamedev_call_2d(
         }
 
         "foot_lock" => {
-            let RuntimeVal::ClipBuilder2D {
-                rig,
-                name,
-                duration,
-                fps,
-                looped,
-                mut actuates,
-                ik_tracks,
-                mut keyframes,
-                mut draw_orders,
-                mut clip,
-            } = input
-            else {
-                return Err("foot_lock() requires a 2D animate() pipeline".into());
-            };
-            ensure_clip_2d(&rig, &name, duration, fps, looped, &mut actuates, &ik_tracks, &mut keyframes, &mut draw_orders, &mut clip);
+            let mut val = input;
+            let (rig, c) = moving_2d(&mut val, "foot_lock()")?;
             let thresh = f64_kw(&call.args, "thresh", 0.05)?
                 * sc;
-            if let Some(ref mut c) = clip {
-                apply_foot_lock_2d(&rig, c, thresh);
-            }
-            Ok(RuntimeVal::ClipBuilder2D {
-                rig,
-                name,
-                duration,
-                fps,
-                looped,
-                actuates,
-                ik_tracks,
-                keyframes,
-                draw_orders,
-                clip,
-            })
+            apply_foot_lock_2d(rig, c, thresh);
+            Ok(val)
         }
 
         "polish_motion" => {
-            let RuntimeVal::ClipBuilder2D {
-                rig,
-                name,
-                duration,
-                fps,
-                looped,
-                mut actuates,
-                ik_tracks,
-                mut keyframes,
-                mut draw_orders,
-                mut clip,
-            } = input
-            else {
-                return Err("polish_motion() requires a 2D animate() pipeline".into());
-            };
-            ensure_clip_2d(&rig, &name, duration, fps, looped, &mut actuates, &ik_tracks, &mut keyframes, &mut draw_orders, &mut clip);
+            let mut val = input;
+            let (rig, c) = moving_2d(&mut val, "polish_motion()")?;
             let passes = opt_f64(get_pos_or_kw(&call.args, 0, "passes"))?.unwrap_or(4.0) as usize;
-            if let Some(ref mut c) = clip {
-                apply_motion_polish_2d(&rig, c, passes);
-            }
-            Ok(RuntimeVal::ClipBuilder2D {
-                rig,
-                name,
-                duration,
-                fps,
-                looped,
-                actuates,
-                ik_tracks,
-                keyframes,
-                draw_orders,
-                clip,
-            })
+            apply_motion_polish_2d(rig, c, passes);
+            Ok(val)
         }
 
         "ragdoll_death" => {
@@ -1432,175 +1189,53 @@ pub(crate) fn eval_gamedev_call_2d(
         }
 
         "blink_cycle" => {
-            let RuntimeVal::ClipBuilder2D {
-                rig,
-                name,
-                duration,
-                fps,
-                looped,
-                mut actuates,
-                ik_tracks,
-                mut keyframes,
-                mut draw_orders,
-                mut clip,
-            } = input
-            else {
-                return Err("blink_cycle() requires a 2D animate() pipeline".into());
-            };
-            ensure_clip_2d(&rig, &name, duration, fps, looped, &mut actuates, &ik_tracks, &mut keyframes, &mut draw_orders, &mut clip);
+            let mut val = input;
+            let (_, c) = moving_2d(&mut val, "blink_cycle()")?;
             let interval = f64_kw(&call.args, "interval", 2.6)?;
             let bdur = f64_kw(&call.args, "duration", 0.18)?;
             let phase = f64_kw(&call.args, "phase", 0.25)?;
-            if let Some(ref mut c) = clip {
-                apply_blink_cycle_2d(c, interval, bdur, phase);
-            }
-            Ok(RuntimeVal::ClipBuilder2D {
-                rig,
-                name,
-                duration,
-                fps,
-                looped,
-                actuates,
-                ik_tracks,
-                keyframes,
-                draw_orders,
-                clip,
-            })
+            apply_blink_cycle_2d(c, interval, bdur, phase);
+            Ok(val)
         }
 
         "lip_sync" => {
-            let RuntimeVal::ClipBuilder2D {
-                rig,
-                name,
-                duration,
-                fps,
-                looped,
-                mut actuates,
-                ik_tracks,
-                mut keyframes,
-                mut draw_orders,
-                mut clip,
-            } = input
-            else {
-                return Err("lip_sync() requires a 2D animate() pipeline".into());
-            };
-            ensure_clip_2d(&rig, &name, duration, fps, looped, &mut actuates, &ik_tracks, &mut keyframes, &mut draw_orders, &mut clip);
+            let mut val = input;
+            let (_, c) = moving_2d(&mut val, "lip_sync()")?;
             let text = get_pos_or_kw(&call.args, 0, "text")
                 .ok_or("lip_sync() requires text=\"...\"")?
                 .as_str()?;
             let at = f64_kw(&call.args, "at", 0.05)?;
             let cps = f64_kw(&call.args, "cps", 12.0)?;
-            if let Some(ref mut c) = clip {
-                apply_lip_sync_2d(c, text, at, cps);
-            }
-            Ok(RuntimeVal::ClipBuilder2D {
-                rig,
-                name,
-                duration,
-                fps,
-                looped,
-                actuates,
-                ik_tracks,
-                keyframes,
-                draw_orders,
-                clip,
-            })
+            apply_lip_sync_2d(c, text, at, cps);
+            Ok(val)
         }
 
         "stepped" => {
-            let RuntimeVal::ClipBuilder2D {
-                rig,
-                name,
-                duration,
-                fps,
-                looped,
-                mut actuates,
-                ik_tracks,
-                mut keyframes,
-                mut draw_orders,
-                mut clip,
-            } = input
-            else {
-                return Err("stepped() requires a 2D animate() pipeline".into());
-            };
-            ensure_clip_2d(&rig, &name, duration, fps, looped, &mut actuates, &ik_tracks, &mut keyframes, &mut draw_orders, &mut clip);
+            let mut val = input;
+            let (rig, c) = moving_2d(&mut val, "stepped()")?;
             let target_fps = opt_f64(get_pos_or_kw(&call.args, 0, "fps"))?.unwrap_or(12.0);
             let keep_root_smooth = bool_kw(&call.args, "keep_root_smooth", true)?;
-            if let Some(ref mut c) = clip {
-                hang_cloth_2d(&rig, c);
-                apply_stepped_2d(&rig, c, target_fps, keep_root_smooth);
-            }
-            Ok(RuntimeVal::ClipBuilder2D {
-                rig,
-                name,
-                duration,
-                fps,
-                looped,
-                actuates,
-                ik_tracks,
-                keyframes,
-                draw_orders,
-                clip,
-            })
+            hang_cloth_2d(rig, c);
+            apply_stepped_2d(rig, c, target_fps, keep_root_smooth);
+            Ok(val)
         }
 
         "hitstop" => {
-            let RuntimeVal::ClipBuilder2D {
-                rig,
-                name,
-                duration,
-                fps,
-                looped,
-                mut actuates,
-                ik_tracks,
-                mut keyframes,
-                mut draw_orders,
-                mut clip,
-            } = input
-            else {
-                return Err("hitstop() requires a 2D animate() pipeline".into());
-            };
-            ensure_clip_2d(&rig, &name, duration, fps, looped, &mut actuates, &ik_tracks, &mut keyframes, &mut draw_orders, &mut clip);
-            let at = opt_f64(get_pos_or_kw(&call.args, 0, "at"))?.unwrap_or(duration * 0.35);
+            let mut val = input;
+            let (rig, c) = moving_2d(&mut val, "hitstop()")?;
+            let at = opt_f64(get_pos_or_kw(&call.args, 0, "at"))?.unwrap_or(c.duration * 0.35);
             let frames = f64_kw(&call.args, "frames", 3.0)?
                 .max(1.0) as usize;
             let shake = f64_kw(&call.args, "shake", 0.015)?
                 * sc;
-            if let Some(ref mut c) = clip {
-                hang_cloth_2d(&rig, c);
-                apply_hitstop_2d(c, at, frames, shake);
-            }
-            Ok(RuntimeVal::ClipBuilder2D {
-                rig,
-                name,
-                duration,
-                fps,
-                looped,
-                actuates,
-                ik_tracks,
-                keyframes,
-                draw_orders,
-                clip,
-            })
+            hang_cloth_2d(rig, c);
+            apply_hitstop_2d(c, at, frames, shake);
+            Ok(val)
         }
 
         "jiggle_bone" => {
-            let RuntimeVal::ClipBuilder2D {
-                rig,
-                name,
-                duration,
-                fps,
-                looped,
-                mut actuates,
-                ik_tracks,
-                mut keyframes,
-                mut draw_orders,
-                mut clip,
-            } = input
-            else {
-                return Err("jiggle_bone() requires a 2D animate() pipeline".into());
-            };
-            ensure_clip_2d(&rig, &name, duration, fps, looped, &mut actuates, &ik_tracks, &mut keyframes, &mut draw_orders, &mut clip);
+            let mut val = input;
+            let (rig, c) = moving_2d(&mut val, "jiggle_bone()")?;
             let mut bones: Vec<String> = Vec::new();
             if let Some(b) = get_pos_or_kw(&call.args, 0, "bone") {
                 if let Ok(s) = b.as_str() {
@@ -1624,21 +1259,8 @@ pub(crate) fn eval_gamedev_call_2d(
             let damping = f64_kw(&call.args, "damping", 5.5)?;
             let amp = f64_kw(&call.args, "amp", 0.45)?;
             let gravity = f64_kw(&call.args, "gravity", 0.0)?;
-            if let Some(ref mut c) = clip {
-                apply_jiggle_bone_2d(&rig, c, &bones, stiffness, damping, amp, gravity);
-            }
-            Ok(RuntimeVal::ClipBuilder2D {
-                rig,
-                name,
-                duration,
-                fps,
-                looped,
-                actuates,
-                ik_tracks,
-                keyframes,
-                draw_orders,
-                clip,
-            })
+            apply_jiggle_bone_2d(rig, c, &bones, stiffness, damping, amp, gravity);
+            Ok(val)
         }
         other => Err(format!("unknown 2D gamedev operator '{other}'")),
     }
