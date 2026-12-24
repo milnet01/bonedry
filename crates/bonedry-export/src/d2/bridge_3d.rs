@@ -4,7 +4,7 @@
 //! - `project_rig_3d_to_2d`: projects an existing 3D `RigGraph` onto the `"xz"` or `"xy"` plane as a `Rig2D`.
 
 use bonedry_core::{
-    Clip, Clip2D, JointKind, JointKind2D, Link, Link2D, LinkId, LinkTrack, MassProperties,
+    d2::math::angle_diff, Clip, Clip2D, EqualityConstraint, EqualityConstraint2D, JointKind, JointKind2D, Link, Link2D, LinkId, LinkTrack, MassProperties,
     MassProps2D, MaterialPbr, Mesh2D, Quat, Rig2D, RigGraph, Rot2, Shape2D, SkinBinding,
     Transform, Transform2D, TriMesh, Vec2, Vec3,
 };
@@ -198,22 +198,36 @@ pub fn project_rig_3d_to_2d(rig_3d: &RigGraph, plane: &str) -> Rig2D {
     rig.root = rig_3d.root;
     rig.gravity = if use_xy { Vec2::ZERO } else { Vec2::new(0.0, -9.81) };
 
+    // The way the picture turns counter-clockwise: about -Y seen from the front, about +Z seen from above.
+    let eye = if use_xy { Vec3::Z } else { -Vec3::Y };
+
     for l in &rig_3d.links {
         let pos2 = proj_pt(l.rest_world.pos);
-        // Extract planar rotation from local +X axis projection
-        let x_dir = proj_pt(l.rest_world.transform_dir(Vec3::X));
-        let rot2 = if x_dir.length_sq() > 1e-8 {
-            Rot2::from_angle(x_dir.angle())
-        } else {
-            Rot2::IDENTITY
+        let tail = l.bone_tail_local.map(|t| proj_pt(l.rest_world.transform_point(t)) - pos2);
+        // A 2D bone runs along its own X. A part, or a bone that points at the eye, turns with its X or Z axis,
+        // whichever the picture shows.
+        let x_dir = proj_pt(l.rest_world.rot.rotate_vec3(Vec3::X));
+        let z_dir = proj_pt(l.rest_world.rot.rotate_vec3(Vec3::Z));
+        let angle = match tail {
+            Some(t) if t.length() > 0.02 => t.angle(),
+            _ if x_dir.length() > 0.5 => x_dir.angle(),
+            _ if z_dir.length() > 0.5 => z_dir.angle() - std::f64::consts::FRAC_PI_2,
+            _ => 0.0,
         };
-        let rest2 = Transform2D::from_pos_rot(pos2, rot2);
+        let rest2 = Transform2D::from_pos_rot(pos2, Rot2::from_angle(angle));
+        let to_flat = rest2.inverse();
+        let local = |p: Vec3| to_flat.transform_point(proj_pt(l.rest_world.transform_point(p)));
 
         let (mesh2, colliders) = if let Some(ref m3) = l.mesh {
-            let bb = m3.aabb();
-            let lo = proj_pt(bb.min);
-            let hi = proj_pt(bb.max);
-            let sz = (hi - lo).abs().max(Vec2::splat(0.01));
+            let mut lo = Vec2::splat(f64::INFINITY);
+            let mut hi = Vec2::splat(f64::NEG_INFINITY);
+            for p in m3.positions.iter().map(|&p| local(p)) {
+                (lo, hi) = (lo.min(p), hi.max(p));
+            }
+            if m3.positions.is_empty() {
+                (lo, hi) = (Vec2::ZERO, Vec2::ZERO);
+            }
+            let sz = (hi - lo).max(Vec2::splat(0.01));
             let center = (lo + hi) * 0.5;
             let c = m3.material.base_color;
             let m2 = Mesh2D::make_rect(&l.name, sz.x, sz.y)
@@ -225,7 +239,7 @@ pub fn project_rig_3d_to_2d(rig_3d: &RigGraph, plane: &str) -> Rig2D {
             (None, Vec::new())
         };
 
-        let bone_len = l.bone_tail_local.map(|t| proj_pt(t).length().max(0.02));
+        let bone_len = tail.map(|t| t.length().max(0.02));
         rig.links.push(Link2D {
             id: l.id,
             name: l.name.clone(),
@@ -238,7 +252,7 @@ pub fn project_rig_3d_to_2d(rig_3d: &RigGraph, plane: &str) -> Rig2D {
                 mass: l.inertial.mass,
                 area: l.inertial.volume.powf(2.0 / 3.0).max(1e-4),
                 density: 100.0,
-                com_local: proj_pt(l.inertial.com_local),
+                com_local: local(l.inertial.com_local),
                 inertia_z: l.inertial.diag_inertia.y.max(1e-4),
                 max_radius_from_com: l.inertial.max_radius_from_com,
             },
@@ -251,26 +265,73 @@ pub fn project_rig_3d_to_2d(rig_3d: &RigGraph, plane: &str) -> Rig2D {
         });
     }
 
+    // +1 for a joint that turns the picture's way, -1 for the other.
+    let mut turns = Vec::with_capacity(rig_3d.joints.len());
     for j in &rig_3d.joints {
-        let anchor_w3 = rig_3d.links[j.parent.0].rest_world.transform_point(j.anchor_parent);
-        let anchor_w2 = proj_pt(anchor_w3);
+        let parent = rig_3d.links[j.parent.0].rest_world;
+        let anchor_w2 = proj_pt(parent.transform_point(j.anchor_parent));
+        let mut turn = 1.0;
         let (kind2, axis2) = match j.kind {
             JointKind::Fixed => (JointKind2D::Fixed, Vec2::X),
-            JointKind::Hinge { range, .. } => (JointKind2D::Revolute { range }, Vec2::X),
+            JointKind::Hinge { axis, range } => {
+                let facing = parent.rot.rotate_vec3(axis).normalize_or_zero().dot(eye);
+                turn = facing.signum();
+                let range = range.map(|(lo, hi)| if turn < 0.0 { (-hi, -lo) } else { (lo, hi) });
+                // A hinge seen edge-on swings toward the eye, which the picture cannot show.
+                (if facing.abs() < 0.5 { JointKind2D::Fixed } else { JointKind2D::Revolute { range } }, Vec2::X)
+            }
             JointKind::Slider { axis, range } => {
-                let aw = proj_pt(rig_3d.links[j.parent.0].rest_world.transform_dir(axis))
-                    .normalize_or_zero();
-                let aw = if aw.length_sq() < 0.5 { Vec2::X } else { aw };
-                (JointKind2D::Prismatic { axis: aw, range }, aw)
+                let along = proj_pt(parent.rot.rotate_vec3(axis).normalize_or_zero());
+                let kind = if along.length() < 0.5 { JointKind2D::Fixed } else { JointKind2D::Prismatic { axis: along, range } };
+                (kind, along)
             }
             JointKind::Ball { swing_limit, .. } => {
                 let range = swing_limit.map(|s| (-s, s));
                 (JointKind2D::Revolute { range }, Vec2::X)
             }
         };
+        turns.push(turn);
         rig.add_joint_world(&j.name, j.parent, j.child, kind2, anchor_w2, axis2, j.damping);
     }
 
-    let _ = LinkId(0);
+    let flat: Vec<Transform2D> = rig.links.iter().map(|l| l.rest_world).collect();
+    let pin = |l: LinkId, p: Vec3| flat[l.0].inverse().transform_point(proj_pt(rig_3d.links[l.0].rest_world.transform_point(p)));
+    for e in &rig_3d.equalities {
+        rig.equalities.push(match e.clone() {
+            EqualityConstraint::Connect { name, link_a, anchor_a, link_b, anchor_b, compliance } => EqualityConstraint2D::PinConnect {
+                name, link_a, anchor_a: pin(link_a, anchor_a), link_b, anchor_b: pin(link_b, anchor_b), compliance,
+            },
+            EqualityConstraint::Weld { name, link_a, anchor_a, link_b, anchor_b, compliance, .. } => EqualityConstraint2D::WeldConnect {
+                name,
+                link_a,
+                anchor_a: pin(link_a, anchor_a),
+                link_b,
+                anchor_b: pin(link_b, anchor_b),
+                rel_angle: angle_diff(flat[link_a.0].rot.angle(), flat[link_b.0].rot.angle()),
+                compliance,
+            },
+            EqualityConstraint::GearCouple { name, master_joint, slave_joint, ratio, phase_offset, compliance } => EqualityConstraint2D::GearCouple {
+                name,
+                master_joint,
+                slave_joint,
+                ratio: ratio * turns[master_joint.0] * turns[slave_joint.0],
+                phase_offset: phase_offset * turns[slave_joint.0],
+                compliance,
+            },
+        });
+    }
+    for p in &rig_3d.pistons {
+        rig.equalities.push(EqualityConstraint2D::Piston {
+            name: p.name.clone(),
+            base_link: p.base_link,
+            base_anchor: pin(p.base_link, p.base_anchor),
+            target_link: p.target_link,
+            target_anchor: pin(p.target_link, p.target_anchor),
+            cylinder_link: p.cylinder_link,
+            rod_link: p.rod_link,
+            stroke_range: p.stroke_range,
+            compliance: p.compliance,
+        });
+    }
     rig
 }
