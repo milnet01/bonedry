@@ -203,6 +203,20 @@ fn pins_apart_belong_to_the_joint_check() {
     }
 }
 
+/// A cup with an open top is not a solid: a part inside it, nearest to its wall, still meets the bottom.
+#[test]
+fn a_part_that_slides_down_inside_a_cup_meets_its_bottom() {
+    let mut cup = TriMesh::make_box("cup", 1.0, 1.0, 1.0);
+    let high = |t: &[u32; 3]| t.iter().all(|&i| cup.positions[i as usize].z > 0.0);
+    let sides: Vec<[u32; 3]> = cup.indices.iter().copied().filter(|t| !high(t)).collect();
+    cup.indices = sides;
+    let at = |z: f64| Transform::from_pos(Vec3::new(0.44, 0.0, z));
+    let rig = pair(cup, TriMesh::make_box("b", 0.1, 0.1, 0.1), at(0.3).pos);
+    let rep = check_swept_collisions(&rig, &moves(&[at(0.3), at(-0.6)]), 1e-4);
+    assert_eq!(rep.collisions.len(), 1, "{:?}", rep.issues);
+    assert!(check_swept_collisions(&rig, &moves(&[at(0.3), at(-0.4)]), 1e-4).is_clean());
+}
+
 /// Swung and twisted at once, a ball joint is measured by its twist alone, whichever way it swings.
 #[test]
 fn a_twist_at_its_limit_passes_however_far_the_joint_swings() {

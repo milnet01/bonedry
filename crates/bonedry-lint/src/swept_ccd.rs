@@ -85,19 +85,37 @@ struct Hit {
     normal: Vec3,
 }
 
-/// True when no point of the mesh lies in front of one of its triangles.
-fn is_convex(mesh: &TriMesh) -> bool {
-    let tol = 1e-6 * mesh.aabb().extents().length();
-    mesh.indices.iter().all(|t| {
-        let [a, b, c] = t.map(|i| mesh.positions[i as usize]);
-        let n = (b - a).cross(c - a).normalize_or_zero();
-        mesh.positions.iter().all(|&p| (p - a).dot(n) <= tol)
-    })
+/// How much of the view from `p` the mesh fills, in steradians: a closed one all of it from inside, and none from outside.
+fn solid_angle(mesh: &TriMesh, p: Vec3) -> f64 {
+    let of = |t: &[u32; 3]| {
+        let [a, b, c] = t.map(|i| mesh.positions[i as usize] - p);
+        let (la, lb, lc) = (a.length(), b.length(), c.length());
+        2.0 * a.dot(b.cross(c)).atan2(la * lb * lc + a.dot(b) * lc + b.dot(c) * la + c.dot(a) * lb)
+    };
+    mesh.indices.iter().map(of).sum()
 }
 
-/// A point of `inner`, in the world, when it lies within the closed mesh `outer`.
+/// True when the mesh has no hole. By how it looks from a point outside, off every line of symmetry, so that a surface
+/// cut into pieces that meet is closed too.
+fn is_closed(mesh: &TriMesh) -> bool {
+    let around = mesh.aabb();
+    let beside = around.max + Vec3::new(0.37, 0.53, 0.71) * around.diagonal();
+    solid_angle(mesh, beside).abs() < 1e-6
+}
+
+/// True for a closed mesh with no point in front of one of its triangles.
+fn is_convex(mesh: &TriMesh, bvh: &MeshBvh) -> bool {
+    let tol = 1e-6 * mesh.aabb().extents().length();
+    is_closed(mesh)
+        && mesh.indices.iter().all(|t| {
+            let [a, b, c] = t.map(|i| mesh.positions[i as usize]);
+            !bvh.reaches_beyond(mesh, a, (b - a).cross(c - a).normalize_or_zero(), tol)
+        })
+}
+
+/// A point of `inner`, in the world, when it lies within `outer`, which has no inside unless it is closed.
 ///
-/// The two surfaces must be apart; then one point speaks for all. By the solid angle that `outer` fills around it.
+/// The two surfaces must be apart; then one point speaks for all.
 fn point_inside(inner: &TriMesh, tf_in: &Transform, outer: &TriMesh, tf_out: &Transform) -> Option<Vec3> {
     let point = tf_in.transform_point(*inner.positions.first()?);
     let p = tf_out.inverse_rigid().transform_point(point);
@@ -105,13 +123,7 @@ fn point_inside(inner: &TriMesh, tf_in: &Transform, outer: &TriMesh, tf_out: &Tr
     if p.max(around.min) != p || p.min(around.max) != p {
         return None;
     }
-    let mut angle = 0.0;
-    for t in &outer.indices {
-        let [a, b, c] = t.map(|i| outer.positions[i as usize] - p);
-        let (la, lb, lc) = (a.length(), b.length(), c.length());
-        angle += 2.0 * a.dot(b.cross(c)).atan2(la * lb * lc + a.dot(b) * lc + b.dot(c) * la + c.dot(a) * lb);
-    }
-    (angle.abs() > 2.0 * PI).then_some(point)
+    (solid_angle(outer, p).abs() > 2.0 * PI && is_closed(outer)).then_some(point)
 }
 
 /// Steps with the exact bound before a pair that only grazes is sampled instead.
@@ -198,7 +210,8 @@ pub fn check_swept_collisions(rig: &RigGraph, clip: &Clip, eps_tol: f64) -> Lint
                     .map(|h| CcdShape { mesh: h, bvh: MeshBvh::build(h), convex: true })
                     .collect()
             } else if let Some(ref m) = l.mesh {
-                vec![CcdShape { mesh: m, bvh: MeshBvh::build(m), convex: is_convex(m) }]
+                let bvh = MeshBvh::build(m);
+                vec![CcdShape { mesh: m, convex: is_convex(m, &bvh), bvh }]
             } else {
                 Vec::new()
             }

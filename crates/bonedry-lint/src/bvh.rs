@@ -48,6 +48,26 @@ impl MeshBvh {
         Self { nodes, tri_order }
     }
 
+    /// True when a corner of a triangle of `mesh` lies more than `by` in front of the plane through `at`.
+    pub fn reaches_beyond(&self, mesh: &TriMesh, at: Vec3, normal: Vec3, by: f64) -> bool {
+        let beyond = |p: Vec3| (p - at).dot(normal) > by;
+        let mut stack = if self.nodes.is_empty() { Vec::new() } else { vec![0] };
+        while let Some(i) = stack.pop() {
+            let node = &self.nodes[i];
+            let (lo, hi) = (node.aabb.min, node.aabb.max);
+            let far = |n: f64, lo: f64, hi: f64| if n > 0.0 { hi } else { lo };
+            if !beyond(Vec3::new(far(normal.x, lo.x, hi.x), far(normal.y, lo.y, hi.y), far(normal.z, lo.z, hi.z))) {
+                continue;
+            }
+            if node.tri_count == 0 {
+                stack.extend([node.left, node.right]);
+            } else if self.tri_order[node.tri_start..][..node.tri_count].iter().any(|&t| mesh.indices[t].iter().any(|&v| beyond(mesh.positions[v as usize]))) {
+                return true;
+            }
+        }
+        false
+    }
+
     fn build_rec(
         nodes: &mut Vec<BvhNode>,
         order: &mut [usize],
