@@ -1,6 +1,7 @@
 //! 2D skeletal skinning: Geodesic 2D Grid Binding (2D GVB), Harmonic Laplace Binding,
 //! and 2D LBS / Dual-Complex / Le & Hodgins (2016) Optimal Center-of-Rotation deformation.
 
+use crate::cor::weight_similarity;
 use bonedry_core::d2::point_segment_distance;
 use bonedry_core::{DeformMode2D, LinkId, Mesh2D, Rig2D, Rot2, SkinnedMesh2D, Transform2D, Vec2};
 use std::cmp::Ordering;
@@ -404,48 +405,35 @@ pub fn compute_cor_centers_2d(
     weights: &[[f32; 4]],
 ) -> Vec<Vec2> {
     let n_verts = mesh.positions.len();
-    let sigma2 = 0.1 * 0.1;
 
-    // Precompute triangle centroids, areas, and average weights
+    // Centre, area and mean weights of each triangle
     let mut tri_info: Vec<(Vec2, f64, [u16; 4], [f32; 4])> = Vec::with_capacity(mesh.indices.len());
-    for &[i0, i1, i2] in &mesh.indices {
-        let a = mesh.positions[i0 as usize];
-        let b = mesh.positions[i1 as usize];
-        let c = mesh.positions[i2 as usize];
+    for tri in &mesh.indices {
+        let [a, b, c] = tri.map(|i| mesh.positions[i as usize]);
         let area = 0.5 * (b - a).cross(c - a).abs();
         if area < 1e-12 {
             continue;
         }
-        let centroid = (a + b + c) / 3.0;
-        tri_info.push((centroid, area, joints[i0 as usize], weights[i0 as usize]));
-    }
-
-    let similarity = |ja: [u16; 4], wa: [f32; 4], jb: [u16; 4], wb: [f32; 4]| -> f64 {
-        let mut s = 0.0f64;
-        for p in 0..4 {
-            let w1 = wa[p] as f64;
-            if w1 < 1e-6 {
-                continue;
-            }
-            for q in 0..4 {
-                let w2 = wb[q] as f64;
-                if w2 < 1e-6 || ja[p] == jb[q] {
-                    continue;
+        let mut mean: Vec<f64> = Vec::new();
+        for i in tri.map(|i| i as usize) {
+            for (&joint, &w) in joints[i].iter().zip(&weights[i]) {
+                let joint = usize::from(joint);
+                if mean.len() <= joint {
+                    mean.resize(joint + 1, 0.0);
                 }
-                let wp = w1 * w2;
-                let diff = w1 - w2;
-                s += wp * (-(diff * diff) / sigma2).exp();
+                mean[joint] += f64::from(w);
             }
         }
-        s
-    };
+        let (tj, tw) = prune_top4_weights(&mean);
+        tri_info.push(((a + b + c) / 3.0, area, tj, tw));
+    }
 
     let mut cors = Vec::with_capacity(n_verts);
     for vi in 0..n_verts {
         let mut num = Vec2::ZERO;
         let mut den = 0.0f64;
         for &(c, area, tj, tw) in &tri_info {
-            let sim = similarity(joints[vi], weights[vi], tj, tw);
+            let sim = weight_similarity(&joints[vi], &weights[vi], &tj, &tw);
             if sim > 1e-9 {
                 let coeff = sim * area;
                 num += c * coeff;
@@ -510,7 +498,28 @@ pub fn deform_lbs_2d(
     out
 }
 
-/// 2D rigid-rotation blending (2D analog of Dual-Quaternion Skinning using unit complex numbers).
+/// The bones of a vertex, with their weights.
+fn influences<'a>(joints: &'a [u16; 4], weights: &'a [f32; 4], skin_tfs: &'a [Transform2D]) -> impl Iterator<Item = (f64, &'a Transform2D)> {
+    joints
+        .iter()
+        .zip(weights)
+        .filter(|&(_, &w)| w > 0.0)
+        .map(|(&j, &w)| (f64::from(w), &skin_tfs[usize::from(j).min(skin_tfs.len() - 1)]))
+}
+
+/// Each bone's turn as a unit complex number of half its angle, which is the 2D quaternion, with its sign on the side
+/// of the first bone, so that a blend goes the short way round. The bones of a vertex come heaviest first.
+fn half_turns<'a>(bones: impl Iterator<Item = (f64, &'a Transform2D)>) -> impl Iterator<Item = (f64, &'a Transform2D, Rot2)> {
+    let mut first: Option<Rot2> = None;
+    bones.map(move |(w, tf)| {
+        let half = Rot2::from_angle(0.5 * tf.rot.angle());
+        let first = *first.get_or_insert(half);
+        let same_side = half.c * first.c + half.s * first.s >= 0.0;
+        (w, tf, if same_side { half } else { Rot2 { c: -half.c, s: -half.s } })
+    })
+}
+
+/// 2D rigid-motion blending: the 2D form of dual quaternion skinning.
 #[must_use]
 pub fn deform_dual_complex_2d(
     rest_positions: &[Vec2],
@@ -520,32 +529,17 @@ pub fn deform_dual_complex_2d(
 ) -> Vec<Vec2> {
     let mut out = Vec::with_capacity(rest_positions.len());
     for (vi, &p) in rest_positions.iter().enumerate() {
-        let mut c_acc = 0.0;
-        let mut s_acc = 0.0;
-        let mut t_acc = Vec2::ZERO;
-        let mut scale_acc = Vec2::ZERO;
-        let mut ref_r: Option<Rot2> = None;
-        for k in 0..4 {
-            let w = weights[vi][k] as f64;
-            if w <= 0.0 {
-                continue;
-            }
-            let tf = &skin_tfs[(joints[vi][k] as usize).min(skin_tfs.len() - 1)];
-            let mut r = tf.rot;
-            if let Some(rr) = ref_r {
-                if r.c * rr.c + r.s * rr.s < 0.0 {
-                    r = Rot2 { c: -r.c, s: -r.s };
-                }
-            } else {
-                ref_r = Some(r);
-            }
-            c_acc += w * r.c;
-            s_acc += w * r.s;
-            t_acc += tf.pos * w;
-            scale_acc += tf.scale * w;
+        let mut turn = Rot2 { c: 0.0, s: 0.0 };
+        let mut shift = Vec2::ZERO;
+        for (w, tf, half) in half_turns(influences(&joints[vi], &weights[vi], skin_tfs)) {
+            turn.c += w * half.c;
+            turn.s += w * half.s;
+            // The rigid motion that takes this vertex where the bone takes it, scale and shear included.
+            shift += half.unrotate(tf.transform_point(p) - tf.rot.rotate(p)) * w;
         }
-        let rot = Rot2 { c: c_acc, s: s_acc }.normalize();
-        out.push(t_acc + rot.rotate(p.comp_mul(scale_acc)));
+        let size_sq = turn.c * turn.c + turn.s * turn.s;
+        let half = turn.normalize();
+        out.push(half.mul(half).rotate(p) + turn.rotate(shift) / size_sq.max(1e-12));
     }
     out
 }
@@ -562,32 +556,18 @@ pub fn deform_cor_2d(
     let mut out = Vec::with_capacity(rest_positions.len());
     for (vi, &p) in rest_positions.iter().enumerate() {
         let cor = cor_centers[vi];
-        let mut c_acc = 0.0;
-        let mut s_acc = 0.0;
+        let mut turn = Rot2 { c: 0.0, s: 0.0 };
         let mut cor_world = Vec2::ZERO;
-        let mut scale_acc = Vec2::ZERO;
-        let mut ref_r: Option<Rot2> = None;
-        for k in 0..4 {
-            let w = weights[vi][k] as f64;
-            if w <= 0.0 {
-                continue;
-            }
-            let tf = &skin_tfs[(joints[vi][k] as usize).min(skin_tfs.len() - 1)];
-            let mut r = tf.rot;
-            if let Some(rr) = ref_r {
-                if r.c * rr.c + r.s * rr.s < 0.0 {
-                    r = Rot2 { c: -r.c, s: -r.s };
-                }
-            } else {
-                ref_r = Some(r);
-            }
-            c_acc += w * r.c;
-            s_acc += w * r.s;
+        // From the centre to the vertex, as each bone scales and shears it, before any turn.
+        let mut arm = Vec2::ZERO;
+        for (w, tf, half) in half_turns(influences(&joints[vi], &weights[vi], skin_tfs)) {
+            turn.c += w * half.c;
+            turn.s += w * half.s;
             cor_world += tf.transform_point(cor) * w;
-            scale_acc += tf.scale * w;
+            arm += tf.rot.unrotate(tf.linear_mat2().mul_vec2(p - cor)) * w;
         }
-        let rot = Rot2 { c: c_acc, s: s_acc }.normalize();
-        out.push(cor_world + rot.rotate((p - cor).comp_mul(scale_acc)));
+        let half = turn.normalize();
+        out.push(cor_world + half.mul(half).rotate(arm));
     }
     out
 }
