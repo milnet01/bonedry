@@ -1,6 +1,6 @@
 use crate::engine_2d::{eval_call_2d, finalize_clip_builder_2d, is_2d_call};
 use bonedry_bind::{
-    bake_twist_bones, bind_geodesic_voxel, bind_rigid_assembly, build_chest_prop_3d,
+    bake_twist_bones, bind_geodesic_voxel, bind_rigid_assembly, build_chest_prop_3d, spread_twist,
     build_door_prop_3d, build_quadruped_rig_3d, build_rootcause_tree_rig, build_rope_3d,
     build_standard_biped_rig, build_weapon_prop_3d, recompute_rig_inertia, refine_skin, GvbConfig,
     PartInput, RefineConfig, RefineMethod,
@@ -536,6 +536,7 @@ impl BoneDryEngine {
                     None
                 };
                 if let Some(ref mut c) = final_clip {
+                    spread_twist(&rig, c);
                     if !rig.cloths.is_empty() && c.cloth_tracks.is_empty() {
                         simulate_cloth_3d(&rig, c, &ClothSim3DConfig::default());
                     }

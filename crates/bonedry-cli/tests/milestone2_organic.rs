@@ -4,7 +4,7 @@ use bonedry_bind::{
 };
 use bonedry_cli::BoneDryEngine;
 use bonedry_core::{
-    Axis, Clip, DeformMode, LinkTrack, Quat, RigGraph, Transform, TriMesh, Vec3,
+    Axis, Clip, DeformMode, LinkId, LinkTrack, Quat, RigGraph, Transform, TriMesh, Vec3,
 };
 use bonedry_export::export_glb_bytes;
 use bonedry_lint::{lint_rig_and_clip, LintConfig};
@@ -143,6 +143,49 @@ fn gvb_cor_eliminates_lbs_candy_wrapper_and_twist_bake_fixes_lbs() {
         assert!(ang > prev_ang + 0.1, "twist bone angles should increase along limb");
         prev_ang = ang;
     }
+}
+
+/// Twist bones rest where the limb rests and share its twist, in every clip of a pack, whichever way the
+/// figure faces, and when they were made before the clip (BONEDRY-0047).
+#[test]
+fn twist_bones_move_in_every_packed_clip() {
+    let mut rig = RigGraph::new("arm");
+    let upper = rig.add_bone_world("upper", None, Vec3::ZERO, Vec3::X, None);
+    let lower = rig.add_bone_world("lower", Some(upper), Vec3::X, Vec3::X * 2.0, None);
+    let mut clip = Clip::new("twist", 1.0, 10.0, false);
+    let n = clip.num_frames();
+    let track = |id: LinkId, turn: f64| {
+        let rest = rig.links[id.0].rest_world;
+        let at = |k: usize| Quat::from_axis_angle(Vec3::X, turn * k as f64 / (n - 1) as f64).mul(rest.rot);
+        LinkTrack { link_id: id, link_name: rig.links[id.0].name.clone(), positions: vec![rest.pos; n], rotations: (0..n).map(at).collect(), scales: vec![Vec3::ONE; n] }
+    };
+    clip.link_tracks = vec![track(upper, 0.0), track(lower, 1.5)];
+    clip.packed_clips.push(clip.clone());
+    let quarter = Transform::from_pos_rot(Vec3::ZERO, Quat::from_axis_angle(Vec3::Z, -std::f64::consts::FRAC_PI_2));
+    rig.turn(&quarter);
+    clip.turn(&quarter);
+
+    let spec = TwistBakeSpec { limb_link: lower, count: 2 };
+    let ids = bake_twist_bones(&mut rig, Some(&mut clip), &spec).unwrap();
+    for c in [&clip, &clip.packed_clips[0]] {
+        for (id, share) in ids.iter().zip([0.5, 1.0]) {
+            let turned = |k: usize| c.link_tracks.iter().find(|t| t.link_id == *id).unwrap().rotations[k].angle_between(rig.links[id.0].rest_world.rot);
+            assert!(turned(0) < 1e-6, "{id:?} is {} rad off its rest", turned(0));
+            assert!((turned(n - 1) - share * 1.0).abs() < 1e-6, "{id:?} turned {} rad", turned(n - 1));
+        }
+    }
+    assert_eq!(bake_twist_bones(&mut rig, Some(&mut clip), &spec).unwrap(), ids, "a second bake adds no bones");
+
+    let mut engine = BoneDryEngine::new_in_memory();
+    let script = "c = biped_rig(\"hero\", res=16, cor=false) | bake_twist_bones(limb=\"upper_arm_R\") | animate(duration=1, fps=30) | swing_attack()";
+    engine.eval_script(script, false, &[], None).unwrap();
+    let (rig, clip) = (engine.store.current.rig.as_deref().unwrap(), &engine.store.current.clips["c"]);
+    let from_rest = |name: &str, k: usize| {
+        let id = rig.link_id(name).unwrap().0;
+        clip.link_tracks[id].rotations[k].mul(rig.links[id].rest_world.rot.conjugate())
+    };
+    let spread = (0..clip.num_frames()).map(|k| from_rest("upper_arm_R_twist_1", k).angle_between(from_rest("upper_arm_R_twist_2", k)));
+    assert!(spread.fold(0.0, f64::max) > 0.01, "both twist bones move as one");
 }
 
 #[test]

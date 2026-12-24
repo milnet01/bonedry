@@ -38,4 +38,4 @@ pub use skin_metrics::{
 };
 pub use skin_refine::{refine_skin, RefineConfig, RefineMethod, RefineReport};
 pub use tree::build_rootcause_tree_rig;
-pub use twist::{bake_twist_bones, TwistBakeSpec};
+pub use twist::{bake_twist_bones, spread_twist, TwistBakeSpec};

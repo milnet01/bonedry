@@ -1,4 +1,4 @@
-use bonedry_core::{Clip, LinkId, LinkTrack, Quat, RigGraph, Transform, Vec3};
+use bonedry_core::{Clip, LinkId, LinkTrack, Quat, RigGraph};
 
 #[derive(Debug, Clone)]
 pub struct TwistBakeSpec {
@@ -10,6 +10,7 @@ pub struct TwistBakeSpec {
 /// Automatically insert `K` twist bones along `limb_link` using exact Swing-Twist quaternion
 /// decomposition (`Quat::swing_twist`), updating both `SkinnedMesh` weights and an optional `Clip`
 /// so LBS-only engines (Three.js, Godot, Unity, UE5) eliminate candy-wrapper twist collapse.
+/// A limb that has its twist bones already keeps them.
 pub fn bake_twist_bones(
     rig: &mut RigGraph,
     clip: Option<&mut Clip>,
@@ -20,19 +21,19 @@ pub fn bake_twist_bones(
         return Err("invalid limb_link for twist baking".into());
     }
 
+    let made = twist_bones(rig, spec.limb_link);
+    if !made.is_empty() {
+        if let Some(c) = clip {
+            spread_twist(rig, c);
+        }
+        return Ok(made);
+    }
+
     let (head_w, tail_w) = rig.bone_segment_world(spec.limb_link);
     let limb_vec = tail_w - head_w;
     let limb_len = limb_vec.length().max(1e-5);
     let limb_dir_w = limb_vec / limb_len;
     let limb_name = rig.links[spec.limb_link.0].name.clone();
-    let limb_rest = rig.links[spec.limb_link.0].rest_world;
-
-    // Find parent link of `limb_link` (if any) so twist is measured relative to parent!
-    let parent_link = rig
-        .joints
-        .iter()
-        .find(|j| j.child == spec.limb_link && !j.is_loop_closure)
-        .map(|j| j.parent);
 
     // 1. Insert K twist bone links along the limb segment
     let mut twist_ids = Vec::with_capacity(k);
@@ -84,72 +85,69 @@ pub fn bake_twist_bones(
         }
     }
 
-    // 3. If a Clip is provided, bake exact fractional Swing-Twist rotations onto each twist bone track!
     if let Some(c) = clip {
-        let n_frames = c.num_frames();
-        let limb_axis_local = limb_rest
-            .inverse_rigid()
-            .transform_dir(limb_dir_w)
-            .normalize_or_zero();
-
-        let parent_rest_rot = parent_link
-            .map(|pid| rig.links[pid.0].rest_world.rot)
-            .unwrap_or(Quat::IDENTITY);
-        let rest_rel = parent_rest_rot.conjugate().mul(limb_rest.rot).normalize();
-
-        let mut new_tracks: Vec<LinkTrack> = twist_ids
-            .iter()
-            .map(|&tid| LinkTrack {
-                link_id: tid,
-                link_name: rig.links[tid.0].name.clone(),
-                positions: Vec::with_capacity(n_frames),
-                rotations: Vec::with_capacity(n_frames),
-                scales: vec![Vec3::ONE; n_frames],
-            })
-            .collect();
-
-        for fi in 0..n_frames {
-            let t = c.times[fi];
-            let limb_tf = c
-                .sample_link_pose(spec.limb_link, t)
-                .unwrap_or(limb_rest);
-            let parent_rot = parent_link
-                .and_then(|pid| c.sample_link_pose(pid, t))
-                .map(|tf| tf.rot)
-                .unwrap_or(parent_rest_rot);
-
-            // Local rotation delta of `limb_link` relative to its rest pose in parent frame
-            let cur_rel = parent_rot.conjugate().mul(limb_tf.rot).normalize();
-            let delta_local = rest_rel.conjugate().mul(cur_rel).normalize();
-            let (q_swing, q_twist) = delta_local.swing_twist(limb_axis_local);
-            let twist_vec = q_twist.log_so3();
-
-            for (idx, &tid) in twist_ids.iter().enumerate() {
-                let frac = ((idx + 1) as f64) / ((k + 1) as f64);
-                let q_partial_twist = Quat::exp_so3(twist_vec * frac);
-                let twist_world_rot = parent_rot
-                    .mul(rest_rel)
-                    .mul(q_swing)
-                    .mul(q_partial_twist)
-                    .normalize();
-                let rel_offset = limb_rest.inverse_rigid().transform_point(rig.links[tid.0].rest_world.pos);
-                let pos_w = limb_tf.transform_point(rel_offset);
-
-                let tr = &mut new_tracks[idx];
-                let aligned_rot = if let Some(&prev) = tr.rotations.last() {
-                    twist_world_rot.align_hemisphere(prev)
-                } else {
-                    twist_world_rot
-                };
-                tr.positions.push(pos_w);
-                tr.rotations.push(aligned_rot);
-            }
-        }
-
-        // Preserve any existing tracks & append twist bone tracks
-        let _ = Transform::IDENTITY;
-        c.link_tracks.extend(new_tracks);
+        spread_twist(rig, c);
     }
-
     Ok(twist_ids)
+}
+
+/// The twist bones of `limb`, from its head to its tail.
+fn twist_bones(rig: &RigGraph, limb: LinkId) -> Vec<LinkId> {
+    let prefix = format!("{}_twist_", rig.links[limb.0].name);
+    let made = |id: &LinkId| rig.links[id.0].tags.iter().any(|t| t == "twist") && rig.links[id.0].name.starts_with(&prefix);
+    rig.joints.iter().filter(|j| j.parent == limb).map(|j| j.child).filter(made).collect()
+}
+
+/// Give every twist bone its share of its limb's twist, in `clip` and its packed clips. The poses of the
+/// other bones decide the result, so it can run again after they change.
+pub fn spread_twist(rig: &RigGraph, clip: &mut Clip) {
+    for limb in &rig.links {
+        let bones = twist_bones(rig, limb.id);
+        if !bones.is_empty() {
+            spread_limb_twist(rig, clip, limb.id, &bones);
+        }
+    }
+    for c in &mut clip.packed_clips {
+        spread_twist(rig, c);
+    }
+}
+
+fn spread_limb_twist(rig: &RigGraph, clip: &mut Clip, limb: LinkId, bones: &[LinkId]) {
+    let limb_rest = rig.links[limb.0].rest_world;
+    let (head, tail) = rig.bone_segment_world(limb);
+    let axis = limb_rest.inverse_rigid().transform_dir(tail - head).normalize_or_zero();
+    // Twist is measured against the parent.
+    let parent = rig.joints.iter().find(|j| j.child == limb && !j.is_loop_closure).map(|j| j.parent);
+    let parent_rest = parent.map_or(Quat::IDENTITY, |p| rig.links[p.0].rest_world.rot);
+    let rest_rel = parent_rest.conjugate().mul(limb_rest.rot).normalize();
+
+    let n = clip.num_frames();
+    let mut tracks: Vec<LinkTrack> = bones
+        .iter()
+        .map(|&id| LinkTrack {
+            link_id: id,
+            link_name: rig.links[id.0].name.clone(),
+            positions: Vec::with_capacity(n),
+            rotations: Vec::with_capacity(n),
+            scales: Vec::with_capacity(n),
+        })
+        .collect();
+    for &t in &clip.times {
+        let limb_now = clip.sample_link_pose(limb, t).unwrap_or(limb_rest);
+        let parent_now = parent.and_then(|p| clip.sample_link_pose(p, t)).map_or(parent_rest, |tf| tf.rot);
+        let unturned = parent_now.mul(rest_rel);
+        let (swing, twist) = unturned.conjugate().mul(limb_now.rot).normalize().swing_twist(axis);
+        for (i, tr) in tracks.iter_mut().enumerate() {
+            let share = (i + 1) as f64 / (bones.len() + 1) as f64;
+            // As a twist bone sits on its limb at rest.
+            let on_limb = limb_rest.inverse_rigid().compose(&rig.links[tr.link_id.0].rest_world);
+            let part = Quat::exp_so3(twist.log_so3() * share);
+            let rot = unturned.mul(swing).mul(part).mul(on_limb.rot).normalize();
+            tr.positions.push(limb_now.transform_point(on_limb.pos));
+            tr.rotations.push(tr.rotations.last().map_or(rot, |&prev| rot.align_hemisphere(prev)));
+            tr.scales.push(limb_now.scale);
+        }
+    }
+    clip.link_tracks.retain(|t| !bones.contains(&t.link_id));
+    clip.link_tracks.extend(tracks);
 }
