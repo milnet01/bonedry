@@ -16,7 +16,9 @@ fn e2e_2d_all_examples_strict_and_all_exporters() {
         let code = std::fs::read_to_string(example_dir.join(fname))
             .unwrap_or_else(|e| panic!("failed to read {fname}: {e}"));
         let mut eng = BoneDryEngine::new_in_memory();
-        let outs = vec![
+        // The buggy has only wheels, which the training environment does not move.
+        let trains = fname != "2d_car_suspension.bd";
+        let mut outs = vec![
             PathBuf::from("out.png"),
             PathBuf::from("out.spritesheet.png"),
             PathBuf::from("out.svg"),
@@ -25,9 +27,11 @@ fn e2e_2d_all_examples_strict_and_all_exporters() {
             PathBuf::from("out.spine.json"),
             PathBuf::from("out.godot2d.tscn"),
             PathBuf::from("out.unity2d.json"),
-            PathBuf::from("out.puffer2d.py"),
             PathBuf::from("out.glb"),
         ];
+        if trains {
+            outs.push(PathBuf::from("out.puffer2d.py"));
+        }
         let eval_res = eng
             .eval_script(&code, true, &outs, Some(&example_dir))
             .unwrap_or_else(|e| panic!("{fname} failed strict eval: {e}"));
@@ -35,8 +39,8 @@ fn e2e_2d_all_examples_strict_and_all_exporters() {
         assert!(eval_res.clip_frames.unwrap_or(0) > 10, "{fname} produced too few frames");
 
         let arts = eng.take_captured_outputs();
-        // 10 requested + 1 companion .atlas.json = 11 artifacts!
-        assert_eq!(arts.len(), 11, "{fname}: expected 11 artifacts, got {}", arts.len());
+        // Those requested + 1 companion .atlas.json
+        assert_eq!(arts.len(), outs.len() + 1, "{fname}: expected {} artifacts, got {}", outs.len() + 1, arts.len());
 
         let find_art = |suffix: &str| {
             arts.iter()
@@ -75,8 +79,10 @@ fn e2e_2d_all_examples_strict_and_all_exporters() {
         assert_eq!(u2d["engine"], "Unity2D");
 
         // Validate PufferLib 2D .puffer2d.py
-        let p2d = std::str::from_utf8(&find_art("out.puffer2d.py").bytes).unwrap();
-        assert!(p2d.contains("class BoneDry2DPufferEnv") && p2d.contains("bonedry_puffer_rig2d_new"));
+        if trains {
+            let p2d = std::str::from_utf8(&find_art("out.puffer2d.py").bytes).unwrap();
+            assert!(p2d.contains("class BoneDry2DPufferEnv") && p2d.contains("bonedry_puffer_rig2d_new"));
+        }
 
         // Validate 2D -> 3D .glb magic header ("glTF")
         let glb = find_art("out.glb");

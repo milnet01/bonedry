@@ -167,7 +167,7 @@ impl RigRlSpec {
                 kind,
                 anchor_parent: j.anchor_parent.to_array(),
                 anchor_child: j.anchor_child.to_array(),
-                axis_parent: turning_axis(j).normalize_or_zero().to_array(),
+                axis_parent: turning_axis(rig, j).normalize_or_zero().to_array(),
                 rest_rel_rot: [
                     j.rest_rel_rot.x,
                     j.rest_rel_rot.y,
@@ -739,10 +739,21 @@ pub fn extract_joint_state_from_clip(
 
 /// The axis that training turns a joint about, in the frame of its parent.
 ///
-/// A ball joint has one motor here. It swings the limb: its own axis runs along the limb, and turning about that
-/// moves nothing but the limb's own twist.
-fn turning_axis(j: &Joint) -> Vec3 {
-    if let JointKind::Ball { .. } = j.kind { j.ref_parent } else { j.axis_parent }
+/// A ball joint has one motor here, which has to swing the limb: a turn about the limb's own line would only twist it.
+/// So the axis is the figure's side-to-side line, made square to the limb, or the upright one for a limb that runs
+/// sideways itself. The joint's stored axis cannot tell: it runs along the limb in one rig and across it in another.
+fn turning_axis(rig: &RigGraph, j: &Joint) -> Vec3 {
+    if !matches!(j.kind, JointKind::Ball { .. }) {
+        return j.axis_parent;
+    }
+    let limb = &rig.links[j.child.0];
+    let next = rig.joints.iter().find(|k| k.parent == j.child && !k.is_loop_closure).map(|k| k.anchor_parent);
+    let ends = [limb.bone_tail_local, next, Some(limb.inertial.com_local)];
+    let along = ends.into_iter().flatten().map(|end| end - j.anchor_child).find(|v| v.length() > 1e-6).unwrap_or(Vec3::Z);
+    let along = limb.rest_world.rot.rotate_vec3(along).normalize_or_zero();
+    let across = if along.y.abs() < 0.9 { Vec3::Y } else { Vec3::Z };
+    let axis = (across - along * across.dot(along)).normalize_or_zero();
+    rig.links[j.parent.0].rest_world.rot.conjugate().rotate_vec3(axis)
 }
 
 fn sample_q_at(rig: &RigGraph, spec: &RigRlSpec, clip: &Clip, t: f64) -> Vec<f64> {
@@ -758,7 +769,7 @@ fn sample_q_at(rig: &RigGraph, spec: &RigRlSpec, clip: &Clip, t: f64) -> Vec<f64
             .unwrap_or(rig.links[j.child.0].rest_world);
         let val = match tj.kind {
             RigRlJointKind::Hinge => {
-                let axis_w = p_tf.transform_dir(turning_axis(j)).normalize_or_zero();
+                let axis_w = p_tf.transform_dir(Vec3::from_array(tj.axis_parent)).normalize_or_zero();
                 let base_rot = p_tf.rot.mul(j.rest_rel_rot).normalize();
                 let q_delta = c_tf.rot.mul(base_rot.conjugate()).normalize();
                 let rot_vec = q_delta.log_so3();
@@ -909,7 +920,7 @@ pub fn rollout_rig_policy(
     let mut shown = rig.clone();
     for j in &mut shown.joints {
         if let JointKind::Ball { .. } = j.kind {
-            j.axis_parent = turning_axis(j);
+            j.axis_parent = turning_axis(rig, j);
             j.kind = JointKind::Hinge { axis: j.axis_parent, range: None };
         }
     }

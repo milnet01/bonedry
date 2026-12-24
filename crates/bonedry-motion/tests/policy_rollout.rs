@@ -91,3 +91,42 @@ fn a_2d_rollout_keeps_its_speed_at_any_frame_rate() {
         assert!(end(fps).distance(at_60) < 0.002, "{fps} fps ends at {:?}, 60 fps at {at_60:?}", end(fps));
     }
 }
+
+/// The one motor of a ball joint swings the limb, whichever way the limb points and whatever axis the joint has.
+#[test]
+fn a_ball_joint_is_trained_about_an_axis_across_its_limb() {
+    for dir in [Vec3::Z, -Vec3::Z, Vec3::X, Vec3::Y, -Vec3::Y, Vec3::new(0.3, 0.8, -0.5), Vec3::new(0.6, 0.6, 0.2)] {
+        let dir = dir.normalize_or_zero();
+        for axis in [Vec3::X, Vec3::Y, Vec3::Z] {
+            // With a tail, with a next bone instead, and with neither.
+            for ends in 0..3 {
+                let mut rig = RigGraph::new("limb");
+                let base = rig.add_bone_world("base", None, Vec3::ZERO, Vec3::new(0.1, 0.0, 0.2), None);
+                let limb = rig.add_bone_world("limb", Some(base), Vec3::ZERO, dir * 0.5, None);
+                rig.joints.clear();
+                rig.add_joint_world("ball", base, limb, JointKind::Ball { swing_limit: None, twist_limit: None }, Vec3::ZERO, axis, 0.1);
+                if ends > 0 {
+                    rig.links[limb.0].bone_tail_local = None;
+                }
+                if ends == 1 {
+                    rig.add_bone_world("next", Some(limb), dir * 0.5, dir * 0.6, None);
+                    rig.joints[1].kind = JointKind::Fixed;
+                    rig.links[limb.0].inertial.com_local = Vec3::ZERO;
+                }
+                let spec = RigRlSpec::from_rig(&rig, Some("limb"), None).unwrap();
+                let turned = rig.links[base.0].rest_world.rot.rotate_vec3(Vec3::from_array(spec.tree_joints[0].axis_parent));
+                assert!((turned.length() - 1.0).abs() < 1e-9 && turned.dot(dir).abs() < 1e-9, "limb {dir:?}, joint axis {axis:?}, ends {ends}: turned about {turned:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn the_balance_figure_still_turns_about_the_side_to_side_axis() {
+    let rig = build_humanoid_balance_rig("h");
+    let spec = RigRlSpec::from_rig(&rig, None, None).unwrap();
+    for tj in spec.tree_joints.iter().filter(|j| j.dof_index.is_some()) {
+        let axis = rig.links[tj.parent].rest_world.rot.rotate_vec3(Vec3::from_array(tj.axis_parent));
+        assert!((axis - Vec3::Y).length() < 1e-9, "{} turns about {axis:?}", tj.name);
+    }
+}

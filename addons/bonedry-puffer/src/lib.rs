@@ -578,6 +578,9 @@ impl ExporterAddon for PufferEnvExporter {
 
     fn export_2d(&self, ctx: &ExportContext2D<'_>) -> Result<Vec<ExportArtifact>, String> {
         let spec = RigRl2DSpec::from_rig(ctx.rig, None);
+        if spec.dof_joint_ids.is_empty() {
+            return Err(format!("rig '{}' has no joint that training can move", ctx.rig.name));
+        }
         let py = emit_rig2d_puffer_py(&spec)?;
         Ok(vec![ExportArtifact {
             path: ctx.requested_path.clone(),
@@ -838,5 +841,9 @@ mod tests {
         let rig = RigGraph::new("rock");
         let ctx = ExportContext { rig: &rig, clip: None, lint: None, requested_path: "rock.puffer.py".into() };
         assert!(PufferEnvExporter.export(&ctx).is_err());
+        let mut flat = bonedry_core::Rig2D::new("rock");
+        flat.add_bone_world("stone", None, bonedry_core::Vec2::ZERO, bonedry_core::Vec2::X, 0, None);
+        let ctx = ExportContext2D { rig: &flat, clip: None, lint: None, requested_path: "rock.puffer2d.py".into() };
+        assert!(PufferEnvExporter.export_2d(&ctx).is_err_and(|e| e.contains("rock")));
     }
 }
