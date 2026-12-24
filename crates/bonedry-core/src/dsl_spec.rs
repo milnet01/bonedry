@@ -292,7 +292,8 @@ Closed-Loop Mechanisms & Inertia:
 
 PufferLib C-ABI RL & Bollo Quintic Policy Blend:
   humanoid_balance_rig(name="walker")
-  policy_rollout("policy.bdpol.json", seed=42, end_effector="wrist_tool", targets=[(x,y,z),...], shove_scale=0.65, label="RL")
+  policy_rollout("policy.bdpol.json", seed=42, shove_scale=0.65, label="RL")  // on humanoid_balance_rig
+  policy_rollout("policy.bdpol.json", seed=42, end_effector="wrist_tool", targets=[(x,y,z),...], label="RL")  // on another rig
   policy_blend("policy.bdpol.json", duration=3.0, blend=0.25, at=0.8, return_home=false, seed=42)
   Exports: .mjcf (lossless MuJoCo), .urdf (+ .export_loss_report.json), .usda (UsdPhysics + mjcPhysics), .puffer.py / .puffer2d.py, .telemetry.png
 "#;
