@@ -470,7 +470,10 @@ pub fn emit_usda(rig: &RigGraph, clip: Option<&Clip>, opts: &UsdExportOptions) -
             let anim_name = format!("Anim_{si}");
             let (joint_paths, joint_parents) = build_skel_paths(rig, &sm.joint_links);
 
-            let _ = writeln!(out, "    def Skeleton \"{skel_name}\" {{");
+            // Without the API a reader leaves out `skel:animationSource`.
+            let _ = writeln!(out, "    def Skeleton \"{skel_name}\" (");
+            let _ = writeln!(out, "        prepend apiSchemas = [\"SkelBindingAPI\"]");
+            let _ = writeln!(out, "    ) {{");
             let j_tokens: Vec<String> = joint_paths.iter().map(|p| format!("\"{p}\"")).collect();
             let _ = writeln!(out, "        uniform token[] joints = [{}]", j_tokens.join(", "));
 
@@ -585,7 +588,7 @@ pub fn emit_usda(rig: &RigGraph, clip: Option<&Clip>, opts: &UsdExportOptions) -
     if opts.include_physics && rig.skinned_meshes.is_empty() {
         let _ = writeln!(out, "    def PhysicsScene \"PhysicsScene\" {{");
         let _ = writeln!(out, "        vector3f physics:gravityDirection = (0, 0, -1)");
-        let _ = writeln!(out, "        float physics:gravityMagnitude = 9.81");
+        let _ = writeln!(out, "        float physics:gravityMagnitude = {}", 9.81 * sc);
         let _ = writeln!(out, "    }}");
 
         // Rigid links
@@ -690,29 +693,13 @@ pub fn emit_usda(rig: &RigGraph, clip: Option<&Clip>, opts: &UsdExportOptions) -
             let p_tok = usd_token(&rig.links[j.parent.0].name);
             let c_tok = usd_token(&rig.links[j.child.0].name);
 
-            let (usd_jtype, axis_tok, limits) = match j.kind {
-                JointKind::Fixed => ("PhysicsFixedJoint", None, None),
-                JointKind::Hinge { axis, range } => {
-                    let ax = dominant_axis_token(axis);
-                    (
-                        "PhysicsRevoluteJoint",
-                        Some(ax),
-                        range.map(|(lo, hi)| (lo.to_degrees(), hi.to_degrees())),
-                    )
+            let (usd_jtype, limits) = match j.kind {
+                JointKind::Fixed => ("PhysicsFixedJoint", None),
+                JointKind::Hinge { range, .. } => {
+                    ("PhysicsRevoluteJoint", range.map(|(lo, hi)| (lo.to_degrees(), hi.to_degrees())))
                 }
-                JointKind::Slider { axis, range } => {
-                    let ax = dominant_axis_token(axis);
-                    (
-                        "PhysicsPrismaticJoint",
-                        Some(ax),
-                        range.map(|(lo, hi)| (lo * sc, hi * sc)),
-                    )
-                }
-                JointKind::Ball { swing_limit, .. } => (
-                    "PhysicsSphericalJoint",
-                    Some("Z"),
-                    swing_limit.map(|s| (-s.to_degrees(), s.to_degrees())),
-                ),
+                JointKind::Slider { range, .. } => ("PhysicsPrismaticJoint", range.map(|(lo, hi)| (lo * sc, hi * sc))),
+                JointKind::Ball { .. } => ("PhysicsSphericalJoint", None),
             };
 
             let _ = writeln!(out, "        def {usd_jtype} \"{jtok}\" {{");
@@ -728,8 +715,21 @@ pub fn emit_usda(rig: &RigGraph, clip: Option<&Clip>, opts: &UsdExportOptions) -
                 "            point3f physics:localPos1 = {}",
                 fmt_vec3(j.anchor_child * sc)
             );
-            if let Some(ax) = axis_tok {
-                let _ = writeln!(out, "            uniform token physics:axis = \"{ax}\"");
+            // The joint's own frame has its axis along X; seen from either part it is the same frame at rest.
+            let frame = Quat::from_rotation_arc(Vec3::X, j.axis_parent);
+            write_joint_turns(&mut out, frame, j.rest_rel_rot.conjugate().mul(frame));
+            if !matches!(j.kind, JointKind::Fixed) {
+                let _ = writeln!(out, "            uniform token physics:axis = \"X\"");
+            }
+            if let JointKind::Ball { swing_limit, twist_limit } = j.kind {
+                if let Some(cone) = swing_limit {
+                    let _ = writeln!(out, "            float physics:coneAngle0Limit = {:.6}", cone.to_degrees());
+                    let _ = writeln!(out, "            float physics:coneAngle1Limit = {:.6}", cone.to_degrees());
+                }
+                // UsdPhysics has no twist limit for this joint.
+                if let Some((lo, hi)) = twist_limit {
+                    let _ = writeln!(out, "            custom float2 bonedry:twistLimit = ({:.6}, {:.6})", lo.to_degrees(), hi.to_degrees());
+                }
             }
             if let Some((lo, hi)) = limits {
                 let _ = writeln!(out, "            float physics:lowerLimit = {:.6}", lo);
@@ -740,6 +740,7 @@ pub fn emit_usda(rig: &RigGraph, clip: Option<&Clip>, opts: &UsdExportOptions) -
                 let _ = writeln!(out, "            custom float mjc:armature = {:.6}", j.armature);
             }
             if j.is_loop_closure {
+                let _ = writeln!(out, "            uniform bool physics:excludeFromArticulation = true");
                 let _ = writeln!(out, "            custom bool bonedry:isLoopClosure = true");
             }
             let _ = writeln!(out, "        }}");
@@ -757,10 +758,11 @@ pub fn emit_usda(rig: &RigGraph, clip: Option<&Clip>, opts: &UsdExportOptions) -
                     let _ = writeln!(out, "            rel physics:body1 = </{root_tok}/{btok}>");
                     let _ = writeln!(out, "            point3f physics:localPos0 = {}", fmt_vec3(*anchor_a * sc));
                     let _ = writeln!(out, "            point3f physics:localPos1 = {}", fmt_vec3(*anchor_b * sc));
+                    let _ = writeln!(out, "            uniform bool physics:excludeFromArticulation = true");
                     let _ = writeln!(out, "            custom bool bonedry:isLoopClosure = true");
                     let _ = writeln!(out, "        }}");
                 }
-                EqualityConstraint::Weld { name, link_a, anchor_a, link_b, anchor_b, .. } => {
+                EqualityConstraint::Weld { name, link_a, anchor_a, link_b, anchor_b, rel_rot, .. } => {
                     let etok = usd_token(name);
                     let atok = usd_token(&rig.links[link_a.0].name);
                     let btok = usd_token(&rig.links[link_b.0].name);
@@ -769,6 +771,8 @@ pub fn emit_usda(rig: &RigGraph, clip: Option<&Clip>, opts: &UsdExportOptions) -
                     let _ = writeln!(out, "            rel physics:body1 = </{root_tok}/{btok}>");
                     let _ = writeln!(out, "            point3f physics:localPos0 = {}", fmt_vec3(*anchor_a * sc));
                     let _ = writeln!(out, "            point3f physics:localPos1 = {}", fmt_vec3(*anchor_b * sc));
+                    write_joint_turns(&mut out, *rel_rot, Quat::IDENTITY);
+                    let _ = writeln!(out, "            uniform bool physics:excludeFromArticulation = true");
                     let _ = writeln!(out, "        }}");
                 }
                 EqualityConstraint::GearCouple {
@@ -953,15 +957,10 @@ pub fn emit_layered_usda(
     (root_usda, rig_usda, anim_usda, cfx_usda)
 }
 
-fn dominant_axis_token(axis: Vec3) -> &'static str {
-    let a = axis.abs();
-    if a.x >= a.y && a.x >= a.z {
-        "X"
-    } else if a.y >= a.z {
-        "Y"
-    } else {
-        "Z"
-    }
+/// How the joint's frame stands on its first and on its second part.
+fn write_joint_turns(out: &mut String, on_first: Quat, on_second: Quat) {
+    let _ = writeln!(out, "            quatf physics:localRot0 = {}", fmt_quatf(on_first));
+    let _ = writeln!(out, "            quatf physics:localRot1 = {}", fmt_quatf(on_second));
 }
 
 pub struct UsdaExporter;
