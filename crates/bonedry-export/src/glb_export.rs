@@ -771,6 +771,16 @@ pub fn export_glb_bytes(rig: &RigGraph, clip: Option<&Clip>) -> Result<Vec<u8>, 
                     }
                 });
             }
+            // Read back by `import_glb_animated_bytes`; directions are in glTF axes.
+            for (key, dir) in [("travel_dir", c.declared_travel_dir), ("facing", c.declared_facing)] {
+                if let Some(d) = dir {
+                    anim_json["extras"]["bonedry"][key] = json!([d.x, 0.0, -d.y]);
+                }
+            }
+            if let Some(speed) = c.declared_speed_mps {
+                anim_json["extras"]["bonedry"]["speed_mps"] = json!(speed);
+                anim_json["extras"]["bonedry"]["root_motion"] = json!(c.root_motion_mode);
+            }
             if !c.tags.is_empty() {
                 // f32 like the time keys, so a tag ending on the last key reaches it exactly.
                 let tags: Vec<Value> = c
@@ -856,7 +866,8 @@ impl ExporterAddon for GlbExporter {
 mod tests {
     use super::export_glb_bytes;
     use crate::glb_import::import_glb_animated_bytes;
-    use bonedry_core::{Clip, JointKind, LinkTrack, Quat, RigGraph, Transform, Vec3};
+    use crate::d2::extrude_clip_2d_to_3d;
+    use bonedry_core::{Clip, Clip2D, JointKind, LinkTrack, Quat, Rig2D, RigGraph, RootMotionMode, Transform, Vec3};
     use serde_json::Value;
 
     fn glb_json(glb: &[u8]) -> Value {
@@ -992,6 +1003,41 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn a_clips_travel_survives_a_round_trip() {
+        let (rig, mut clip) = leg_rig_and_clip();
+        let back = |clip: &Clip| {
+            let glb = export_glb_bytes(&rig, Some(clip)).unwrap();
+            (glb_json(&glb), import_glb_animated_bytes(&glb).unwrap().1.remove(0))
+        };
+        let (gltf, plain) = back(&clip);
+        assert!(gltf["animations"][0]["extras"].is_null(), "a clip that declares nothing adds nothing");
+        assert_eq!((plain.declared_travel_dir, plain.declared_facing, plain.declared_speed_mps), (None, None, None));
+
+        // Facing -Y, which is glTF +Z, and stepping to the side.
+        // Not +X, which a clip that lost its direction would fall back to.
+        clip.declared_travel_dir = Some(Vec3::new(-1.0, 0.0, 0.0));
+        clip.declared_facing = Some(Vec3::new(0.0, -1.0, 0.0));
+        clip.declared_speed_mps = Some(1.25);
+        for mode in [RootMotionMode::None, RootMotionMode::InPlace, RootMotionMode::Extract] {
+            clip.root_motion_mode = mode;
+            let (gltf, got) = back(&clip);
+            assert_eq!(gltf["animations"][0]["extras"]["bonedry"]["facing"], serde_json::json!([0.0, 0.0, 1.0]));
+            assert_eq!((got.travel_dir(), got.facing()), (clip.travel_dir(), clip.facing()));
+            assert_eq!((got.declared_speed_mps, got.root_motion_mode), (Some(1.25), mode));
+        }
+    }
+
+    #[test]
+    fn a_2d_clips_root_motion_survives_the_step_to_3d() {
+        let rig = Rig2D::new("flat");
+        let mut clip = Clip2D::new("walk", 1.0, 30.0, true);
+        clip.declared_speed_mps = Some(1.25);
+        clip.root_motion_mode = RootMotionMode::Extract;
+        let solid = extrude_clip_2d_to_3d(&rig, &clip, 0.1);
+        assert_eq!((solid.declared_speed_mps, solid.root_motion_mode), (Some(1.25), RootMotionMode::Extract));
     }
 
     #[test]

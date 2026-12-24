@@ -153,6 +153,7 @@ pub fn extrude_clip_2d_to_3d(rig_2d: &Rig2D, clip_2d: &Clip2D, depth: f64) -> Cl
     let mut clip = Clip::new(&clip_2d.name, clip_2d.duration, clip_2d.fps, clip_2d.looped);
     clip.times = clip_2d.times.clone();
     clip.declared_speed_mps = clip_2d.declared_speed_mps;
+    clip.root_motion_mode = clip_2d.root_motion_mode;
     clip.max_loop_residual_m = clip_2d.max_loop_residual_m;
     clip.peak_joint_torques = clip_2d.peak_joint_torques.clone();
 

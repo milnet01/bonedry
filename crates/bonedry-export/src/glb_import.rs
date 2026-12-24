@@ -778,6 +778,16 @@ pub fn import_glb_animated_bytes(bytes: &[u8]) -> Result<(RigGraph, Vec<Clip>), 
                 }
             }
             clip.link_tracks = tracks;
+            // What BoneDry's own export says of the clip's travel; other files have none of it.
+            let said = &anim["extras"]["bonedry"];
+            let dir = |key: &str| {
+                let d = Vec3::new(said[key][0].as_f64()?, -said[key][2].as_f64()?, 0.0).normalize_or_zero();
+                (d != Vec3::ZERO).then_some(d)
+            };
+            clip.declared_travel_dir = dir("travel_dir");
+            clip.declared_facing = dir("facing");
+            clip.declared_speed_mps = said["speed_mps"].as_f64();
+            clip.root_motion_mode = serde_json::from_value(said["root_motion"].clone()).unwrap_or_default();
             clips.push(clip);
         }
     }
