@@ -1,6 +1,6 @@
 <!-- ants-roadmap-format: 1 -->
 <!-- Generated from the Ants Terminal roadmap store. Edit it with roadmap_log; hand edits are discarded by the next write. -->
-<!-- ants-roadmap-id-high-water: BONEDRY=111 -->
+<!-- ants-roadmap-id-high-water: BONEDRY=125 -->
 # BoneDry (fork) — Roadmap
 
 Work on the milnet01/bonedry fork only (branch ants-integration). Upstream keeps no roadmap.
@@ -1152,3 +1152,115 @@ run: show each fault before fixing it.
   Kind: fix.
   Source: write-code-2026-12-24.
   Priority: 2 — It hides mistakes in every script.
+
+- 📋 [BONEDRY-0112] **Give the 3D biped knees limits.**
+  biped_rig() makes every joint a ball joint without a range, so ik_track()
+  may bend a knee backwards. humanoid_balance_rig() has hinges with ranges.
+  **Layman:** A 3D figure told to reach with its foot can bend its knee the wrong way.
+  Kind: fix.
+  Source: write-code-2026-12-24.
+  Priority: 3 — Visibly wrong in some reaches.
+
+- 📋 [BONEDRY-0113] **Play draw-order changes in Godot 2D.**
+  The .godot2d.tscn export ignores draw_order() events; Spine and the
+  BoneDry pictures use them.
+  **Layman:** When a 2D arm should pass from behind the body to the front, it does not in Godot.
+  Kind: fix.
+  Source: write-code-2026-12-24.
+  Priority: 3 — Wrong result in one export format.
+
+- 📋 [BONEDRY-0114] **Let the swept collision check follow squashed links.**
+  The check of a moving link between frames ignores the link scale, so a
+  stretched part is tested at its rest size.
+  **Layman:** A stretched body part can hit something without a warning.
+  Kind: fix.
+  Source: write-code-2026-12-24.
+  Priority: 3 — A missing warning in a narrow case.
+
+- 📋 [BONEDRY-0115] **Tell the user when URDF loses a ball joint.**
+  URDF has no ball joint; the export turns one into a hinge about its
+  twist axis. Check what the loss report says and make it name each joint.
+  **Layman:** In a robot file a shoulder that turns freely becomes a simple hinge.
+  Kind: fix.
+  Source: write-code-2026-12-24.
+  Priority: 3 — The joint moves wrongly in the exported robot.
+
+- 📋 [BONEDRY-0116] **Measure whether motion polish pulls joints apart.**
+  apply_motion_polish_2d and _3d smooth each link on its own, so fast
+  turns may separate joints. Not measured.
+  **Layman:** Smoothing a fast movement may open small gaps between body parts.
+  Kind: investigate.
+  Source: write-code-2026-12-24.
+  Priority: 3 — Possible visible gaps; not measured yet.
+
+- 📋 [BONEDRY-0117] **Keep the head and paws above the floor in the 2D dodge roll.**
+  dodge_roll_2d: head and quadruped paws go about 4 cm below the ground
+  in the middle of the roll.
+  **Layman:** A rolling 2D figure dips slightly into the floor.
+  Kind: fix.
+  Source: write-code-2026-12-24.
+  Priority: 4 — Small and brief.
+
+- 📋 [BONEDRY-0118] **Turn hair strands with the head.**
+  The offsets that spread hair strands around their guide do not turn with
+  the link that holds the hair.
+  **Layman:** When a figure turns its head, the hair does not turn along fully.
+  Kind: fix.
+  Source: write-code-2026-12-24.
+  Priority: 3 — Visible on turning heads with hair.
+
+- 📋 [BONEDRY-0119] **Keep the second figure separate in Spine.**
+  A scene with two figures exports the second one with its bones placed
+  directly under the first root.
+  **Layman:** In a two-figure Spine file the second figure loses its own skeleton order.
+  Kind: fix.
+  Source: write-code-2026-12-24.
+  Priority: 4 — Affects two-figure scenes in one format.
+
+- 📋 [BONEDRY-0120] **Keep every track when two 2D clips are paired.**
+  pair_scene() in 2D drops draw_order events, the facial track, the
+  stepped flag and the IK, path and transform constraints.
+  **Layman:** Putting two 2D figures in one scene loses blinking, layer changes and some settings.
+  Kind: fix.
+  Source: write-code-2026-12-24.
+  Priority: 3 — Loses work without a warning.
+
+- 📋 [BONEDRY-0121] **Check the 3D ragdoll fall against the shared physics.**
+  ragdoll_death() in 3D has its own point simulation. Measure limb
+  lengths, joint gaps and floor contact, then decide whether to share code.
+  **Layman:** The 3D falling figure uses separate physics that nobody has measured.
+  Kind: investigate.
+  Source: write-code-2026-12-24.
+  Priority: 4 — No known wrong result.
+
+- 📋 [BONEDRY-0122] **Say how far ik_track misses its target.**
+  The distance left between the link and its target is reported nowhere,
+  so a target out of reach passes without a word.
+  **Layman:** When an arm cannot reach the point you asked for, BoneDry does not tell you.
+  Kind: fix.
+  Source: write-code-2026-12-24.
+  Priority: 3 — It hides a wrong result.
+
+- 📋 [BONEDRY-0123] **Check squashed bones in Spine and USD.**
+  A squashed parent may skew its children there. .glb is fixed under
+  BONEDRY-0110. Not checked.
+  **Layman:** Squash-and-stretch may look skewed in two export formats.
+  Kind: investigate.
+  Source: write-code-2026-12-24.
+  Priority: 3 — Possible wrong result; not measured yet.
+
+- 📋 [BONEDRY-0124] **Let simulate() push several links.**
+  It takes one impulse and one target. Two of our scripts asked for a
+  list, which never worked; they push one link now.
+  **Layman:** A physics scene can only give one part a push.
+  Kind: enhancement.
+  Source: write-code-2026-12-24.
+  Priority: 4 — A missing feature with a workaround.
+
+- 📋 [BONEDRY-0125] **Stop the 2D walk crouching as the legs pass.**
+  walk_cycle(speed=1.4, stride=0.68) on biped_2d bends both knees deeply
+  when the legs pass each other. See examples/2d_biped_walk.bd.
+  **Layman:** The walking 2D figure squats a little with every step.
+  Kind: fix.
+  Source: write-code-2026-12-24.
+  Priority: 3 — Visible in our own example.
