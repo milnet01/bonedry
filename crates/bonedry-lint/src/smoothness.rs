@@ -1,5 +1,5 @@
 use crate::LintConfig;
-use bonedry_core::{Clip, JointKind, LintIssue, LintReport, LintSeverity, RigGraph, Vec3};
+use bonedry_core::{Clip, Joint, JointKind, LinkId, LintIssue, LintReport, LintSeverity, RigGraph, Transform, Vec3};
 
 /// Compute Log Dimensionless Jerk (LDLJ) and peak jerk magnitude using a 7-point (or 5-point)
 /// Savitzky-Golay cubic polynomial 3rd-derivative filter to prevent 1/dt^6 noise explosion.
@@ -248,34 +248,33 @@ pub fn check_smoothness_and_limits(rig: &RigGraph, clip: &Clip, cfg: &LintConfig
             });
         }
 
-        for jt in &clip.joint_tracks {
-            if let Some(j) = rig.joints.get(jt.joint_id.0) {
-                let range = match j.kind {
-                    JointKind::Hinge { range, .. } | JointKind::Slider { range, .. } => range,
-                    _ => None,
-                };
-                if let Some((lo, hi)) = range {
-                    let tol = 1e-2;
-                    for (fi, &val) in jt.values.iter().enumerate() {
-                        if val < lo - tol || val > hi + tol {
-                            report.push(LintIssue {
-                                severity: LintSeverity::Error,
-                                code: "JOINT_LIMIT_VIOLATION".into(),
-                                message: format!(
-                                    "joint '{}' value {:.4} outside [{:.4}, {:.4}] at frame {fi}",
-                                    j.name, val, lo, hi
-                                ),
-                                time_range: clip.times.get(fi).map(|&t| (t, t)),
-                                links: vec![
-                                    rig.links[j.parent.0].name.clone(),
-                                    rig.links[j.child.0].name.clone(),
-                                ],
-                                contact_point: None,
-                            });
-                            break;
-                        }
+        for j in &rig.joints {
+            let limits = JointLimits::of(j);
+            if limits.is_empty() {
+                continue;
+            }
+            // A generated or solved clip has poses and no joint curves.
+            let curve = clip.joint_tracks.iter().find(|t| t.joint_id == j.id && !t.values.is_empty());
+            let tol = 1e-2;
+            let outside = (0..clip.num_frames()).find_map(|fi| {
+                let values = match curve {
+                    Some(t) if limits.ball.is_none() => vec![("value", *t.values.get(fi)?, limits.single?)],
+                    _ => {
+                        let pose = |l: LinkId| clip.sample_link_pose(l, clip.times[fi]).unwrap_or(rig.links[l.0].rest_world);
+                        limits.measured(j, &pose(j.parent), &pose(j.child))
                     }
-                }
+                };
+                values.into_iter().find(|&(_, v, (lo, hi))| v < lo - tol || v > hi + tol).map(|out| (fi, out))
+            });
+            if let Some((fi, (what, val, (lo, hi)))) = outside {
+                report.push(LintIssue {
+                    severity: LintSeverity::Error,
+                    code: "JOINT_LIMIT_VIOLATION".into(),
+                    message: format!("joint '{}' {what} {val:.4} outside [{lo:.4}, {hi:.4}] at frame {fi}", j.name),
+                    time_range: clip.times.get(fi).map(|&t| (t, t)),
+                    links: vec![rig.links[j.parent.0].name.clone(), rig.links[j.child.0].name.clone()],
+                    contact_point: None,
+                });
             }
         }
 
@@ -304,4 +303,62 @@ pub fn check_smoothness_and_limits(rig: &RigGraph, clip: &Clip, cfg: &LintConfig
     }
 
     report
+}
+
+/// What a joint may do, in radians or metres.
+struct JointLimits {
+    /// Of a hinge or a slider.
+    single: Option<(f64, f64)>,
+    /// Of a ball joint: the widest swing, and the twist.
+    ball: Option<(Option<f64>, Option<(f64, f64)>)>,
+}
+
+impl JointLimits {
+    fn of(j: &Joint) -> Self {
+        match j.kind {
+            JointKind::Hinge { range, .. } | JointKind::Slider { range, .. } => Self { single: range, ball: None },
+            JointKind::Ball { swing_limit, twist_limit } => Self { single: None, ball: Some((swing_limit, twist_limit)) },
+            JointKind::Fixed => Self { single: None, ball: None },
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.single.is_none() && matches!(self.ball, None | Some((None, None)))
+    }
+
+    /// Where the joint stands between two poses, beside each limit it has. The ball joint is measured as the
+    /// solver does it, so a figure that the solver holds within its limits passes.
+    fn measured(&self, j: &Joint, parent: &Transform, child: &Transform) -> Vec<(&'static str, f64, (f64, f64))> {
+        let (a1, a2) = (parent.rot.rotate_vec3(j.axis_parent), child.rot.rotate_vec3(j.axis_child));
+        let turn_about = |axis: Vec3| {
+            let flat = |v: Vec3| (v - axis * v.dot(axis)).normalize_or_zero();
+            let (r1, r2) = (flat(parent.rot.rotate_vec3(j.ref_parent)), flat(child.rot.rotate_vec3(j.ref_child)));
+            r1.cross(r2).dot(axis).atan2(r1.dot(r2))
+        };
+        let mut out = Vec::new();
+        if let Some(range) = self.single {
+            let value = if matches!(j.kind, JointKind::Slider { .. }) {
+                (child.transform_point(j.anchor_child) - parent.transform_point(j.anchor_parent)).dot(a1)
+            } else {
+                same_turn_near(turn_about(a1), range)
+            };
+            out.push(("value", value, range));
+        }
+        if let Some((swing, twist)) = self.ball {
+            if let Some(widest) = swing {
+                out.push(("swing", a1.dot(a2).clamp(-1.0, 1.0).acos(), (0.0, widest)));
+            }
+            let middle = (a1 + a2).normalize_or_zero();
+            if let Some(range) = twist.filter(|_| middle.length_sq() > 0.5) {
+                out.push(("twist", same_turn_near(turn_about(middle), range), range));
+            }
+        }
+        out
+    }
+}
+
+/// The angle that shows the same turn as `angle` and lies nearest to the middle of `range`.
+pub(crate) fn same_turn_near(angle: f64, range: (f64, f64)) -> f64 {
+    let middle = 0.5 * (range.0 + range.1);
+    middle + bonedry_core::d2::wrap_angle_pi(angle - middle)
 }

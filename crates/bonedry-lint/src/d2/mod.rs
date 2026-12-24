@@ -1,15 +1,15 @@
 //! 0-Token-When-Clean 2D Deterministic Lint & Exact 2D Rotational Conservative Advancement (RCA)
 //! Swept Collision Detection.
 
+use crate::smoothness::same_turn_near;
 use crate::{merge_pack_reports, LintConfig};
 use bonedry_bind::deform_skinned_mesh_2d;
 use bonedry_core::d2::angle_diff;
 use bonedry_core::{
-    Clip2D, JointKind2D, LinkId, LintIssue, LintReport, LintRuleAddon, LintSeverity, Rig2D,
+    Clip2D, Joint2D, JointKind2D, LinkId, LintIssue, LintReport, LintRuleAddon, LintSeverity, Rig2D,
     RootMotionMode, Rot2, SweptCollision, Transform2D, Vec2, Vec3,
 };
 use bonedry_solve::{link_pair_distance_2d, ColliderSet2D};
-use std::f64::consts::PI;
 
 /// Run full deterministic 0-token-when-clean 2D lint suite (plus addon rules) on the clip and
 /// every clip packed behind it.
@@ -220,8 +220,7 @@ fn check_smoothness_and_limits_2d(rig: &Rig2D, clip: &Clip2D, cfg: &LintConfig) 
 
     // 4. Joint limits
     if cfg.check_joint_limits {
-        for jt in &clip.joint_tracks {
-            let Some(j) = rig.joints.get(jt.joint_id.0) else { continue };
+        for j in &rig.joints {
             let range_opt = match j.kind {
                 JointKind2D::Revolute { range }
                 | JointKind2D::Prismatic { range, .. }
@@ -229,10 +228,16 @@ fn check_smoothness_and_limits_2d(rig: &Rig2D, clip: &Clip2D, cfg: &LintConfig) 
                 _ => None,
             };
             if let Some((lo, hi)) = range_opt {
+                // A generated or solved clip has poses and no joint curves.
+                let curve = clip.joint_tracks.iter().find(|t| t.joint_id == j.id && !t.values.is_empty());
+                let values = match curve {
+                    Some(t) => t.values.clone(),
+                    None => measured_joint_2d(rig, clip, j, (lo, hi)),
+                };
                 // Allow modest compliant impact flex in forward-dynamics physics sims while staying strict on kinematic clips
                 let tol = if clip.is_physics_sim { 0.35 } else { 0.03 };
                 let mut worst = 0.0f64;
-                for &v in &jt.values {
+                for v in values {
                     if v < lo - tol {
                         worst = worst.max(lo - v);
                     } else if v > hi + tol {
@@ -377,6 +382,22 @@ fn check_organic_and_skinning_2d(
     rep
 }
 
+/// Where a turning or sliding joint with the limits `range` stands in each frame, read from the poses of its links.
+fn measured_joint_2d(rig: &Rig2D, clip: &Clip2D, j: &Joint2D, range: (f64, f64)) -> Vec<f64> {
+    let pose = |l: LinkId, t: f64| clip.sample_link_pose(l, t).unwrap_or(rig.links[l.0].rest_world);
+    clip.times
+        .iter()
+        .map(|&t| {
+            let (parent, child) = (pose(j.parent, t), pose(j.child, t));
+            if let JointKind2D::Revolute { .. } = j.kind {
+                return same_turn_near(child.rot.angle() - parent.rot.angle() - j.rest_rel_angle, range);
+            }
+            let apart = child.transform_point(j.anchor_child) - parent.transform_point(j.anchor_parent);
+            apart.dot(parent.rot.rotate(j.axis_parent))
+        })
+        .collect()
+}
+
 /// Exact 2D Rotational Conservative Advancement (RCA) swept collision detection across every
 /// frame interval `[t_k, t_{k+1}]`. Catches fast-moving or rapidly rotating thin parts that
 /// tunnel completely through obstacles between discrete keyframes.
@@ -403,8 +424,8 @@ pub fn check_swept_collisions_2d(rig: &Rig2D, clip: &Clip2D, tol_m: f64) -> Lint
     for &(ia, ib) in &cs.candidate_pairs {
         let la = LinkId(ia);
         let lb = LinkId(ib);
-        let ra = rig.links[ia].inertial.max_radius_from_com.max(cs.links[ia].radius);
-        let rb = rig.links[ib].inertial.max_radius_from_com.max(cs.links[ib].radius);
+        // About the pivot, which is what turns and what the poses give.
+        let reach = |i: usize| cs.links[i].center_local.length() + cs.links[i].radius;
         let mut reported_pair = false;
 
         for fi in 0..(n - 1) {
@@ -418,6 +439,8 @@ pub fn check_swept_collisions_2d(rig: &Rig2D, clip: &Clip2D, tol_m: f64) -> Lint
 
             let dpa = pa1 - pa0;
             let dpb = pb1 - pb0;
+            let widest = |s0: Vec2, s1: Vec2| [s0.x, s0.y, s1.x, s1.y].into_iter().fold(0.0, |m: f64, v| m.max(v.abs()));
+            let (ra, rb) = (reach(ia) * widest(sa0, sa1), reach(ib) * widest(sb0, sb1));
             let daa = (aa1 - aa0).abs();
             let dab = (ab1 - ab0).abs();
             // Upper bound on relative point motion over s in [0, 1]
@@ -431,9 +454,10 @@ pub fn check_swept_collisions_2d(rig: &Rig2D, clip: &Clip2D, tol_m: f64) -> Lint
                 continue;
             }
 
-            // Conservative Advancement along s in [0, 1]
+            // Conservative advancement along s in [0, 1]. A step is at least a thousandth of the frame, so a pair that
+            // grazes along comes to an end too.
             let mut s = 0.0f64;
-            for _ in 0..40 {
+            loop {
                 let tfa = Transform2D {
                     pos: pa0.lerp(pa1, s),
                     rot: Rot2::from_angle(aa0 + (aa1 - aa0) * s),
@@ -446,10 +470,10 @@ pub fn check_swept_collisions_2d(rig: &Rig2D, clip: &Clip2D, tol_m: f64) -> Lint
                     scale: sb0.lerp(sb1, s),
                     shear: Vec2::ZERO,
                 };
-                let dist_res = link_pair_distance_2d(&cs, la, &tfa, lb, &tfb);
-                if dist_res.distance <= tol {
+                let near = link_pair_distance_2d(&cs, la, &tfa, lb, &tfb);
+                if near.distance <= tol {
                     let toi = clip.times[fi] + (clip.times[fi + 1] - clip.times[fi]) * s;
-                    let cp = (dist_res.point_a + dist_res.point_b) * 0.5;
+                    let cp = (near.point_a + near.point_b) * 0.5;
                     rep.collisions.push(SweptCollision {
                         link_a: la,
                         link_b: lb,
@@ -458,15 +482,15 @@ pub fn check_swept_collisions_2d(rig: &Rig2D, clip: &Clip2D, tol_m: f64) -> Lint
                         toi,
                         interval_index: fi,
                         contact_point: Vec3::new(cp.x, cp.y, 0.0),
-                        normal: Vec3::new(dist_res.normal.x, dist_res.normal.y, 0.0),
-                        min_distance: dist_res.distance,
+                        normal: Vec3::new(near.normal.x, near.normal.y, 0.0),
+                        min_distance: near.distance,
                     });
                     rep.push(LintIssue {
                         severity: LintSeverity::Error,
                         code: "SWEPT_COLLISION_2D".into(),
                         message: format!(
                             "2D swept collision between '{}' and '{}' at t={:.3}s (dist={:.5} m)",
-                            rig.links[ia].name, rig.links[ib].name, toi, dist_res.distance
+                            rig.links[ia].name, rig.links[ib].name, toi, near.distance
                         ),
                         time_range: Some((clip.times[fi], clip.times[fi + 1])),
                         links: vec![rig.links[ia].name.clone(), rig.links[ib].name.clone()],
@@ -475,59 +499,13 @@ pub fn check_swept_collisions_2d(rig: &Rig2D, clip: &Clip2D, tol_m: f64) -> Lint
                     reported_pair = true;
                     break;
                 }
-                if v_bound <= 1e-12 {
+                if v_bound <= 1e-12 || s >= 1.0 {
                     break;
                 }
-                let ds = (dist_res.distance / v_bound).max(1e-3);
-                s += ds;
-                if s > 1.0 {
-                    // Check exact endpoint s = 1.0 once before exiting
-                    let tfa1 = Transform2D {
-                        pos: pa1,
-                        rot: Rot2::from_angle(aa1),
-                        scale: sa1,
-                        shear: Vec2::ZERO,
-                    };
-                    let tfb1 = Transform2D {
-                        pos: pb1,
-                        rot: Rot2::from_angle(ab1),
-                        scale: sb1,
-                        shear: Vec2::ZERO,
-                    };
-                    let end_res = link_pair_distance_2d(&cs, la, &tfa1, lb, &tfb1);
-                    if end_res.distance <= tol {
-                        let toi = clip.times[fi + 1];
-                        let cp = (end_res.point_a + end_res.point_b) * 0.5;
-                        rep.collisions.push(SweptCollision {
-                            link_a: la,
-                            link_b: lb,
-                            link_a_name: rig.links[ia].name.clone(),
-                            link_b_name: rig.links[ib].name.clone(),
-                            toi,
-                            interval_index: fi,
-                            contact_point: Vec3::new(cp.x, cp.y, 0.0),
-                            normal: Vec3::new(end_res.normal.x, end_res.normal.y, 0.0),
-                            min_distance: end_res.distance,
-                        });
-                        rep.push(LintIssue {
-                            severity: LintSeverity::Error,
-                            code: "SWEPT_COLLISION_2D".into(),
-                            message: format!(
-                                "2D collision between '{}' and '{}' at t={:.3}s (dist={:.5} m)",
-                                rig.links[ia].name, rig.links[ib].name, toi, end_res.distance
-                            ),
-                            time_range: Some((clip.times[fi], clip.times[fi + 1])),
-                            links: vec![rig.links[ia].name.clone(), rig.links[ib].name.clone()],
-                            contact_point: Some(Vec3::new(cp.x, cp.y, 0.0)),
-                        });
-                        reported_pair = true;
-                    }
-                    break;
-                }
+                s = (s + (near.distance / v_bound).max(1e-3)).min(1.0);
             }
         }
     }
 
-    let _ = PI;
     rep
 }

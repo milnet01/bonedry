@@ -407,6 +407,8 @@ pub fn build_quadruped_rig_3d(name: impl Into<String>) -> Result<RigGraph, Strin
         ("j_knee_BR", "thigh_BR", "shin_BR", Vec3::new(-0.30, -0.14, 0.32)),
     ];
     for &(jn, pn, cn, anchor) in pairs {
+        // A running animal folds its lower leg well past a right angle.
+        let reach = if jn.starts_with("j_knee") { 2.2 } else { 1.5 };
         let pid = rig.link_id(pn).unwrap();
         let cid = rig.link_id(cn).unwrap();
         rig.add_joint_world(
@@ -415,7 +417,7 @@ pub fn build_quadruped_rig_3d(name: impl Into<String>) -> Result<RigGraph, Strin
             cid,
             JointKind::Hinge {
                 axis: Vec3::Y,
-                range: Some((-1.5, 1.5)),
+                range: Some((-reach, reach)),
             },
             anchor,
             Vec3::Y,

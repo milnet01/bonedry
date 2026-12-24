@@ -70,8 +70,114 @@ impl LinkMotion {
     }
 }
 
-/// Exact Rotational Conservative Advancement (Mirtich 1996; Redon 2002; Zhang 2006)
-/// guaranteeing zero missed swept collisions across continuous motion intervals `[t_k, t_{k+1}]`.
+/// One solid of a link.
+struct CcdShape<'a> {
+    mesh: &'a TriMesh,
+    bvh: MeshBvh,
+    convex: bool,
+}
+
+/// The moment two solids touch, `s` seconds into an interval.
+struct Hit {
+    s: f64,
+    distance: f64,
+    point: Vec3,
+    normal: Vec3,
+}
+
+/// True when no point of the mesh lies in front of one of its triangles.
+fn is_convex(mesh: &TriMesh) -> bool {
+    let tol = 1e-6 * mesh.aabb().extents().length();
+    mesh.indices.iter().all(|t| {
+        let [a, b, c] = t.map(|i| mesh.positions[i as usize]);
+        let n = (b - a).cross(c - a).normalize_or_zero();
+        mesh.positions.iter().all(|&p| (p - a).dot(n) <= tol)
+    })
+}
+
+/// A point of `inner`, in the world, when it lies within the closed mesh `outer`.
+///
+/// The two surfaces must be apart; then one point speaks for all. By the solid angle that `outer` fills around it.
+fn point_inside(inner: &TriMesh, tf_in: &Transform, outer: &TriMesh, tf_out: &Transform) -> Option<Vec3> {
+    let point = tf_in.transform_point(*inner.positions.first()?);
+    let p = tf_out.inverse_rigid().transform_point(point);
+    let around = outer.aabb();
+    if p.max(around.min) != p || p.min(around.max) != p {
+        return None;
+    }
+    let mut angle = 0.0;
+    for t in &outer.indices {
+        let [a, b, c] = t.map(|i| outer.positions[i as usize] - p);
+        let (la, lb, lc) = (a.length(), b.length(), c.length());
+        angle += 2.0 * a.dot(b.cross(c)).atan2(la * lb * lc + a.dot(b) * lc + b.dot(c) * la + c.dot(a) * lb);
+    }
+    (angle.abs() > 2.0 * PI).then_some(point)
+}
+
+/// Steps with the exact bound before a pair that only grazes is sampled instead.
+const EXACT_STEPS: usize = 96;
+/// The longest sampled step, as a part of the frame.
+const SAMPLED_STEP: f64 = 1.0 / 512.0;
+
+/// Conservative advancement of two solids over `[0, until]` of a frame of length `dt`.
+///
+/// Each step is no longer than the gap divided by the fastest approach, so it cannot jump over a contact.
+/// Two solids that run along each other with hardly a gap would take steps without end: after [`EXACT_STEPS`] a
+/// step is at least [`SAMPLED_STEP`], and only a touch shorter than that can go unseen.
+fn first_contact(a: (&LinkMotion, &CcdShape), b: (&LinkMotion, &CcdShape), until: f64, dt: f64, eps_tol: f64) -> Option<Hit> {
+    let ((ma, sa), (mb, sb)) = (a, b);
+    let mut s = 0.0;
+    for step in 0.. {
+        let q = mesh_min_distance(sa.mesh, &sa.bvh, &ma.link_transform_at(s), sb.mesh, &sb.bvh, &mb.link_transform_at(s));
+        let normal = (q.point_b - q.point_a).normalize_or_zero();
+        if q.distance <= eps_tol {
+            return Some(Hit { s, distance: q.distance, point: (q.point_a + q.point_b) * 0.5, normal });
+        }
+        let relative = ma.vel - mb.vel;
+        let fastest = if sa.convex && sb.convex {
+            // Two convex solids meet only by closing the gap along its own direction.
+            relative.dot(normal).max(0.0) + ma.r_max * ma.omega.cross(normal).length() + mb.r_max * mb.omega.cross(normal).length()
+        } else {
+            relative.length() + ma.r_max * ma.omega_norm + mb.r_max * mb.omega_norm
+        };
+        if fastest <= 1e-8 {
+            return None;
+        }
+        let exact = (q.distance - 0.5 * eps_tol).max(1e-6) / fastest;
+        s += if step < EXACT_STEPS { exact } else { exact.max(SAMPLED_STEP * dt) };
+        if s >= until {
+            return None;
+        }
+    }
+    None
+}
+
+fn report_hit(report: &mut LintReport, rig: &RigGraph, (i, j): (usize, usize), frame: (f64, f64), fi: usize, hit: Hit, message: String) {
+    let names = [i, j].map(|l| rig.links[l].name.clone());
+    report.push(LintIssue {
+        severity: LintSeverity::Error,
+        code: "SWEPT_INTERPENETRATION".into(),
+        message,
+        time_range: Some(frame),
+        links: names.to_vec(),
+        contact_point: Some(hit.point),
+    });
+    let [link_a_name, link_b_name] = names;
+    report.collisions.push(SweptCollision {
+        link_a: LinkId(i),
+        link_b: LinkId(j),
+        link_a_name,
+        link_b_name,
+        toi: frame.0 + hit.s,
+        interval_index: fi,
+        contact_point: hit.point,
+        normal: hit.normal,
+        min_distance: hit.distance,
+    });
+}
+
+/// Rotational Conservative Advancement (Mirtich 1996; Redon 2002; Zhang 2006) over every interval
+/// `[t_k, t_{k+1}]`, for parts that touch between two frames, and a look at which parts start inside another.
 pub fn check_swept_collisions(rig: &RigGraph, clip: &Clip, eps_tol: f64) -> LintReport {
     let mut report = LintReport::default();
     let n_frames = clip.times.len();
@@ -82,17 +188,17 @@ pub fn check_swept_collisions(rig: &RigGraph, clip: &Clip, eps_tol: f64) -> Lint
     // Build BVHs and local AABBs once per link.
     // When Hullyeah/Forma `UCX_*` convex collision hulls are attached to a link, use those
     // for swept CCD (faster and matches runtime physics collision proxies).
-    let link_shapes: Vec<Vec<(&TriMesh, MeshBvh)>> = rig
+    let link_shapes: Vec<Vec<CcdShape>> = rig
         .links
         .iter()
         .map(|l| {
             if !l.collision_hulls.is_empty() {
                 l.collision_hulls
                     .iter()
-                    .map(|h| (h.as_ref(), MeshBvh::build(h.as_ref())))
+                    .map(|h| CcdShape { mesh: h, bvh: MeshBvh::build(h), convex: true })
                     .collect()
             } else if let Some(ref m) = l.mesh {
-                vec![(m.as_ref(), MeshBvh::build(m.as_ref()))]
+                vec![CcdShape { mesh: m, bvh: MeshBvh::build(m), convex: is_convex(m) }]
             } else {
                 Vec::new()
             }
@@ -102,8 +208,8 @@ pub fn check_swept_collisions(rig: &RigGraph, clip: &Clip, eps_tol: f64) -> Lint
         .iter()
         .map(|shapes| {
             let mut acc = Aabb::EMPTY;
-            for (m, _) in shapes {
-                acc = acc.union(&m.aabb());
+            for shape in shapes {
+                acc = acc.union(&shape.mesh.aabb());
             }
             acc
         })
@@ -117,8 +223,8 @@ pub fn check_swept_collisions(rig: &RigGraph, clip: &Clip, eps_tol: f64) -> Lint
                 l.inertial.max_radius_from_com
             } else {
                 let mut r = l.inertial.max_radius_from_com;
-                for (h, _) in &link_shapes[li] {
-                    for &p in &h.positions {
+                for shape in &link_shapes[li] {
+                    for &p in &shape.mesh.positions {
                         r = r.max((p - l.inertial.com_local).length());
                     }
                 }
@@ -190,77 +296,36 @@ pub fn check_swept_collisions(rig: &RigGraph, clip: &Clip, eps_tol: f64) -> Lint
                     continue;
                 }
 
-                // Narrowphase: Rotational Conservative Advancement loop on s in [0, dt]
-                let ma = &motions[i];
-                let mb = &motions[j];
-                let mut s = 0.0f64;
-                let max_ca_iters = 96;
-
-                for _iter in 0..max_ca_iters {
-                    let tf_a = ma.link_transform_at(s);
-                    let tf_b = mb.link_transform_at(s);
-                    let mut best_q = crate::bvh::MeshDistanceResult {
-                        distance: f64::INFINITY,
-                        point_a: Vec3::ZERO,
-                        point_b: Vec3::ZERO,
+                let (ma, mb) = (&motions[i], &motions[j]);
+                // What starts inside stays inside until it breaks through, so one look is enough.
+                if fi == 0 {
+                    let (tf_a, tf_b) = (ma.link_transform_at(0.0), mb.link_transform_at(0.0));
+                    let inside = |inner: usize, tf_in: &Transform, outer: usize, tf_out: &Transform| {
+                        link_shapes[inner].iter().find_map(|a| {
+                            link_shapes[outer].iter().find_map(|b| point_inside(a.mesh, tf_in, b.mesh, tf_out)).map(|p| (inner, outer, p))
+                        })
                     };
-                    'pair_eval: for (mesh_a, bvh_a) in &link_shapes[i] {
-                        for (mesh_b, bvh_b) in &link_shapes[j] {
-                            let q = mesh_min_distance(mesh_a, bvh_a, &tf_a, mesh_b, bvh_b, &tf_b);
-                            if q.distance < best_q.distance {
-                                best_q = q;
-                                if best_q.distance <= eps_tol {
-                                    break 'pair_eval;
-                                }
-                            }
-                        }
+                    if let Some((inner, outer, point)) = inside(i, &tf_a, j, &tf_b).or_else(|| inside(j, &tf_b, i, &tf_a)) {
+                        let message = format!("'{}' starts inside '{}'", rig.links[inner].name, rig.links[outer].name);
+                        report_hit(&mut report, rig, (i, j), (t0, t1), fi, Hit { s: 0.0, distance: 0.0, point, normal: Vec3::ZERO }, message);
+                        continue;
                     }
-                    let q = best_q;
-                    if q.distance <= eps_tol {
-                        let contact = (q.point_a + q.point_b) * 0.5;
-                        let normal = (q.point_b - q.point_a).normalize_or_zero();
-                        let toi = t0 + s;
-                        let col = SweptCollision {
-                            link_a: LinkId(i),
-                            link_b: LinkId(j),
-                            link_a_name: rig.links[i].name.clone(),
-                            link_b_name: rig.links[j].name.clone(),
-                            toi,
-                            interval_index: fi,
-                            contact_point: contact,
-                            normal,
-                            min_distance: q.distance,
-                        };
-                        report.push(LintIssue {
-                            severity: LintSeverity::Error,
-                            code: "SWEPT_INTERPENETRATION".into(),
-                            message: format!(
-                                "swept collision between '{}' and '{}' at t={:.4}s (gap={:.5}m)",
-                                col.link_a_name, col.link_b_name, col.toi, col.min_distance
-                            ),
-                            time_range: Some((t0, t1)),
-                            links: vec![col.link_a_name.clone(), col.link_b_name.clone()],
-                            contact_point: Some(contact),
-                        });
-                        report.collisions.push(col);
-                        break;
-                    }
+                }
 
-                    // Separating unit normal from A to B
-                    let n = (q.point_b - q.point_a) / q.distance;
-                    let v_max = (ma.vel - mb.vel).dot(n).max(0.0)
-                        + ma.r_max * ma.omega_norm
-                        + mb.r_max * mb.omega_norm;
-
-                    if v_max <= 1e-8 {
-                        // Provably collision-free for remainder of [t0 + s, t1]
-                        break;
+                // Narrowphase, for each pair of shapes up to the earliest contact so far
+                let mut first: Option<Hit> = None;
+                for a in &link_shapes[i] {
+                    for b in &link_shapes[j] {
+                        let until = first.as_ref().map_or(dt, |h| h.s);
+                        first = first_contact((ma, a), (mb, b), until, dt, eps_tol).or(first);
                     }
-                    let ds = ((q.distance - 0.5 * eps_tol).max(1e-6)) / v_max;
-                    s += ds;
-                    if s >= dt {
-                        break;
-                    }
+                }
+                if let Some(hit) = first {
+                    let message = format!(
+                        "swept collision between '{}' and '{}' at t={:.4}s (gap={:.5}m)",
+                        rig.links[i].name, rig.links[j].name, t0 + hit.s, hit.distance
+                    );
+                    report_hit(&mut report, rig, (i, j), (t0, t1), fi, hit, message);
                 }
             }
         }

@@ -1,0 +1,161 @@
+//! Collisions and bent joints that the checks used to miss (BONEDRY-0066).
+
+use bonedry_bind::{bind_rigid_2d, bind_rigid_assembly, PartInput, PartInput2D};
+use bonedry_core::{
+    Axis, Clip, Clip2D, JointKind, JointKind2D, LinkId, LinkTrack, LinkTrack2D, Mesh2D, Quat, Rig2D, RigGraph, Shape2D, Transform,
+    Transform2D, TriMesh, Vec2, Vec3,
+};
+use bonedry_lint::{check_swept_collisions, check_swept_collisions_2d, lint_rig_and_clip, lint_rig_and_clip_2d, LintConfig};
+use std::sync::Arc;
+
+/// Two loose parts, the first at the origin.
+fn pair(a: TriMesh, b: TriMesh, at: Vec3) -> RigGraph {
+    let part = |name: &str, mesh, at| PartInput { name: name.into(), mesh: Arc::new(mesh), rest_world: Transform::from_pos(at), tags: Vec::new() };
+    bind_rigid_assembly("pair", &[part("a", a, Vec3::ZERO), part("b", b, at)], Some("a"), 1000.0).unwrap()
+}
+
+/// A clip that takes link 1 through `poses`, a tenth of a second apart.
+fn moves(poses: &[Transform]) -> Clip {
+    let mut clip = Clip::new("go", 0.1 * (poses.len() - 1) as f64, 10.0, false);
+    clip.times = (0..poses.len()).map(|k| 0.1 * k as f64).collect();
+    clip.link_tracks = vec![LinkTrack {
+        link_id: LinkId(1),
+        link_name: "b".into(),
+        positions: poses.iter().map(|p| p.pos).collect(),
+        rotations: poses.iter().map(|p| p.rot).collect(),
+        scales: vec![Vec3::ONE; poses.len()],
+    }];
+    clip
+}
+
+fn joined(a: TriMesh, b: TriMesh) -> TriMesh {
+    let n = a.positions.len() as u32;
+    let positions = a.positions.iter().chain(&b.positions).copied().collect();
+    let indices = a.indices.iter().copied().chain(b.indices.iter().map(|t| t.map(|i| i + n))).collect();
+    TriMesh::new("joined", positions, indices)
+}
+
+#[test]
+fn a_roller_that_grazes_a_wall_and_then_touches_it_is_reported() {
+    // Turning fast 0.3 mm away, it comes 0.5 mm nearer in the course of one frame.
+    let wall = TriMesh::make_box("wall", 0.1, 1.0, 1.0);
+    let roller = TriMesh::make_cylinder("roller", 0.1, 0.2, 64, Axis::Z);
+    let near = |gap: f64, turn: f64| Transform::from_pos_rot(Vec3::new(0.15 + gap, 0.0, 0.0), Quat::from_axis_angle(Vec3::Z, turn));
+    let rig = pair(wall, roller, near(3e-4, 0.0).pos);
+    let hit = check_swept_collisions(&rig, &moves(&[near(3e-4, 0.0), near(-2e-4, 3.0)]), 1e-4);
+    assert_eq!(hit.collisions.len(), 1, "{:?}", hit.issues);
+    let clear = check_swept_collisions(&rig, &moves(&[near(3e-4, 0.0), near(3e-4, 3.0)]), 1e-4);
+    assert!(clear.is_clean(), "{:?}", clear.issues);
+}
+
+#[test]
+fn a_part_that_slides_along_a_channel_into_its_end_is_reported() {
+    // The floor is nearest, and the part moves along it; the stop at the end is part of the same mesh.
+    let stop = TriMesh::make_box("stop", 0.1, 0.2, 0.4).transformed(&Transform::from_pos(Vec3::new(0.5, 0.0, 0.0)));
+    let channel = joined(TriMesh::make_box("floor", 1.0, 0.2, 0.1), stop);
+    let at = |x: f64| Transform::from_pos(Vec3::new(x, 0.0, 0.11));
+    let rig = pair(channel, TriMesh::make_box("b", 0.1, 0.1, 0.1), at(0.0).pos);
+    let rep = check_swept_collisions(&rig, &moves(&[at(0.0), at(0.8)]), 1e-4);
+    assert_eq!(rep.collisions.len(), 1);
+    assert!((rep.collisions[0].toi - 0.05).abs() < 1e-3, "{}", rep.collisions[0].toi);
+    assert!(check_swept_collisions(&rig, &moves(&[at(0.0), at(0.35)]), 1e-4).is_clean());
+}
+
+#[test]
+fn a_part_inside_another_is_reported() {
+    let at = |x: f64| Transform::from_pos(Vec3::new(x, 0.0, 0.0));
+    let rig = pair(TriMesh::make_box("a", 1.0, 1.0, 1.0), TriMesh::make_box("b", 0.1, 0.1, 0.1), at(0.1).pos);
+    let rep = check_swept_collisions(&rig, &moves(&[at(0.1), at(0.2), at(0.1)]), 1e-4);
+    assert_eq!(rep.issues.len(), 1, "once, not once a frame: {:?}", rep.issues);
+    assert!(rep.issues[0].message.contains("inside"));
+    // Beside it, within the box around it, but not in it.
+    let ring = joined(
+        TriMesh::make_box("l", 0.1, 1.0, 1.0).transformed(&at(-0.45)),
+        TriMesh::make_box("r", 0.1, 1.0, 1.0).transformed(&at(0.45)),
+    );
+    let rig = pair(ring, TriMesh::make_box("b", 0.1, 0.1, 0.1), at(0.0).pos);
+    assert!(check_swept_collisions(&rig, &moves(&[at(0.0), at(0.1)]), 1e-4).is_clean());
+}
+
+fn codes(rig: &RigGraph, poses: &[Transform]) -> Vec<String> {
+    let cfg = LintConfig { check_swept_collision: false, check_ldlj: false, check_hygiene: false, ..LintConfig::default() };
+    lint_rig_and_clip(rig, Some(&moves(poses)), &cfg, &[]).issues.into_iter().map(|i| i.code).collect()
+}
+
+/// An IK or a generated clip has poses and no joint curves.
+#[test]
+fn joints_bent_too_far_are_reported_without_joint_curves() {
+    let deg = f64::to_radians;
+    let kinds = [
+        (JointKind::Hinge { axis: Vec3::Y, range: Some((deg(-30.0), deg(200.0))) }, Vec3::Y, 190.0, -40.0),
+        (JointKind::Ball { swing_limit: Some(deg(40.0)), twist_limit: None }, Vec3::Z, 0.0, 0.0),
+        (JointKind::Ball { swing_limit: None, twist_limit: Some((deg(-20.0), deg(50.0))) }, Vec3::Z, 45.0, -25.0),
+    ];
+    for (k, (kind, axis, good, bad)) in kinds.into_iter().enumerate() {
+        let mut rig = pair(TriMesh::make_box("a", 0.1, 0.1, 0.1), TriMesh::make_box("b", 0.1, 0.1, 0.4), Vec3::new(0.0, 0.0, 0.3));
+        rig.add_joint_world("j", LinkId(0), LinkId(1), kind, Vec3::ZERO, axis, 0.0);
+        let turned = |about: Vec3, angle: f64| {
+            let q = Quat::from_axis_angle(about, deg(angle));
+            Transform::from_pos_rot(q.rotate_vec3(Vec3::new(0.0, 0.0, 0.3)), q)
+        };
+        let rest = turned(axis, 0.0);
+        // The second one swings about X; the others turn about their axis.
+        let (good, bad) = if k == 1 { (turned(Vec3::X, 35.0), turned(Vec3::X, 45.0)) } else { (turned(axis, good), turned(axis, bad)) };
+        assert_eq!(codes(&rig, &[rest, good, rest]), [""; 0], "joint {k}");
+        assert_eq!(codes(&rig, &[rest, bad, rest]), ["JOINT_LIMIT_VIOLATION"], "joint {k}");
+    }
+}
+
+/// A post a metre to the right, and a part at the origin.
+fn pair_2d(b: Mesh2D, collider: Shape2D) -> Rig2D {
+    let part = |name: &str, mesh: Mesh2D, colliders, at: f64| PartInput2D {
+        name: name.into(), mesh: Some(Arc::new(mesh)), colliders, rest_world: Transform2D::from_pos(Vec2::new(at, 0.0)), z_order: 0, is_static: at > 0.0,
+        restitution: 0.0, friction: 0.5, density: None, tags: Vec::new(),
+    };
+    let post = Shape2D::Rect { center: Vec2::ZERO, half_extents: Vec2::new(0.05, 0.05) };
+    let parts = [part("a", Mesh2D::make_rect("a", 0.1, 0.1), vec![post], 1.0), part("b", b, vec![collider], 0.0)];
+    bind_rigid_2d("pair", Some("a"), &parts, 100.0, Vec2::ZERO, None, 100.0).unwrap()
+}
+
+fn turns_2d(from: f64, to: f64) -> Clip2D {
+    let mut clip = Clip2D::new("go", 0.2, 10.0, false);
+    clip.link_tracks = vec![LinkTrack2D {
+        link_id: LinkId(1),
+        link_name: "b".into(),
+        positions: vec![Vec2::ZERO; 3],
+        angles: vec![from, 0.5 * (from + to), to],
+        scales: vec![Vec2::ONE; 3],
+        shears: vec![Vec2::ZERO; 3],
+    }];
+    clip
+}
+
+#[test]
+fn a_2d_part_drawn_far_from_its_pivot_is_checked_where_it_is() {
+    // It turns about the origin, a metre away from its shape, and passes through the post.
+    let rig = pair_2d(Mesh2D::make_rect("b", 0.1, 0.1), Shape2D::Circle { center: Vec2::new(1.0, 0.0), radius: 0.05 });
+    let rep = check_swept_collisions_2d(&rig, &turns_2d(-1.2, 1.2), 1e-4);
+    assert_eq!(rep.collisions.len(), 1);
+    assert!(check_swept_collisions_2d(&rig, &turns_2d(0.5, 1.2), 1e-4).is_clean());
+}
+
+#[test]
+fn a_2d_roller_that_grazes_a_wall_and_then_touches_it_is_reported() {
+    let rig = pair_2d(Mesh2D::make_rect("b", 0.1, 0.1), Shape2D::Circle { center: Vec2::ZERO, radius: 0.5 });
+    let mut clip = turns_2d(0.0, 6.0);
+    let at = |gap: f64| Vec2::new(0.45 - gap, 0.0);
+    clip.link_tracks[0].positions = vec![at(6e-3), at(5e-3), at(-3e-3)];
+    let rep = check_swept_collisions_2d(&rig, &clip, 1e-4);
+    assert_eq!(rep.collisions.len(), 1);
+    assert!((rep.collisions[0].toi - 0.1625).abs() < 0.003, "{}", rep.collisions[0].toi);
+}
+
+#[test]
+fn a_2d_joint_bent_too_far_is_reported_without_joint_curves() {
+    let mut rig = pair_2d(Mesh2D::make_rect("b", 0.1, 0.1), Shape2D::Circle { center: Vec2::ZERO, radius: 0.05 });
+    rig.add_joint_world("j", LinkId(0), LinkId(1), JointKind2D::Revolute { range: Some((-0.5, 3.5)) }, Vec2::ZERO, Vec2::X, 0.0);
+    let cfg = LintConfig { check_swept_collision: false, check_ldlj: false, ..LintConfig::default() };
+    let codes = |to: f64| -> Vec<String> { lint_rig_and_clip_2d(&rig, Some(&turns_2d(0.0, to)), &cfg, &[]).issues.into_iter().map(|i| i.code).collect() };
+    assert_eq!(codes(3.4), [""; 0]);
+    assert_eq!(codes(-0.6), ["JOINT_LIMIT_2D"]);
+}

@@ -777,22 +777,23 @@ pub fn build_humanoid_balance_rig(name: &str) -> RigGraph {
     let (uarm_l, farm_l) = (id("upper_arm_L"), id("forearm_L"));
     let (uarm_r, farm_r) = (id("upper_arm_R"), id("forearm_R"));
 
+    // A ball joint twists about the limb that hangs from it, and swings away from it.
     // Articulated joints (also exported cleanly to MuJoCo MJCF / URDF / USD / UE5 / Godot / Unity)
-    rig.add_joint_world("waist", pelvis, torso, JointKind::Ball { swing_limit: Some(0.8), twist_limit: Some((-0.6, 0.6)) }, Vec3::new(0.0, 0.0, 1.02), Vec3::Y, 2.0);
+    rig.add_joint_world("waist", pelvis, torso, JointKind::Ball { swing_limit: Some(0.8), twist_limit: Some((-0.6, 0.6)) }, Vec3::new(0.0, 0.0, 1.02), Vec3::Z, 2.0);
     rig.add_joint_world("neck", torso, head, JointKind::Fixed, Vec3::new(0.0, 0.0, 1.42), Vec3::Z, 0.5);
 
-    rig.add_joint_world("hip_L", pelvis, thigh_l, JointKind::Ball { swing_limit: Some(1.4), twist_limit: Some((-0.6, 0.6)) }, Vec3::new(0.0, 0.10, 0.89), Vec3::Y, 1.5);
+    rig.add_joint_world("hip_L", pelvis, thigh_l, JointKind::Ball { swing_limit: Some(1.4), twist_limit: Some((-0.6, 0.6)) }, Vec3::new(0.0, 0.10, 0.89), Vec3::Z, 1.5);
     rig.add_joint_world("knee_L", thigh_l, shin_l, JointKind::Hinge { axis: Vec3::Y, range: Some((0.0, 2.2)) }, Vec3::new(0.0, 0.10, 0.47), Vec3::Y, 1.2);
-    rig.add_joint_world("ankle_L", shin_l, foot_l, JointKind::Hinge { axis: Vec3::Y, range: Some((-0.7, 0.7)) }, Vec3::new(0.0, 0.10, 0.06), Vec3::Y, 0.8);
+    rig.add_joint_world("ankle_L", shin_l, foot_l, JointKind::Hinge { axis: Vec3::Y, range: Some((-ANKLE_RANGE, ANKLE_RANGE)) }, Vec3::new(0.0, 0.10, 0.06), Vec3::Y, 0.8);
 
-    rig.add_joint_world("hip_R", pelvis, thigh_r, JointKind::Ball { swing_limit: Some(1.4), twist_limit: Some((-0.6, 0.6)) }, Vec3::new(0.0, -0.10, 0.89), Vec3::Y, 1.5);
+    rig.add_joint_world("hip_R", pelvis, thigh_r, JointKind::Ball { swing_limit: Some(1.4), twist_limit: Some((-0.6, 0.6)) }, Vec3::new(0.0, -0.10, 0.89), Vec3::Z, 1.5);
     rig.add_joint_world("knee_R", thigh_r, shin_r, JointKind::Hinge { axis: Vec3::Y, range: Some((0.0, 2.2)) }, Vec3::new(0.0, -0.10, 0.47), Vec3::Y, 1.2);
-    rig.add_joint_world("ankle_R", shin_r, foot_r, JointKind::Hinge { axis: Vec3::Y, range: Some((-0.7, 0.7)) }, Vec3::new(0.0, -0.10, 0.06), Vec3::Y, 0.8);
+    rig.add_joint_world("ankle_R", shin_r, foot_r, JointKind::Hinge { axis: Vec3::Y, range: Some((-ANKLE_RANGE, ANKLE_RANGE)) }, Vec3::new(0.0, -0.10, 0.06), Vec3::Y, 0.8);
 
-    rig.add_joint_world("shoulder_L", torso, uarm_l, JointKind::Ball { swing_limit: Some(2.0), twist_limit: Some((-1.0, 1.0)) }, Vec3::new(0.0, 0.20, 1.37), Vec3::Y, 0.8);
+    rig.add_joint_world("shoulder_L", torso, uarm_l, JointKind::Ball { swing_limit: Some(2.0), twist_limit: Some((-1.0, 1.0)) }, Vec3::new(0.0, 0.20, 1.37), Vec3::Z, 0.8);
     rig.add_joint_world("elbow_L", uarm_l, farm_l, JointKind::Hinge { axis: Vec3::Y, range: Some((-2.2, 0.0)) }, Vec3::new(0.0, 0.20, 1.10), Vec3::Y, 0.6);
 
-    rig.add_joint_world("shoulder_R", torso, uarm_r, JointKind::Ball { swing_limit: Some(2.0), twist_limit: Some((-1.0, 1.0)) }, Vec3::new(0.0, -0.20, 1.37), Vec3::Y, 0.8);
+    rig.add_joint_world("shoulder_R", torso, uarm_r, JointKind::Ball { swing_limit: Some(2.0), twist_limit: Some((-1.0, 1.0)) }, Vec3::new(0.0, -0.20, 1.37), Vec3::Z, 0.8);
     rig.add_joint_world("elbow_R", uarm_r, farm_r, JointKind::Hinge { axis: Vec3::Y, range: Some((-2.2, 0.0)) }, Vec3::new(0.0, -0.20, 1.10), Vec3::Y, 0.6);
 
     rig
@@ -811,6 +812,31 @@ fn seg_transform(p0: Vec3, p1: Vec3, ref_forward: Vec3) -> Transform {
     let x_axis = y_axis.cross(z_axis).normalize_or_zero();
     let rot = Quat::from_mat3(&bonedry_core::Mat3::from_cols(x_axis, y_axis, z_axis));
     Transform::from_pos_rot((p0 + p1) * 0.5, rot)
+}
+
+/// The most an ankle bends either way.
+const ANKLE_RANGE: f64 = 0.7;
+
+/// Thigh, shin and foot of a leg from the hip to the simulated foot on the floor.
+///
+/// Where the shin leans further than the ankle bends, the heel comes up and the foot turns on its toe.
+fn leg_pose(hip: Vec3, foot: Vec3, yaw: f64, fwd: Vec3, knee_out: f64) -> (Transform, Transform, Transform) {
+    let heading = Quat::from_axis_angle(Vec3::Z, yaw);
+    let toe = Vec3::new(0.145, 0.0, 0.0);
+    let mut heel_up = 0.0;
+    loop {
+        let turn = heading.mul(Quat::from_axis_angle(Vec3::Y, heel_up));
+        let on_foot = |p: Vec3| foot + heading.rotate_vec3(toe) + turn.rotate_vec3(p - toe);
+        let ik = solve_two_bone_ik(hip, 0.42, 0.42, on_foot(Vec3::new(0.0, 0.0, 0.06)), hip + fwd * 0.45 + Vec3::new(0.0, knee_out, -0.35));
+        let shin = seg_transform(ik.mid, ik.end, fwd);
+        let up = heading.conjugate().rotate_vec3(shin.rot.rotate_vec3(Vec3::Z));
+        let excess = up.x.atan2(up.z) - heel_up - ANKLE_RANGE;
+        if excess > 1e-3 && heel_up < 1.0 {
+            heel_up += excess;
+            continue;
+        }
+        return (seg_transform(hip, ik.mid, fwd), shin, Transform::from_pos_rot(on_foot(Vec3::new(0.04, 0.0, 0.0325)), turn));
+    }
 }
 
 /// Roll out a trained `PolicyMlp` (or a zero/untrained policy) in `BalanceEnv` and emit BOTH
@@ -852,26 +878,12 @@ pub fn rollout_balance_policy(
 
         let fwd = q_pelvis.rotate_vec3(Vec3::X);
 
-        // Exact Analytic 2-Bone IK for both legs from hip socket to simulated foot ankle
+        // Two-bone legs from the hip socket to the ankle of the simulated foot
         let hip_l = tf_pelvis.transform_point(Vec3::new(0.0, 0.10, -0.05));
-        let ankle_l = env.left_foot + Vec3::new(0.0, 0.0, 0.06);
-        let ik_l = solve_two_bone_ik(hip_l, 0.42, 0.42, ankle_l, hip_l + fwd * 0.45 + Vec3::new(0.0, 0.08, -0.35));
-        let tf_thigh_l = seg_transform(hip_l, ik_l.mid, fwd);
-        let tf_shin_l = seg_transform(ik_l.mid, ik_l.end, fwd);
-        let tf_foot_l = Transform::from_pos_rot(
-            env.left_foot + Vec3::new(0.04, 0.0, 0.0325),
-            Quat::from_axis_angle(Vec3::Z, env.yaw),
-        );
+        let (tf_thigh_l, tf_shin_l, tf_foot_l) = leg_pose(hip_l, env.left_foot, env.yaw, fwd, 0.08);
 
         let hip_r = tf_pelvis.transform_point(Vec3::new(0.0, -0.10, -0.05));
-        let ankle_r = env.right_foot + Vec3::new(0.0, 0.0, 0.06);
-        let ik_r = solve_two_bone_ik(hip_r, 0.42, 0.42, ankle_r, hip_r + fwd * 0.45 + Vec3::new(0.0, -0.08, -0.35));
-        let tf_thigh_r = seg_transform(hip_r, ik_r.mid, fwd);
-        let tf_shin_r = seg_transform(ik_r.mid, ik_r.end, fwd);
-        let tf_foot_r = Transform::from_pos_rot(
-            env.right_foot + Vec3::new(0.04, 0.0, 0.0325),
-            Quat::from_axis_angle(Vec3::Z, env.yaw),
-        );
+        let (tf_thigh_r, tf_shin_r, tf_foot_r) = leg_pose(hip_r, env.right_foot, env.yaw, fwd, -0.08);
 
         // Counter-balance arm windmilling reacting to CoM velocity & torso tilt!
         let sh_l = tf_torso.transform_point(Vec3::new(0.0, 0.20, 0.15));

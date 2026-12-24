@@ -19,7 +19,9 @@ fn arm_3d(shoulder: JointKind) -> RigGraph {
     };
     let mut rig = bonedry_bind::bind_rigid_assembly("arm", &[part("base", 0.0), part("upper", 0.3), part("tool", 0.6)], Some("base"), 2700.0).unwrap();
     let [base, upper, tool] = ["base", "upper", "tool"].map(|n| rig.link_id(n).unwrap());
-    rig.add_joint_world("shoulder", base, upper, shoulder, Vec3::new(0.15, 0.0, 1.0), Vec3::Y, 0.2);
+    // A ball joint has its axis along the arm.
+    let axis = if matches!(shoulder, JointKind::Ball { .. }) { Vec3::X } else { Vec3::Y };
+    rig.add_joint_world("shoulder", base, upper, shoulder, Vec3::new(0.15, 0.0, 1.0), axis, 0.2);
     rig.add_joint_world("grip", upper, tool, JointKind::Fixed, Vec3::new(0.45, 0.0, 1.0), Vec3::Y, 0.2);
     rig
 }
