@@ -595,33 +595,37 @@ run: show each fault before fixing it.
   Source: review-code-2026-12-23.
   Priority: 2 — Wrong result in ordinary use, usually without a warning.
 
-- 📋 [BONEDRY-0049] **Find the root bone of a loaded .glb.**
+- ✅ [BONEDRY-0049] **Find the root bone of a loaded .glb.**
   import_glb_animated_bytes never sets rig.root, so a joint is taken for
   a loop closure.
+  Fixed 2026-12-24 in 1b955f9.
   **Layman:** A loaded animation can lose part of its skeleton when the file does not list the root bone first.
   Kind: fix.
   Source: review-code-2026-12-23.
   Priority: 2 — Wrong result in ordinary use, usually without a warning.
 
-- 📋 [BONEDRY-0050] **Stand a loaded .bvh on the ground.**
+- ✅ [BONEDRY-0050] **Stand a loaded .bvh on the ground.**
   bvh_import.rs adds the rest pose's ground shift to root positions that
   are already absolute.
+  Fixed 2026-12-24 in 1b955f9.
   **Layman:** A character from a motion-capture file can float a metre above the ground.
   Kind: fix.
   Source: review-code-2026-12-23.
   Priority: 2 — Wrong result in ordinary use, usually without a warning.
 
-- 📋 [BONEDRY-0051] **Scale the joints along with the rig in scale_rig.**
+- ✅ [BONEDRY-0051] **Scale the joints along with the rig in scale_rig.**
   engine.rs scale_rig leaves joint anchors, hulls, inertia, cloth and
   props unscaled.
+  Fixed 2026-12-24 in 1b955f9.
   **Layman:** Resizing a character leaves its joints at the old size, so its limbs come apart when it moves.
   Kind: fix.
   Source: review-code-2026-12-23.
   Priority: 2 — Wrong result in ordinary use, usually without a warning.
 
-- 📋 [BONEDRY-0052] **Keep the head and arms on a layered body.**
+- ✅ [BONEDRY-0052] **Keep the head and arms on a layered body.**
   apply_additive_layer_3d and its 2D twin give an unmasked child of a
   masked bone its old world pose.
+  Fixed 2026-12-24 in 1b955f9.
   **Layman:** Borrowing only the chest from another animation leaves the head and arms behind.
   Kind: fix.
   Source: review-code-2026-12-23.
@@ -799,9 +803,10 @@ run: show each fault before fixing it.
   Source: review-code-2026-12-23.
   Priority: 2 — Wrong result in ordinary use, usually without a warning.
 
-- 📋 [BONEDRY-0072] **Keep the legs joined in crouch_walk.**
+- ✅ [BONEDRY-0072] **Keep the legs joined in crouch_walk.**
   traversal.rs generate_crouch_walk_3d lowers bones by different amounts
   after IK.
+  Fixed 2026-12-24 in 1b955f9.
   **Layman:** Knees and ankles come apart in a crouching walk.
   Kind: fix.
   Source: review-code-2026-12-23.
