@@ -1,6 +1,9 @@
 //! 2D Cloth, Props, Combat, Traversal, Quadruped, Ragdoll, Synced Duel, Facial, Retarget & State-Machine DSL Dispatch.
 
-use crate::engine::{count_kw, get_kw, get_pos_or_kw, BoneDryEngine, RuntimeVal, MAX_CLOTH_SIDE};
+use crate::engine::{
+    bool_kw, count_kw, f64_kw, get_kw, get_pos_or_kw, opt_bool, opt_f64, opt_str, opt_vec2, str_kw,
+    vec2_kw, BoneDryEngine, RuntimeVal, MAX_CLOTH_SIDE,
+};
 use crate::engine_2d::{
     ensure_clip_2d, expect_rig_2d, finalize_clip_builder_2d, hang_cloth_2d, parse_color_rgb, parse_str_list, rig_with_bones_2d,
 };
@@ -13,7 +16,6 @@ use bonedry_core::{
     Mesh2D, Rig2D, RootMotionMode, SlotSwap2D, Socket2D, StateMachineSpec, StateNodeSpec,
     StateTransitionSpec, Vec2,
 };
-use bonedry_lint::LintConfig;
 use bonedry_motion::{
     apply_additive_layer_2d, apply_blink_cycle_2d, apply_foot_lock_2d, apply_hitstop_2d,
     apply_jiggle_bone_2d, apply_lip_sync_2d, apply_look_at_2d, apply_motion_polish_2d,
@@ -61,15 +63,9 @@ pub(crate) fn eval_gamedev_call_2d(
     match call.name.as_str() {
         "cloth_cape" | "cloth_cape_2d" => {
             let mut rig = rig_with_bones_2d(input, &call.name)?;
-            let name = get_pos_or_kw(&call.args, 0, "name")
-                .map(|v| v.as_str())
-                .transpose()?
-                .unwrap_or("cape")
+            let name = opt_str(get_pos_or_kw(&call.args, 0, "name"))?.unwrap_or("cape")
                 .to_string();
-            let attach_name = get_kw(&call.args, "attach")
-                .map(|v| v.as_str())
-                .transpose()?
-                .unwrap_or("torso");
+            let attach_name = str_kw(&call.args, "attach", "torso")?;
             let attach_id = rig
                 .link_id(attach_name)
                 .or_else(|| rig.link_id("chest"))
@@ -79,45 +75,28 @@ pub(crate) fn eval_gamedev_call_2d(
                 .bone_length
                 .map(|len| attach_tf.transform_point(Vec2::new(len * 0.85, 0.0)))
                 .unwrap_or(attach_tf.pos);
-            let collar = get_kw(&call.args, "at")
-                .map(|v| v.as_vec2())
-                .transpose()?
+            let collar = opt_vec2(get_kw(&call.args, "at"))?
                 .map(|p| p * sc)
                 .unwrap_or(default_collar);
-            let width_top = get_kw(&call.args, "width_top")
-                .or_else(|| get_kw(&call.args, "width"))
-                .map(|v| v.as_f64())
-                .transpose()?
+            let width_top = opt_f64(get_kw(&call.args, "width_top").or_else(|| get_kw(&call.args, "width")))?
                 .unwrap_or(0.08)
                 * sc;
-            let width_bottom = get_kw(&call.args, "width_bottom")
-                .or_else(|| get_kw(&call.args, "flare"))
-                .map(|v| v.as_f64())
-                .transpose()?
+            let width_bottom = opt_f64(get_kw(&call.args, "width_bottom").or_else(|| get_kw(&call.args, "flare")))?
                 .unwrap_or(width_top * 3.5)
                 * sc;
-            let length = get_kw(&call.args, "length")
-                .map(|v| v.as_f64())
-                .transpose()?
-                .unwrap_or(0.72)
+            let length = f64_kw(&call.args, "length", 0.72)?
                 * sc;
             let cols = count_kw(&call.args, "cols", 4, MAX_CLOTH_SIDE)?;
             let rows = count_kw(&call.args, "rows", 7, MAX_CLOTH_SIDE)?;
-            let z_order = get_kw(&call.args, "z_order")
-                .map(|v| v.as_f64())
-                .transpose()?
-                .unwrap_or(-5.0) as i32;
+            let z_order = f64_kw(&call.args, "z_order", -5.0)? as i32;
             let col_rgb = parse_color_rgb(get_kw(&call.args, "color"))?.unwrap_or([0.76, 0.18, 0.20]);
-            let mat_name = get_kw(&call.args, "material")
-                .or_else(|| get_kw(&call.args, "preset"))
-                .map(|v| v.as_str())
-                .transpose()?
+            let mat_name = opt_str(get_kw(&call.args, "material").or_else(|| get_kw(&call.args, "preset")))?
                 .unwrap_or("cape");
             let mut mat = ClothMaterial::from_preset(mat_name);
-            if let Some(d) = get_kw(&call.args, "drag").map(|v| v.as_f64()).transpose()? {
+            if let Some(d) = opt_f64(get_kw(&call.args, "drag"))? {
                 mat.drag = d.max(0.0);
             }
-            if let Some(b) = get_kw(&call.args, "bend").map(|v| v.as_f64()).transpose()? {
+            if let Some(b) = opt_f64(get_kw(&call.args, "bend"))? {
                 mat.bend_compliance = b.max(1e-4);
             }
             // Replace any existing garment with the same name
@@ -142,52 +121,29 @@ pub(crate) fn eval_gamedev_call_2d(
         "cloth_skirt" | "cloth_skirt_2d" | "cloth_panel" | "cloth_panel_2d" => {
             let mut rig = rig_with_bones_2d(input, &call.name)?;
             let is_panel = call.name.starts_with("cloth_panel");
-            let name = get_pos_or_kw(&call.args, 0, "name")
-                .map(|v| v.as_str())
-                .transpose()?
-                .unwrap_or(if is_panel { "banner" } else { "skirt" })
+            let name = opt_str(get_pos_or_kw(&call.args, 0, "name"))?.unwrap_or(if is_panel { "banner" } else { "skirt" })
                 .to_string();
-            let attach_name = get_kw(&call.args, "attach")
-                .map(|v| v.as_str())
-                .transpose()?
-                .unwrap_or(if is_panel { &rig.links[rig.root.0].name } else { "pelvis" })
+            let attach_name = str_kw(&call.args, "attach", if is_panel { &rig.links[rig.root.0].name } else { "pelvis" })?
                 .to_string();
             let attach_id = rig.link_id(&attach_name).unwrap_or(rig.root);
             let attach_tf = rig.links[attach_id.0].rest_world;
-            let at = get_kw(&call.args, "at")
-                .map(|v| v.as_vec2())
-                .transpose()?
+            let at = opt_vec2(get_kw(&call.args, "at"))?
                 .map(|p| p * sc)
                 .unwrap_or(attach_tf.pos);
-            let width_top = get_kw(&call.args, "width_top")
-                .or_else(|| get_kw(&call.args, "width"))
-                .map(|v| v.as_f64())
-                .transpose()?
+            let width_top = opt_f64(get_kw(&call.args, "width_top").or_else(|| get_kw(&call.args, "width")))?
                 .unwrap_or(if is_panel { 0.45 } else { 0.16 })
                 * sc;
-            let width_bottom = get_kw(&call.args, "width_bottom")
-                .or_else(|| get_kw(&call.args, "flare"))
-                .map(|v| v.as_f64())
-                .transpose()?
+            let width_bottom = opt_f64(get_kw(&call.args, "width_bottom").or_else(|| get_kw(&call.args, "flare")))?
                 .unwrap_or(if is_panel { width_top } else { width_top * 2.1 })
                 * sc;
-            let length = get_kw(&call.args, "length")
-                .or_else(|| get_kw(&call.args, "height"))
-                .map(|v| v.as_f64())
-                .transpose()?
+            let length = opt_f64(get_kw(&call.args, "length").or_else(|| get_kw(&call.args, "height")))?
                 .unwrap_or(if is_panel { 0.65 } else { 0.42 })
                 * sc;
             let cols = count_kw(&call.args, "cols", 5, MAX_CLOTH_SIDE)?;
             let rows = count_kw(&call.args, "rows", 7, MAX_CLOTH_SIDE)?;
-            let z_order = get_kw(&call.args, "z_order")
-                .map(|v| v.as_f64())
-                .transpose()?
-                .unwrap_or(4.0) as i32;
+            let z_order = f64_kw(&call.args, "z_order", 4.0)? as i32;
             let col_rgb = parse_color_rgb(get_kw(&call.args, "color"))?.unwrap_or([0.28, 0.56, 0.84]);
-            let mat_name = get_kw(&call.args, "material")
-                .or_else(|| get_kw(&call.args, "preset"))
-                .map(|v| v.as_str())
-                .transpose()?
+            let mat_name = opt_str(get_kw(&call.args, "material").or_else(|| get_kw(&call.args, "preset")))?
                 .unwrap_or("cotton");
             let mat = ClothMaterial::from_preset(mat_name);
             rig.cloths.retain(|c| c.name != name);
@@ -210,39 +166,22 @@ pub(crate) fn eval_gamedev_call_2d(
 
         "cloth_hair" | "cloth_hair_2d" => {
             let mut rig = rig_with_bones_2d(input, "cloth_hair()")?;
-            let name = get_pos_or_kw(&call.args, 0, "name")
-                .map(|v| v.as_str())
-                .transpose()?
-                .unwrap_or("ponytail")
+            let name = opt_str(get_pos_or_kw(&call.args, 0, "name"))?.unwrap_or("ponytail")
                 .to_string();
-            let attach_name = get_kw(&call.args, "attach")
-                .map(|v| v.as_str())
-                .transpose()?
-                .unwrap_or("head")
+            let attach_name = str_kw(&call.args, "attach", "head")?
                 .to_string();
             let attach_id = rig.link_id(&attach_name).unwrap_or(rig.root);
             let attach_tf = rig.links[attach_id.0].rest_world;
-            let at = get_kw(&call.args, "at")
-                .map(|v| v.as_vec2())
-                .transpose()?
+            let at = opt_vec2(get_kw(&call.args, "at"))?
                 .map(|p| p * sc)
                 .unwrap_or(attach_tf.pos + Vec2::new(-0.08 * sc, 0.12 * sc));
-            let width = get_kw(&call.args, "width")
-                .map(|v| v.as_f64())
-                .transpose()?
-                .unwrap_or(0.14)
+            let width = f64_kw(&call.args, "width", 0.14)?
                 * sc;
-            let length = get_kw(&call.args, "length")
-                .map(|v| v.as_f64())
-                .transpose()?
-                .unwrap_or(0.45)
+            let length = f64_kw(&call.args, "length", 0.45)?
                 * sc;
             let cols = count_kw(&call.args, "cols", 3, MAX_CLOTH_SIDE)?;
             let rows = count_kw(&call.args, "rows", 6, MAX_CLOTH_SIDE)?;
-            let z_order = get_kw(&call.args, "z_order")
-                .map(|v| v.as_f64())
-                .transpose()?
-                .unwrap_or(1.0) as i32;
+            let z_order = f64_kw(&call.args, "z_order", 1.0)? as i32;
             let col_rgb = parse_color_rgb(get_kw(&call.args, "color"))?.unwrap_or([0.28, 0.18, 0.10]);
             rig.cloths.retain(|c| c.name != name);
             rig.cloths.push(ClothGarment2D::make_hair_2d(
@@ -273,7 +212,6 @@ pub(crate) fn eval_gamedev_call_2d(
                 mut keyframes,
                 mut draw_orders,
                 mut clip,
-                lint_cfg: lc,
             } = input
             else {
                 return Err("cloth_sim() requires a 2D animate() pipeline".into());
@@ -283,25 +221,25 @@ pub(crate) fn eval_gamedev_call_2d(
                 gravity: rig.gravity,
                 ..ClothSim2DConfig::default()
             };
-            if let Some(g) = get_kw(&call.args, "gravity").map(|v| v.as_vec2()).transpose()? {
+            if let Some(g) = opt_vec2(get_kw(&call.args, "gravity"))? {
                 cfg.gravity = g;
             }
-            if let Some(w) = get_kw(&call.args, "wind").map(|v| v.as_vec2()).transpose()? {
+            if let Some(w) = opt_vec2(get_kw(&call.args, "wind"))? {
                 cfg.wind = w;
             }
-            if let Some(ga) = get_kw(&call.args, "gust").map(|v| v.as_f64()).transpose()? {
+            if let Some(ga) = opt_f64(get_kw(&call.args, "gust"))? {
                 cfg.gust_amp = ga;
             }
-            if let Some(gh) = get_kw(&call.args, "gust_hz").map(|v| v.as_f64()).transpose()? {
+            if let Some(gh) = opt_f64(get_kw(&call.args, "gust_hz"))? {
                 cfg.gust_hz = gh;
             }
-            if let Some(s) = get_kw(&call.args, "substeps").map(|v| v.as_f64()).transpose()? {
+            if let Some(s) = opt_f64(get_kw(&call.args, "substeps"))? {
                 cfg.substeps = (s as usize).clamp(1, 32);
             }
-            if let Some(it) = get_kw(&call.args, "iterations").map(|v| v.as_f64()).transpose()? {
+            if let Some(it) = opt_f64(get_kw(&call.args, "iterations"))? {
                 cfg.iterations = (it as usize).clamp(1, 24);
             }
-            if let Some(cb) = get_kw(&call.args, "collide_body").map(|v| v.as_bool()).transpose()? {
+            if let Some(cb) = opt_bool(get_kw(&call.args, "collide_body"))? {
                 cfg.collide_body = cb;
             }
             if let Some(ref mut c) = clip {
@@ -319,55 +257,33 @@ pub(crate) fn eval_gamedev_call_2d(
                 keyframes,
                 draw_orders,
                 clip,
-                lint_cfg: lc,
             })
         }
 
         "rope_2d" => {
-            let name = get_pos_or_kw(&call.args, 0, "name")
-                .map(|v| v.as_str())
-                .transpose()?
-                .unwrap_or("rope_2d");
-            let from = get_kw(&call.args, "from")
-                .map(|v| v.as_vec2())
-                .transpose()?
-                .unwrap_or(Vec2::new(-1.0, 1.2))
+            let name = opt_str(get_pos_or_kw(&call.args, 0, "name"))?.unwrap_or("rope_2d");
+            let from = vec2_kw(&call.args, "from", Vec2::new(-1.0, 1.2))?
                 * sc;
-            let to = get_kw(&call.args, "to")
-                .map(|v| v.as_vec2())
-                .transpose()?
-                .unwrap_or(Vec2::new(1.0, 1.2))
+            let to = vec2_kw(&call.args, "to", Vec2::new(1.0, 1.2))?
                 * sc;
             let segments = count_kw(&call.args, "segments", 8, 1000)?;
-            let radius = get_kw(&call.args, "radius")
-                .map(|v| v.as_f64())
-                .transpose()?
-                .unwrap_or(0.038)
+            let radius = f64_kw(&call.args, "radius", 0.038)?
                 * sc;
-            let pin_end = get_kw(&call.args, "pin_end")
-                .map(|v| v.as_bool())
-                .transpose()?
-                .unwrap_or(false);
+            let pin_end = bool_kw(&call.args, "pin_end", false)?;
             let mut rig = build_rope_2d(name, from, to, segments, radius, pin_end)?;
             rig.ppu = ppu_2d;
             Ok(RuntimeVal::Rig2D(rig))
         }
 
         "prop_chest_2d" => {
-            let name = get_pos_or_kw(&call.args, 0, "name")
-                .map(|v| v.as_str())
-                .transpose()?
-                .unwrap_or("chest_2d");
+            let name = opt_str(get_pos_or_kw(&call.args, 0, "name"))?.unwrap_or("chest_2d");
             let mut rig = build_chest_prop_2d(name)?;
             rig.ppu = ppu_2d;
             Ok(RuntimeVal::Rig2D(rig))
         }
 
         "prop_sign" | "prop_sign_2d" => {
-            let name = get_pos_or_kw(&call.args, 0, "name")
-                .map(|v| v.as_str())
-                .transpose()?
-                .unwrap_or("sign_2d");
+            let name = opt_str(get_pos_or_kw(&call.args, 0, "name"))?.unwrap_or("sign_2d");
             let mut rig = build_sign_prop_2d(name)?;
             rig.ppu = ppu_2d;
             Ok(RuntimeVal::Rig2D(rig))
@@ -375,18 +291,15 @@ pub(crate) fn eval_gamedev_call_2d(
 
         "ground_plane" => {
             let mut rig = expect_rig_2d(input, "ground_plane()")?;
-            let y = get_kw(&call.args, "y")
-                .map(|v| v.as_f64())
-                .transpose()?
-                .unwrap_or(0.0)
+            let y = f64_kw(&call.args, "y", 0.0)?
                 * sc;
             rig.ground_y = Some(y);
-            if let Some(f) = get_kw(&call.args, "friction").map(|v| v.as_f64()).transpose()? {
+            if let Some(f) = opt_f64(get_kw(&call.args, "friction"))? {
                 for l in &mut rig.links {
                     l.friction = f;
                 }
             }
-            if let Some(r) = get_kw(&call.args, "restitution").map(|v| v.as_f64()).transpose()? {
+            if let Some(r) = opt_f64(get_kw(&call.args, "restitution"))? {
                 for l in &mut rig.links {
                     l.restitution = r;
                 }
@@ -400,30 +313,18 @@ pub(crate) fn eval_gamedev_call_2d(
                 .ok_or("socket() requires name")?
                 .as_str()?
                 .to_string();
-            let parent_name = get_kw(&call.args, "parent")
-                .or_else(|| get_kw(&call.args, "bone"))
-                .map(|v| v.as_str())
-                .transpose()?
+            let parent_name = opt_str(get_kw(&call.args, "parent").or_else(|| get_kw(&call.args, "bone")))?
                 .unwrap_or(&rig.links[rig.root.0].name)
                 .to_string();
             let parent = rig
                 .link_id(&parent_name)
                 .ok_or_else(|| format!("socket '{sname}': unknown parent '{parent_name}'"))?;
-            let local_offset = get_kw(&call.args, "at")
-                .or_else(|| get_kw(&call.args, "offset"))
-                .map(|v| v.as_vec2())
-                .transpose()?
+            let local_offset = opt_vec2(get_kw(&call.args, "at").or_else(|| get_kw(&call.args, "offset")))?
                 .unwrap_or(Vec2::ZERO)
                 * sc;
-            let local_angle = get_kw(&call.args, "angle")
-                .map(|v| v.as_f64())
-                .transpose()?
-                .unwrap_or(0.0)
+            let local_angle = f64_kw(&call.args, "angle", 0.0)?
                 .to_radians();
-            let scale = get_kw(&call.args, "scale")
-                .map(|v| v.as_vec2())
-                .transpose()?
-                .unwrap_or(Vec2::ONE);
+            let scale = vec2_kw(&call.args, "scale", Vec2::ONE)?;
             rig.sockets.retain(|s| s.name != sname);
             rig.sockets.push(Socket2D {
                 name: sname,
@@ -440,35 +341,17 @@ pub(crate) fn eval_gamedev_call_2d(
             let preset = get_pos_or_kw(&call.args, 0, "preset")
                 .ok_or("equip() requires preset (sword, greatsword, axe, staff, shield, rifle)")?
                 .as_str()?;
-            let sock_name = get_kw(&call.args, "socket")
-                .map(|v| v.as_str())
-                .transpose()?
-                .unwrap_or("weapon_R")
+            let sock_name = str_kw(&call.args, "socket", "weapon_R")?
                 .to_string();
-            let prop_name = get_kw(&call.args, "name")
-                .map(|v| v.as_str())
-                .transpose()?
-                .unwrap_or(preset)
+            let prop_name = str_kw(&call.args, "name", preset)?
                 .to_string();
-            let scale = get_kw(&call.args, "scale")
-                .map(|v| v.as_f64())
-                .transpose()?
-                .unwrap_or(1.0);
+            let scale = f64_kw(&call.args, "scale", 1.0)?;
             let col_rgb = parse_color_rgb(get_kw(&call.args, "color"))?;
-            let extra_off = get_kw(&call.args, "offset")
-                .map(|v| v.as_vec2())
-                .transpose()?
-                .unwrap_or(Vec2::ZERO)
+            let extra_off = vec2_kw(&call.args, "offset", Vec2::ZERO)?
                 * sc;
-            let extra_ang = get_kw(&call.args, "angle")
-                .map(|v| v.as_f64())
-                .transpose()?
-                .unwrap_or(0.0)
+            let extra_ang = f64_kw(&call.args, "angle", 0.0)?
                 .to_radians();
-            let z_order = get_kw(&call.args, "z_order")
-                .map(|v| v.as_f64())
-                .transpose()?
-                .unwrap_or(6.0) as i32;
+            let z_order = f64_kw(&call.args, "z_order", 6.0)? as i32;
 
             let (parent, base_off, base_ang) = if let Some(s) =
                 rig.sockets.iter().find(|s| s.name == sock_name)
@@ -552,14 +435,12 @@ pub(crate) fn eval_gamedev_call_2d(
                 Some(RuntimeVal::ClipBuilder { rig, clip: Some(c), .. }) => (rig.clone(), c.clone()),
                 _ => return Err(format!("retarget(): 3D source clip '{src_name}' not found")),
             };
-            let out_name = get_kw(&call.args, "name")
-                .map(|v| v.as_str())
-                .transpose()?
+            let out_name = opt_str(get_kw(&call.args, "name"))?
                 .map(ToOwned::to_owned)
                 .unwrap_or_else(|| format!("{}_2d", src_clip.name));
             let c2d = retarget_clip_3d_to_2d(&src_rig, &src_clip, &dst_rig, out_name.clone());
             Ok(RuntimeVal::ClipBuilder2D {
-                rig: dst_rig,
+                rig: Box::new(dst_rig),
                 name: out_name,
                 duration: c2d.duration,
                 fps: c2d.fps,
@@ -568,8 +449,7 @@ pub(crate) fn eval_gamedev_call_2d(
                 ik_tracks: Vec::new(),
                 keyframes: Vec::new(),
                 draw_orders: Vec::new(),
-                clip: Some(c2d),
-                lint_cfg: LintConfig::default(),
+                clip: Some(Box::new(c2d)),
             })
         }
 
@@ -579,7 +459,6 @@ pub(crate) fn eval_gamedev_call_2d(
                 name,
                 duration,
                 fps,
-                lint_cfg: lc,
                 actuates,
                 keyframes,
                 draw_orders,
@@ -588,10 +467,7 @@ pub(crate) fn eval_gamedev_call_2d(
             else {
                 return Err("idle_breathe() requires a 2D animate() pipeline".into());
             };
-            let amp = get_kw(&call.args, "amp")
-                .map(|v| v.as_f64())
-                .transpose()?
-                .unwrap_or(1.0);
+            let amp = f64_kw(&call.args, "amp", 1.0)?;
             let c = generate_idle_breathe_2d(&rig, name.clone(), duration, fps, amp);
             Ok(RuntimeVal::ClipBuilder2D {
                 rig,
@@ -603,8 +479,7 @@ pub(crate) fn eval_gamedev_call_2d(
                 ik_tracks: Vec::new(),
                 keyframes,
                 draw_orders,
-                clip: Some(c),
-                lint_cfg: lc,
+                clip: Some(Box::new(c)),
             })
         }
 
@@ -614,7 +489,6 @@ pub(crate) fn eval_gamedev_call_2d(
                 name,
                 duration,
                 fps,
-                lint_cfg: lc,
                 actuates,
                 keyframes,
                 draw_orders,
@@ -623,14 +497,8 @@ pub(crate) fn eval_gamedev_call_2d(
             else {
                 return Err("run_cycle() requires a 2D animate() pipeline".into());
             };
-            let speed = get_kw(&call.args, "speed")
-                .map(|v| v.as_f64())
-                .transpose()?
-                .unwrap_or(3.4);
-            let stride = get_kw(&call.args, "stride")
-                .map(|v| v.as_f64())
-                .transpose()?
-                .unwrap_or(1.25)
+            let speed = f64_kw(&call.args, "speed", 3.4)?;
+            let stride = f64_kw(&call.args, "stride", 1.25)?
                 * sc;
             let c = generate_run_cycle_2d(&rig, name.clone(), duration, fps, speed, stride);
             Ok(RuntimeVal::ClipBuilder2D {
@@ -643,8 +511,7 @@ pub(crate) fn eval_gamedev_call_2d(
                 ik_tracks: Vec::new(),
                 keyframes,
                 draw_orders,
-                clip: Some(c),
-                lint_cfg: lc,
+                clip: Some(Box::new(c)),
             })
         }
 
@@ -654,7 +521,6 @@ pub(crate) fn eval_gamedev_call_2d(
                 name,
                 duration,
                 fps,
-                lint_cfg: lc,
                 actuates,
                 keyframes,
                 draw_orders,
@@ -663,18 +529,9 @@ pub(crate) fn eval_gamedev_call_2d(
             else {
                 return Err("swing_attack() requires a 2D animate() pipeline".into());
             };
-            let arm = get_kw(&call.args, "arm")
-                .map(|v| v.as_str())
-                .transpose()?
-                .unwrap_or("right");
-            let damage = get_kw(&call.args, "damage")
-                .map(|v| v.as_f64())
-                .transpose()?
-                .unwrap_or(25.0);
-            let radius = get_kw(&call.args, "radius")
-                .map(|v| v.as_f64())
-                .transpose()?
-                .unwrap_or(0.24)
+            let arm = str_kw(&call.args, "arm", "right")?;
+            let damage = f64_kw(&call.args, "damage", 25.0)?;
+            let radius = f64_kw(&call.args, "radius", 0.24)?
                 * sc;
             let c = generate_swing_attack_2d(&rig, name.clone(), duration, fps, arm, damage, radius);
             Ok(RuntimeVal::ClipBuilder2D {
@@ -687,8 +544,7 @@ pub(crate) fn eval_gamedev_call_2d(
                 ik_tracks: Vec::new(),
                 keyframes,
                 draw_orders,
-                clip: Some(c),
-                lint_cfg: lc,
+                clip: Some(Box::new(c)),
             })
         }
 
@@ -698,7 +554,6 @@ pub(crate) fn eval_gamedev_call_2d(
                 name,
                 duration,
                 fps,
-                lint_cfg: lc,
                 actuates,
                 keyframes,
                 draw_orders,
@@ -712,10 +567,7 @@ pub(crate) fn eval_gamedev_call_2d(
                 Some(v) => v.as_f64()?,
                 None => -1.0,
             };
-            let strength = get_kw(&call.args, "strength")
-                .map(|v| v.as_f64())
-                .transpose()?
-                .unwrap_or(1.0);
+            let strength = f64_kw(&call.args, "strength", 1.0)?;
             let c = generate_hit_react_2d(&rig, name.clone(), duration, fps, dir_x, strength);
             Ok(RuntimeVal::ClipBuilder2D {
                 rig,
@@ -727,20 +579,18 @@ pub(crate) fn eval_gamedev_call_2d(
                 ik_tracks: Vec::new(),
                 keyframes,
                 draw_orders,
-                clip: Some(c),
-                lint_cfg: lc,
+                clip: Some(Box::new(c)),
             })
         }
 
         "mirror_clip" => {
             let finalized = finalize_clip_builder_2d(input);
-            let (rig, src_clip, lc) = match finalized {
+            let (rig, src_clip) = match finalized {
                 RuntimeVal::ClipBuilder2D {
                     rig,
                     clip: Some(c),
-                    lint_cfg: lc,
                     ..
-                } => (rig, c, lc),
+                } => (rig, c),
                 _ => {
                     let cname = get_pos_or_kw(&call.args, 0, "clip")
                         .ok_or("mirror_clip() requires a 2D clip input or variable name")?
@@ -749,16 +599,13 @@ pub(crate) fn eval_gamedev_call_2d(
                         Some(RuntimeVal::ClipBuilder2D {
                             rig,
                             clip: Some(c),
-                            lint_cfg: lc,
                             ..
-                        }) => (rig.clone(), c.clone(), lc.clone()),
+                        }) => (rig.clone(), c.clone()),
                         _ => return Err(format!("mirror_clip(): 2D clip '{cname}' not found")),
                     }
                 }
             };
-            let out_name = get_kw(&call.args, "name")
-                .map(|v| v.as_str())
-                .transpose()?
+            let out_name = opt_str(get_kw(&call.args, "name"))?
                 .map(ToOwned::to_owned)
                 .unwrap_or_else(|| format!("{}_mirrored", src_clip.name));
             let mirrored = mirror_clip_2d(&rig, &src_clip, out_name.clone());
@@ -772,18 +619,16 @@ pub(crate) fn eval_gamedev_call_2d(
                 ik_tracks: Vec::new(),
                 keyframes: Vec::new(),
                 draw_orders: Vec::new(),
-                clip: Some(mirrored),
-                lint_cfg: lc,
+                clip: Some(Box::new(mirrored)),
             })
         }
 
         "additive_layer" => {
             let finalized = finalize_clip_builder_2d(input);
-            let (rig, base_clip, overlay_clip, lc) = match finalized {
+            let (rig, base_clip, overlay_clip) = match finalized {
                 RuntimeVal::ClipBuilder2D {
                     rig,
                     clip: Some(base_c),
-                    lint_cfg: lc,
                     ..
                 } => {
                     let ov_name = get_pos_or_kw(&call.args, 0, "overlay")
@@ -793,7 +638,7 @@ pub(crate) fn eval_gamedev_call_2d(
                         Some(RuntimeVal::ClipBuilder2D { clip: Some(c), .. }) => c.clone(),
                         _ => return Err(format!("additive_layer(): 2D clip '{ov_name}' not found")),
                     };
-                    (rig, base_c, ov_c, lc)
+                    (rig, base_c, ov_c)
                 }
                 _ => {
                     let base_name = get_pos_or_kw(&call.args, 0, "base")
@@ -802,20 +647,19 @@ pub(crate) fn eval_gamedev_call_2d(
                     let ov_name = get_pos_or_kw(&call.args, 1, "overlay")
                         .ok_or("additive_layer() requires overlay clip name")?
                         .as_str()?;
-                    let (rig, base_c, lc) = match env.get(base_name) {
+                    let (rig, base_c) = match env.get(base_name) {
                         Some(RuntimeVal::ClipBuilder2D {
                             rig,
                             clip: Some(c),
-                            lint_cfg: lc,
                             ..
-                        }) => (rig.clone(), c.clone(), lc.clone()),
+                        }) => (rig.clone(), c.clone()),
                         _ => return Err(format!("additive_layer(): 2D clip '{base_name}' not found")),
                     };
                     let ov_c = match env.get(ov_name) {
                         Some(RuntimeVal::ClipBuilder2D { clip: Some(c), .. }) => c.clone(),
                         _ => return Err(format!("additive_layer(): 2D clip '{ov_name}' not found")),
                     };
-                    (rig, base_c, ov_c, lc)
+                    (rig, base_c, ov_c)
                 }
             };
             let mask_names = parse_str_list(get_kw(&call.args, "mask"))?;
@@ -827,13 +671,8 @@ pub(crate) fn eval_gamedev_call_2d(
                     return Err(format!("additive_layer(): unknown 2D bone '{bn}'"));
                 }
             }
-            let weight = get_kw(&call.args, "weight")
-                .map(|v| v.as_f64())
-                .transpose()?
-                .unwrap_or(1.0);
-            let out_name = get_kw(&call.args, "name")
-                .map(|v| v.as_str())
-                .transpose()?
+            let weight = f64_kw(&call.args, "weight", 1.0)?;
+            let out_name = opt_str(get_kw(&call.args, "name"))?
                 .map(ToOwned::to_owned)
                 .unwrap_or_else(|| format!("{}_{}", base_clip.name, overlay_clip.name));
             let layered = apply_additive_layer_2d(
@@ -854,8 +693,7 @@ pub(crate) fn eval_gamedev_call_2d(
                 ik_tracks: Vec::new(),
                 keyframes: Vec::new(),
                 draw_orders: Vec::new(),
-                clip: Some(layered),
-                lint_cfg: lc,
+                clip: Some(Box::new(layered)),
             })
         }
 
@@ -871,15 +709,12 @@ pub(crate) fn eval_gamedev_call_2d(
                 mut keyframes,
                 mut draw_orders,
                 mut clip,
-                lint_cfg: lc,
             } = input
             else {
                 return Err("root_motion() requires a 2D animate() pipeline".into());
             };
             ensure_clip_2d(&rig, &name, duration, fps, looped, &mut actuates, &ik_tracks, &mut keyframes, &mut draw_orders, &mut clip);
-            let mode = match get_pos_or_kw(&call.args, 0, "mode")
-                .map(|v| v.as_str())
-                .transpose()?
+            let mode = match opt_str(get_pos_or_kw(&call.args, 0, "mode"))?
             {
                 None | Some("extract") => RootMotionMode::Extract,
                 Some("in_place") | Some("inplace") => RootMotionMode::InPlace,
@@ -901,7 +736,6 @@ pub(crate) fn eval_gamedev_call_2d(
                 keyframes,
                 draw_orders,
                 clip,
-                lint_cfg: lc,
             })
         }
 
@@ -917,7 +751,6 @@ pub(crate) fn eval_gamedev_call_2d(
                 mut keyframes,
                 mut draw_orders,
                 mut clip,
-                lint_cfg: lc,
             } = input
             else {
                 return Err("event() requires a 2D animate() pipeline".into());
@@ -952,7 +785,6 @@ pub(crate) fn eval_gamedev_call_2d(
                 keyframes,
                 draw_orders,
                 clip,
-                lint_cfg: lc,
             })
         }
 
@@ -968,52 +800,30 @@ pub(crate) fn eval_gamedev_call_2d(
                 mut keyframes,
                 mut draw_orders,
                 mut clip,
-                lint_cfg: lc,
             } = input
             else {
                 return Err("hitbox() requires a 2D animate() pipeline".into());
             };
             ensure_clip_2d(&rig, &name, duration, fps, looped, &mut actuates, &ik_tracks, &mut keyframes, &mut draw_orders, &mut clip);
-            let hb_name = get_pos_or_kw(&call.args, 0, "name")
-                .map(|v| v.as_str())
-                .transpose()?
-                .unwrap_or("hitbox")
+            let hb_name = opt_str(get_pos_or_kw(&call.args, 0, "name"))?.unwrap_or("hitbox")
                 .to_string();
-            let bone_name = get_kw(&call.args, "bone")
-                .or_else(|| get_kw(&call.args, "parent"))
-                .map(|v| v.as_str())
-                .transpose()?
+            let bone_name = opt_str(get_kw(&call.args, "bone").or_else(|| get_kw(&call.args, "parent")))?
                 .unwrap_or(&rig.links[rig.root.0].name)
                 .to_string();
             let bone = rig
                 .link_id(&bone_name)
                 .ok_or_else(|| format!("hitbox '{hb_name}': unknown bone '{bone_name}'"))?;
-            let start_time = get_kw(&call.args, "from")
-                .or_else(|| get_kw(&call.args, "start"))
-                .map(|v| v.as_f64())
-                .transpose()?
+            let start_time = opt_f64(get_kw(&call.args, "from").or_else(|| get_kw(&call.args, "start")))?
                 .unwrap_or(0.0);
-            let end_time = get_kw(&call.args, "to")
-                .or_else(|| get_kw(&call.args, "end"))
-                .map(|v| v.as_f64())
-                .transpose()?
+            let end_time = opt_f64(get_kw(&call.args, "to").or_else(|| get_kw(&call.args, "end")))?
                 .unwrap_or(duration);
-            let local_offset = get_kw(&call.args, "at")
-                .or_else(|| get_kw(&call.args, "offset"))
-                .map(|v| v.as_vec2())
-                .transpose()?
+            let local_offset = opt_vec2(get_kw(&call.args, "at").or_else(|| get_kw(&call.args, "offset")))?
                 .unwrap_or(Vec2::ZERO)
                 * sc;
-            let radius = get_kw(&call.args, "radius")
-                .map(|v| v.as_f64())
-                .transpose()?
-                .unwrap_or(0.22)
+            let radius = f64_kw(&call.args, "radius", 0.22)?
                 * sc;
-            let damage = get_kw(&call.args, "damage")
-                .map(|v| v.as_f64())
-                .transpose()?
-                .unwrap_or(20.0);
-            let kind = match get_kw(&call.args, "kind").map(|v| v.as_str()).transpose()? {
+            let damage = f64_kw(&call.args, "damage", 20.0)?;
+            let kind = match opt_str(get_kw(&call.args, "kind"))? {
                 None | Some("hitbox") | Some("attack") => HitboxKind::Hitbox,
                 Some("hurtbox") => HitboxKind::Hurtbox,
                 Some("iframe") | Some("i_frame") | Some("invuln") => HitboxKind::IFrame,
@@ -1042,7 +852,6 @@ pub(crate) fn eval_gamedev_call_2d(
                 keyframes,
                 draw_orders,
                 clip,
-                lint_cfg: lc,
             })
         }
 
@@ -1058,7 +867,6 @@ pub(crate) fn eval_gamedev_call_2d(
                 mut keyframes,
                 mut draw_orders,
                 mut clip,
-                lint_cfg: lc,
             } = input
             else {
                 return Err("swap_slot() requires a 2D animate() pipeline".into());
@@ -1095,7 +903,6 @@ pub(crate) fn eval_gamedev_call_2d(
                 keyframes,
                 draw_orders,
                 clip,
-                lint_cfg: lc,
             })
         }
 
@@ -1104,15 +911,14 @@ pub(crate) fn eval_gamedev_call_2d(
             let list_val = get_pos_or_kw(&call.args, 0, "clips")
                 .ok_or("pack_clips() requires a list of clips, e.g. pack_clips([idle, walk, run])")?
                 .as_list()?;
-            let mut gathered: Vec<(Rig2D, Clip2D, LintConfig)> = Vec::new();
+            let mut gathered: Vec<(Rig2D, Clip2D)> = Vec::new();
             if let RuntimeVal::ClipBuilder2D {
                 rig,
                 clip: Some(c),
-                lint_cfg: lc,
                 ..
             } = finalized
             {
-                gathered.push((rig, c, lc));
+                gathered.push((*rig, *c));
             }
             for item in list_val {
                 let cname = item.as_str()?;
@@ -1120,18 +926,17 @@ pub(crate) fn eval_gamedev_call_2d(
                     Some(RuntimeVal::ClipBuilder2D {
                         rig,
                         clip: Some(c),
-                        lint_cfg: lc,
                         ..
-                    }) => gathered.push((rig.clone(), c.clone(), lc.clone())),
+                    }) => gathered.push(((**rig).clone(), (**c).clone())),
                     _ => return Err(format!("pack_clips(): 2D clip '{cname}' not found")),
                 }
             }
             if gathered.is_empty() {
                 return Err("pack_clips(): at least one clip is required".into());
             }
-            let (rig, mut primary, lc) = gathered.remove(0);
+            let (rig, mut primary) = gathered.remove(0);
             // Keep packs one level deep: export and lint read only that far.
-            for (_, mut extra, _) in gathered {
+            for (_, mut extra) in gathered {
                 let inner = std::mem::take(&mut extra.packed_clips);
                 primary.packed_clips.push(extra);
                 primary.packed_clips.extend(inner);
@@ -1141,7 +946,7 @@ pub(crate) fn eval_gamedev_call_2d(
             let pfps = primary.fps;
             let ploop = primary.looped;
             Ok(RuntimeVal::ClipBuilder2D {
-                rig,
+                rig: Box::new(rig),
                 name: pname,
                 duration: pdur,
                 fps: pfps,
@@ -1150,8 +955,7 @@ pub(crate) fn eval_gamedev_call_2d(
                 ik_tracks: Vec::new(),
                 keyframes: Vec::new(),
                 draw_orders: Vec::new(),
-                clip: Some(primary),
-                lint_cfg: lc,
+                clip: Some(Box::new(primary)),
             })
         }
 
@@ -1167,7 +971,6 @@ pub(crate) fn eval_gamedev_call_2d(
                 mut keyframes,
                 mut draw_orders,
                 mut clip,
-                lint_cfg: lc,
             } = input
             else {
                 return Err("look_at() requires a 2D animate() pipeline".into());
@@ -1177,10 +980,7 @@ pub(crate) fn eval_gamedev_call_2d(
                 .ok_or("look_at() requires target=(x,y)")?
                 .as_vec2()?
                 * sc;
-            let weight = get_kw(&call.args, "weight")
-                .map(|v| v.as_f64())
-                .transpose()?
-                .unwrap_or(1.0);
+            let weight = f64_kw(&call.args, "weight", 1.0)?;
             if let Some(ref mut c) = clip {
                 apply_look_at_2d(&rig, c, target, weight);
             }
@@ -1195,7 +995,6 @@ pub(crate) fn eval_gamedev_call_2d(
                 keyframes,
                 draw_orders,
                 clip,
-                lint_cfg: lc,
             })
         }
 
@@ -1211,19 +1010,13 @@ pub(crate) fn eval_gamedev_call_2d(
                 mut keyframes,
                 mut draw_orders,
                 mut clip,
-                lint_cfg: lc,
             } = input
             else {
                 return Err("two_hand_grip() requires a 2D animate() pipeline".into());
             };
             ensure_clip_2d(&rig, &name, duration, fps, looped, &mut actuates, &ik_tracks, &mut keyframes, &mut draw_orders, &mut clip);
-            let prop = get_pos_or_kw(&call.args, 0, "prop")
-                .map(|v| v.as_str())
-                .transpose()?;
-            let arm = get_kw(&call.args, "arm")
-                .map(|v| v.as_str())
-                .transpose()?
-                .unwrap_or("left");
+            let prop = opt_str(get_pos_or_kw(&call.args, 0, "prop"))?;
+            let arm = str_kw(&call.args, "arm", "left")?;
             if let Some(ref mut c) = clip {
                 apply_two_hand_grip_2d(&rig, c, prop, arm);
             }
@@ -1238,7 +1031,6 @@ pub(crate) fn eval_gamedev_call_2d(
                 keyframes,
                 draw_orders,
                 clip,
-                lint_cfg: lc,
             })
         }
 
@@ -1248,7 +1040,6 @@ pub(crate) fn eval_gamedev_call_2d(
                 name,
                 duration,
                 fps,
-                lint_cfg: lc,
                 actuates,
                 keyframes,
                 draw_orders,
@@ -1257,15 +1048,9 @@ pub(crate) fn eval_gamedev_call_2d(
             else {
                 return Err("jump_arc() requires a 2D animate() pipeline".into());
             };
-            let height = get_kw(&call.args, "height")
-                .map(|v| v.as_f64())
-                .transpose()?
-                .unwrap_or(0.65)
+            let height = f64_kw(&call.args, "height", 0.65)?
                 * sc;
-            let forward = get_kw(&call.args, "forward")
-                .map(|v| v.as_f64())
-                .transpose()?
-                .unwrap_or(0.60)
+            let forward = f64_kw(&call.args, "forward", 0.60)?
                 * sc;
             let c = generate_jump_arc_2d(&rig, name.clone(), duration, fps, height, forward);
             Ok(RuntimeVal::ClipBuilder2D {
@@ -1278,8 +1063,7 @@ pub(crate) fn eval_gamedev_call_2d(
                 ik_tracks: Vec::new(),
                 keyframes,
                 draw_orders,
-                clip: Some(c),
-                lint_cfg: lc,
+                clip: Some(Box::new(c)),
             })
         }
 
@@ -1289,7 +1073,6 @@ pub(crate) fn eval_gamedev_call_2d(
                 name,
                 duration,
                 fps,
-                lint_cfg: lc,
                 actuates,
                 keyframes,
                 draw_orders,
@@ -1303,10 +1086,7 @@ pub(crate) fn eval_gamedev_call_2d(
                 Some(v) => v.as_f64()?,
                 None => 1.0,
             };
-            let dist = get_kw(&call.args, "distance")
-                .map(|v| v.as_f64())
-                .transpose()?
-                .unwrap_or(1.35)
+            let dist = f64_kw(&call.args, "distance", 1.35)?
                 * sc;
             let c = generate_dodge_roll_2d(&rig, name.clone(), duration, fps, dir_x, dist);
             Ok(RuntimeVal::ClipBuilder2D {
@@ -1319,8 +1099,7 @@ pub(crate) fn eval_gamedev_call_2d(
                 ik_tracks: Vec::new(),
                 keyframes,
                 draw_orders,
-                clip: Some(c),
-                lint_cfg: lc,
+                clip: Some(Box::new(c)),
             })
         }
 
@@ -1330,7 +1109,6 @@ pub(crate) fn eval_gamedev_call_2d(
                 name,
                 duration,
                 fps,
-                lint_cfg: lc,
                 actuates,
                 keyframes,
                 draw_orders,
@@ -1339,14 +1117,8 @@ pub(crate) fn eval_gamedev_call_2d(
             else {
                 return Err("crouch_walk() requires a 2D animate() pipeline".into());
             };
-            let speed = get_kw(&call.args, "speed")
-                .map(|v| v.as_f64())
-                .transpose()?
-                .unwrap_or(0.75);
-            let stride = get_kw(&call.args, "stride")
-                .map(|v| v.as_f64())
-                .transpose()?
-                .unwrap_or(0.55)
+            let speed = f64_kw(&call.args, "speed", 0.75)?;
+            let stride = f64_kw(&call.args, "stride", 0.55)?
                 * sc;
             let c = generate_crouch_walk_2d(&rig, name.clone(), duration, fps, speed, stride);
             Ok(RuntimeVal::ClipBuilder2D {
@@ -1359,8 +1131,7 @@ pub(crate) fn eval_gamedev_call_2d(
                 ik_tracks: Vec::new(),
                 keyframes,
                 draw_orders,
-                clip: Some(c),
-                lint_cfg: lc,
+                clip: Some(Box::new(c)),
             })
         }
 
@@ -1370,7 +1141,6 @@ pub(crate) fn eval_gamedev_call_2d(
                 name,
                 duration,
                 fps,
-                lint_cfg: lc,
                 actuates,
                 keyframes,
                 draw_orders,
@@ -1379,14 +1149,8 @@ pub(crate) fn eval_gamedev_call_2d(
             else {
                 return Err("strafe_pack() requires a 2D animate() pipeline".into());
             };
-            let speed = get_kw(&call.args, "speed")
-                .map(|v| v.as_f64())
-                .transpose()?
-                .unwrap_or(1.4);
-            let stride = get_kw(&call.args, "stride")
-                .map(|v| v.as_f64())
-                .transpose()?
-                .unwrap_or(0.75)
+            let speed = f64_kw(&call.args, "speed", 1.4)?;
+            let stride = f64_kw(&call.args, "stride", 0.75)?
                 * sc;
             let c = generate_strafe_pack_2d(&rig, name.clone(), duration, fps, speed, stride);
             let pname = c.name.clone();
@@ -1402,8 +1166,7 @@ pub(crate) fn eval_gamedev_call_2d(
                 ik_tracks: Vec::new(),
                 keyframes,
                 draw_orders,
-                clip: Some(c),
-                lint_cfg: lc,
+                clip: Some(Box::new(c)),
             })
         }
 
@@ -1413,7 +1176,6 @@ pub(crate) fn eval_gamedev_call_2d(
                 name,
                 duration,
                 fps,
-                lint_cfg: lc,
                 actuates,
                 keyframes,
                 draw_orders,
@@ -1422,14 +1184,8 @@ pub(crate) fn eval_gamedev_call_2d(
             else {
                 return Err("quadruped_gait() requires a 2D animate() pipeline".into());
             };
-            let gait = get_pos_or_kw(&call.args, 0, "gait")
-                .map(|v| v.as_str())
-                .transpose()?
-                .unwrap_or("gallop");
-            let speed = get_kw(&call.args, "speed")
-                .map(|v| v.as_f64())
-                .transpose()?
-                .unwrap_or(3.8);
+            let gait = opt_str(get_pos_or_kw(&call.args, 0, "gait"))?.unwrap_or("gallop");
+            let speed = f64_kw(&call.args, "speed", 3.8)?;
             let c = generate_quadruped_gait_2d(&rig, name.clone(), duration, fps, gait, speed);
             Ok(RuntimeVal::ClipBuilder2D {
                 rig,
@@ -1441,8 +1197,7 @@ pub(crate) fn eval_gamedev_call_2d(
                 ik_tracks: Vec::new(),
                 keyframes,
                 draw_orders,
-                clip: Some(c),
-                lint_cfg: lc,
+                clip: Some(Box::new(c)),
             })
         }
 
@@ -1459,15 +1214,11 @@ pub(crate) fn eval_gamedev_call_2d(
                 keyframes,
                 draw_orders,
                 mut clip,
-                lint_cfg: lc,
             } = finalized
             else {
                 return Err("state_machine() requires a 2D clip/pack pipeline".into());
             };
-            let sm_name = get_kw(&call.args, "name")
-                .map(|v| v.as_str())
-                .transpose()?
-                .unwrap_or("LocomotionSM2D")
+            let sm_name = str_kw(&call.args, "name", "LocomotionSM2D")?
                 .to_string();
             if let Some(ref mut c) = clip {
                 let all = c.all_clips();
@@ -1481,9 +1232,7 @@ pub(crate) fn eval_gamedev_call_2d(
                         position: [180.0 * (i as f32), if i % 2 == 0 { 0.0 } else { 120.0 }],
                     })
                     .collect();
-                let entry = get_kw(&call.args, "entry")
-                    .map(|v| v.as_str())
-                    .transpose()?
+                let entry = opt_str(get_kw(&call.args, "entry"))?
                     .map(ToOwned::to_owned)
                     .unwrap_or_else(|| {
                         states
@@ -1534,7 +1283,6 @@ pub(crate) fn eval_gamedev_call_2d(
                 keyframes,
                 draw_orders,
                 clip,
-                lint_cfg: lc,
             })
         }
 
@@ -1550,16 +1298,12 @@ pub(crate) fn eval_gamedev_call_2d(
                 mut keyframes,
                 mut draw_orders,
                 mut clip,
-                lint_cfg: lc,
             } = input
             else {
                 return Err("foot_lock() requires a 2D animate() pipeline".into());
             };
             ensure_clip_2d(&rig, &name, duration, fps, looped, &mut actuates, &ik_tracks, &mut keyframes, &mut draw_orders, &mut clip);
-            let thresh = get_kw(&call.args, "thresh")
-                .map(|v| v.as_f64())
-                .transpose()?
-                .unwrap_or(0.05)
+            let thresh = f64_kw(&call.args, "thresh", 0.05)?
                 * sc;
             if let Some(ref mut c) = clip {
                 apply_foot_lock_2d(&rig, c, thresh);
@@ -1575,7 +1319,6 @@ pub(crate) fn eval_gamedev_call_2d(
                 keyframes,
                 draw_orders,
                 clip,
-                lint_cfg: lc,
             })
         }
 
@@ -1591,16 +1334,12 @@ pub(crate) fn eval_gamedev_call_2d(
                 mut keyframes,
                 mut draw_orders,
                 mut clip,
-                lint_cfg: lc,
             } = input
             else {
                 return Err("polish_motion() requires a 2D animate() pipeline".into());
             };
             ensure_clip_2d(&rig, &name, duration, fps, looped, &mut actuates, &ik_tracks, &mut keyframes, &mut draw_orders, &mut clip);
-            let passes = get_pos_or_kw(&call.args, 0, "passes")
-                .map(|v| v.as_f64())
-                .transpose()?
-                .unwrap_or(4.0) as usize;
+            let passes = opt_f64(get_pos_or_kw(&call.args, 0, "passes"))?.unwrap_or(4.0) as usize;
             if let Some(ref mut c) = clip {
                 apply_motion_polish_2d(&rig, c, passes);
             }
@@ -1615,7 +1354,6 @@ pub(crate) fn eval_gamedev_call_2d(
                 keyframes,
                 draw_orders,
                 clip,
-                lint_cfg: lc,
             })
         }
 
@@ -1625,28 +1363,16 @@ pub(crate) fn eval_gamedev_call_2d(
                 rig,
                 name,
                 fps,
-                lint_cfg: lc,
                 clip: Some(src_clip),
                 ..
             } = finalized
             else {
                 return Err("ragdoll_death() requires a 2D clip pipeline".into());
             };
-            let trig = get_kw(&call.args, "at")
-                .map(|v| v.as_f64())
-                .transpose()?
-                .unwrap_or(0.15);
-            let extra_dur = get_kw(&call.args, "duration")
-                .map(|v| v.as_f64())
-                .transpose()?
-                .unwrap_or(0.85);
-            let impulse = get_kw(&call.args, "impulse")
-                .map(|v| v.as_vec2())
-                .transpose()?
-                .unwrap_or(Vec2::new(-2.8, 1.5));
-            let out_name = get_kw(&call.args, "name")
-                .map(|v| v.as_str())
-                .transpose()?
+            let trig = f64_kw(&call.args, "at", 0.15)?;
+            let extra_dur = f64_kw(&call.args, "duration", 0.85)?;
+            let impulse = vec2_kw(&call.args, "impulse", Vec2::new(-2.8, 1.5))?;
+            let out_name = opt_str(get_kw(&call.args, "name"))?
                 .map(ToOwned::to_owned)
                 .unwrap_or_else(|| format!("{name}_ragdoll"));
             let rd = generate_ragdoll_death_2d(&rig, &src_clip, trig, extra_dur, impulse, out_name.clone());
@@ -1660,8 +1386,7 @@ pub(crate) fn eval_gamedev_call_2d(
                 ik_tracks: Vec::new(),
                 keyframes: Vec::new(),
                 draw_orders: Vec::new(),
-                clip: Some(rd),
-                lint_cfg: lc,
+                clip: Some(Box::new(rd)),
             })
         }
 
@@ -1680,38 +1405,20 @@ pub(crate) fn eval_gamedev_call_2d(
                 Some(RuntimeVal::ClipBuilder2D { rig, clip: Some(c), .. }) => (rig.clone(), c.clone()),
                 _ => return Err(format!("pair_scene(): 2D clip '{b_name}' not found")),
             };
-            let off_a = get_kw(&call.args, "offset_a")
-                .map(|v| v.as_vec2())
-                .transpose()?
-                .unwrap_or(Vec2::new(-0.55, 0.0))
+            let off_a = vec2_kw(&call.args, "offset_a", Vec2::new(-0.55, 0.0))?
                 * sc;
-            let off_b = get_kw(&call.args, "offset_b")
-                .map(|v| v.as_vec2())
-                .transpose()?
-                .unwrap_or(Vec2::new(0.65, 0.0))
+            let off_b = vec2_kw(&call.args, "offset_b", Vec2::new(0.65, 0.0))?
                 * sc;
-            let flip_a = get_kw(&call.args, "flip_a")
-                .map(|v| v.as_bool())
-                .transpose()?
-                .unwrap_or(false);
-            let flip_b = get_kw(&call.args, "flip_b")
-                .map(|v| v.as_bool())
-                .transpose()?
-                .unwrap_or(true);
-            let sync_hb = get_kw(&call.args, "sync_hitbox")
-                .map(|v| v.as_bool())
-                .transpose()?
-                .unwrap_or(true);
-            let sname = get_kw(&call.args, "name")
-                .map(|v| v.as_str())
-                .transpose()?
-                .unwrap_or("pair_scene_2d")
+            let flip_a = bool_kw(&call.args, "flip_a", false)?;
+            let flip_b = bool_kw(&call.args, "flip_b", true)?;
+            let sync_hb = bool_kw(&call.args, "sync_hitbox", true)?;
+            let sname = str_kw(&call.args, "name", "pair_scene_2d")?
                 .to_string();
             let (rig, clip) = compose_pair_scene_2d(
                 &rig_a, &clip_a, off_a, flip_a, &rig_b, &clip_b, off_b, flip_b, sync_hb, sname.clone(),
             );
             Ok(RuntimeVal::ClipBuilder2D {
-                rig,
+                rig: Box::new(rig),
                 name: sname,
                 duration: clip.duration,
                 fps: clip.fps,
@@ -1720,8 +1427,7 @@ pub(crate) fn eval_gamedev_call_2d(
                 ik_tracks: Vec::new(),
                 keyframes: Vec::new(),
                 draw_orders: Vec::new(),
-                clip: Some(clip),
-                lint_cfg: LintConfig::default(),
+                clip: Some(Box::new(clip)),
             })
         }
 
@@ -1737,24 +1443,14 @@ pub(crate) fn eval_gamedev_call_2d(
                 mut keyframes,
                 mut draw_orders,
                 mut clip,
-                lint_cfg: lc,
             } = input
             else {
                 return Err("blink_cycle() requires a 2D animate() pipeline".into());
             };
             ensure_clip_2d(&rig, &name, duration, fps, looped, &mut actuates, &ik_tracks, &mut keyframes, &mut draw_orders, &mut clip);
-            let interval = get_kw(&call.args, "interval")
-                .map(|v| v.as_f64())
-                .transpose()?
-                .unwrap_or(2.6);
-            let bdur = get_kw(&call.args, "duration")
-                .map(|v| v.as_f64())
-                .transpose()?
-                .unwrap_or(0.18);
-            let phase = get_kw(&call.args, "phase")
-                .map(|v| v.as_f64())
-                .transpose()?
-                .unwrap_or(0.25);
+            let interval = f64_kw(&call.args, "interval", 2.6)?;
+            let bdur = f64_kw(&call.args, "duration", 0.18)?;
+            let phase = f64_kw(&call.args, "phase", 0.25)?;
             if let Some(ref mut c) = clip {
                 apply_blink_cycle_2d(c, interval, bdur, phase);
             }
@@ -1769,7 +1465,6 @@ pub(crate) fn eval_gamedev_call_2d(
                 keyframes,
                 draw_orders,
                 clip,
-                lint_cfg: lc,
             })
         }
 
@@ -1785,7 +1480,6 @@ pub(crate) fn eval_gamedev_call_2d(
                 mut keyframes,
                 mut draw_orders,
                 mut clip,
-                lint_cfg: lc,
             } = input
             else {
                 return Err("lip_sync() requires a 2D animate() pipeline".into());
@@ -1794,14 +1488,8 @@ pub(crate) fn eval_gamedev_call_2d(
             let text = get_pos_or_kw(&call.args, 0, "text")
                 .ok_or("lip_sync() requires text=\"...\"")?
                 .as_str()?;
-            let at = get_kw(&call.args, "at")
-                .map(|v| v.as_f64())
-                .transpose()?
-                .unwrap_or(0.05);
-            let cps = get_kw(&call.args, "cps")
-                .map(|v| v.as_f64())
-                .transpose()?
-                .unwrap_or(12.0);
+            let at = f64_kw(&call.args, "at", 0.05)?;
+            let cps = f64_kw(&call.args, "cps", 12.0)?;
             if let Some(ref mut c) = clip {
                 apply_lip_sync_2d(c, text, at, cps);
             }
@@ -1816,7 +1504,6 @@ pub(crate) fn eval_gamedev_call_2d(
                 keyframes,
                 draw_orders,
                 clip,
-                lint_cfg: lc,
             })
         }
 
@@ -1832,20 +1519,13 @@ pub(crate) fn eval_gamedev_call_2d(
                 mut keyframes,
                 mut draw_orders,
                 mut clip,
-                lint_cfg: lc,
             } = input
             else {
                 return Err("stepped() requires a 2D animate() pipeline".into());
             };
             ensure_clip_2d(&rig, &name, duration, fps, looped, &mut actuates, &ik_tracks, &mut keyframes, &mut draw_orders, &mut clip);
-            let target_fps = get_pos_or_kw(&call.args, 0, "fps")
-                .map(|v| v.as_f64())
-                .transpose()?
-                .unwrap_or(12.0);
-            let keep_root_smooth = get_kw(&call.args, "keep_root_smooth")
-                .map(|v| v.as_bool())
-                .transpose()?
-                .unwrap_or(true);
+            let target_fps = opt_f64(get_pos_or_kw(&call.args, 0, "fps"))?.unwrap_or(12.0);
+            let keep_root_smooth = bool_kw(&call.args, "keep_root_smooth", true)?;
             if let Some(ref mut c) = clip {
                 hang_cloth_2d(&rig, c);
                 apply_stepped_2d(&rig, c, target_fps, keep_root_smooth);
@@ -1861,7 +1541,6 @@ pub(crate) fn eval_gamedev_call_2d(
                 keyframes,
                 draw_orders,
                 clip,
-                lint_cfg: lc,
             })
         }
 
@@ -1877,25 +1556,15 @@ pub(crate) fn eval_gamedev_call_2d(
                 mut keyframes,
                 mut draw_orders,
                 mut clip,
-                lint_cfg: lc,
             } = input
             else {
                 return Err("hitstop() requires a 2D animate() pipeline".into());
             };
             ensure_clip_2d(&rig, &name, duration, fps, looped, &mut actuates, &ik_tracks, &mut keyframes, &mut draw_orders, &mut clip);
-            let at = get_pos_or_kw(&call.args, 0, "at")
-                .map(|v| v.as_f64())
-                .transpose()?
-                .unwrap_or(duration * 0.35);
-            let frames = get_kw(&call.args, "frames")
-                .map(|v| v.as_f64())
-                .transpose()?
-                .unwrap_or(3.0)
+            let at = opt_f64(get_pos_or_kw(&call.args, 0, "at"))?.unwrap_or(duration * 0.35);
+            let frames = f64_kw(&call.args, "frames", 3.0)?
                 .max(1.0) as usize;
-            let shake = get_kw(&call.args, "shake")
-                .map(|v| v.as_f64())
-                .transpose()?
-                .unwrap_or(0.015)
+            let shake = f64_kw(&call.args, "shake", 0.015)?
                 * sc;
             if let Some(ref mut c) = clip {
                 hang_cloth_2d(&rig, c);
@@ -1912,7 +1581,6 @@ pub(crate) fn eval_gamedev_call_2d(
                 keyframes,
                 draw_orders,
                 clip,
-                lint_cfg: lc,
             })
         }
 
@@ -1928,7 +1596,6 @@ pub(crate) fn eval_gamedev_call_2d(
                 mut keyframes,
                 mut draw_orders,
                 mut clip,
-                lint_cfg: lc,
             } = input
             else {
                 return Err("jiggle_bone() requires a 2D animate() pipeline".into());
@@ -1953,22 +1620,10 @@ pub(crate) fn eval_gamedev_call_2d(
                     }
                 }
             }
-            let stiffness = get_kw(&call.args, "stiffness")
-                .map(|v| v.as_f64())
-                .transpose()?
-                .unwrap_or(75.0);
-            let damping = get_kw(&call.args, "damping")
-                .map(|v| v.as_f64())
-                .transpose()?
-                .unwrap_or(5.5);
-            let amp = get_kw(&call.args, "amp")
-                .map(|v| v.as_f64())
-                .transpose()?
-                .unwrap_or(0.45);
-            let gravity = get_kw(&call.args, "gravity")
-                .map(|v| v.as_f64())
-                .transpose()?
-                .unwrap_or(0.0);
+            let stiffness = f64_kw(&call.args, "stiffness", 75.0)?;
+            let damping = f64_kw(&call.args, "damping", 5.5)?;
+            let amp = f64_kw(&call.args, "amp", 0.45)?;
+            let gravity = f64_kw(&call.args, "gravity", 0.0)?;
             if let Some(ref mut c) = clip {
                 apply_jiggle_bone_2d(&rig, c, &bones, stiffness, damping, amp, gravity);
             }
@@ -1983,7 +1638,6 @@ pub(crate) fn eval_gamedev_call_2d(
                 keyframes,
                 draw_orders,
                 clip,
-                lint_cfg: lc,
             })
         }
         other => Err(format!("unknown 2D gamedev operator '{other}'")),

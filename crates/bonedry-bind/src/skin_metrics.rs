@@ -17,6 +17,7 @@
 //! samples with torch; here a [`SplitMix64`] stream gives the same distribution and is mirrored
 //! bit-for-bit by `bench/oracle.py`, so the oracle can recompute every number from a `.glb`.
 
+use bonedry_core::sort::{sort_items, sort_numbers};
 use crate::cor::deform_lbs;
 use bonedry_core::{Quat, RigGraph, SkinnedMesh, Transform, Vec3};
 use serde::{Deserialize, Serialize};
@@ -200,7 +201,7 @@ fn parents_first_order(parents: &[Option<usize>]) -> Vec<usize> {
         d
     };
     let mut order: Vec<usize> = (0..parents.len()).collect();
-    order.sort_by_key(|&k| (depth(k), k));
+    sort_items(&mut order, |&a, &b| (depth(a), a).cmp(&(depth(b), b)));
     order
 }
 
@@ -219,7 +220,7 @@ pub fn unique_edges(faces: &[[u32; 3]]) -> Vec<[usize; 2]> {
         })
         .filter(|e| e[0] != e[1])
         .collect();
-    e.sort_unstable();
+    sort_items(&mut e, Ord::cmp);
     e.dedup();
     e
 }
@@ -239,7 +240,7 @@ impl ScalarStats {
             return Self::default();
         }
         let mut v = values.to_vec();
-        v.sort_by(|a, b| a.total_cmp(b));
+        sort_numbers(&mut v);
         Self {
             mean: v.iter().sum::<f64>() / v.len() as f64,
             median: quantile_sorted(&v, 0.5),
@@ -384,7 +385,7 @@ pub fn surface_metrics(rest: &[Vec3], faces: &[[u32; 3]], posed: &[Vec<Vec3>]) -
             strain.push((p[i].distance(p[j]) / l - 1.0).abs());
         }
     }
-    strain.sort_by(|a, b| a.total_cmp(b));
+    sort_numbers(&mut strain);
 
     let c = count.max(1) as f64;
     SurfaceMetrics {
@@ -524,7 +525,7 @@ pub fn motion_preservation_from_frames(
         valid = vec![true; nv];
     }
     let mut valid_amp: Vec<f64> = (0..nv).filter(|&v| valid[v]).map(|v| a0[v]).collect();
-    valid_amp.sort_by(|a, b| a.total_cmp(b));
+    sort_numbers(&mut valid_amp);
     let q75 = quantile_sorted(&valid_amp, 0.75);
     let high: Vec<bool> = (0..nv).map(|v| valid[v] && a0[v] >= q75).collect();
     let max_w0 = |v: usize| w0[v].iter().cloned().fold(0.0, f64::max);
@@ -541,7 +542,7 @@ pub fn motion_preservation_from_frames(
     let all = vec![true; nv];
 
     let mut vratios: Vec<f64> = (0..nv).filter(|&v| valid[v]).map(|v| a1[v] / a0[v].max(1e-12)).collect();
-    vratios.sort_by(|a, b| a.total_cmp(b));
+    sort_numbers(&mut vratios);
 
     // Part centroids by initial dominant bone.
     let nj = w0.first().map_or(0, |r| r.len());
@@ -570,7 +571,7 @@ pub fn motion_preservation_from_frames(
         .filter(|g| g.len() >= 8)
         .map(|g| centroid_amp(x1, g) / centroid_amp(x0, g).max(1e-12))
         .collect();
-    part.sort_by(|a, b| a.total_cmp(b));
+    sort_numbers(&mut part);
 
     let cosine = |v: usize| {
         let dot: f64 = x0.iter().zip(x1).map(|(p0, p1)| (p0[v] - rest[v]).dot(p1[v] - rest[v])).sum();

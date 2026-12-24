@@ -67,7 +67,7 @@ fn build_shutter_samples(clip: &Clip, opts: &UsdExportOptions) -> Vec<(f64, f64)
             }
         }
     }
-    out.sort_by(|a, b| a.0.total_cmp(&b.0));
+    bonedry_core::sort::sort_items(&mut out, |a, b| a.0.total_cmp(&b.0));
     out.dedup_by(|a, b| (a.0 - b.0).abs() < 1e-4);
     out
 }

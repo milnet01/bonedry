@@ -6,6 +6,7 @@
 //! - `apply_secondary_chain_2d`: 2D angular spring / Verlet follow-through (capes, hair, tails)
 //! - `apply_keyframe_2d`: Explicit pose & draw-order keyframing
 
+use bonedry_core::sort::sort_items;
 use crate::d2::spring::spring_follow_angle;
 use crate::procedural::EaseMode;
 use bonedry_core::d2::angle_diff;
@@ -806,12 +807,12 @@ pub fn apply_keyframes_2d(
         lay_keyframes_2d(rig, clip, keyframes);
     }
     clip.draw_order_events.extend(draw_orders.iter().cloned());
-    clip.draw_order_events.sort_by(|a, b| a.time.total_cmp(&b.time));
+    sort_items(&mut clip.draw_order_events, |a, b| a.time.total_cmp(&b.time));
 }
 
 fn lay_keyframes_2d(rig: &Rig2D, clip: &mut Clip2D, keyframes: &[Keyframe2DSpec]) {
     let mut keys: Vec<&Keyframe2DSpec> = keyframes.iter().collect();
-    keys.sort_by(|a, b| a.time.total_cmp(&b.time));
+    sort_items(&mut keys, |a, b| a.time.total_cmp(&b.time));
     let mut parent = vec![None; rig.links.len()];
     let mut order = Vec::new();
     for jid in rig.partition_spanning_tree().0 {

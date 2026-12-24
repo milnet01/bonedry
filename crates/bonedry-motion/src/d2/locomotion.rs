@@ -3,6 +3,7 @@
 //! - `generate_jump_cycle_2d`: Anticipation crouch -> launch stretch -> apex -> landing squash
 //! - `generate_wind_sway_2d`: Multi-harmonic 2D cantilever foliage/banner sway
 
+use bonedry_core::sort::sort_items;
 use crate::d2::procedural::{apply_secondary_chain_2d, init_link_tracks_2d, push_frame_poses_2d};
 use crate::locomotion::{stance_beta, MAX_HIP_DROP};
 use bonedry_core::{Clip2D, LinkId, Mat2, Rig2D, Rot2, Transform2D, Vec2};
@@ -407,7 +408,7 @@ pub(crate) fn generate_step_cycle_2d(
         let Some(step) = step else { continue };
         landings.extend(landing_frames(heights).into_iter().map(|k| (step, clip.times[k])));
     }
-    landings.sort_by(|a, b| a.1.total_cmp(&b.1));
+    sort_items(&mut landings, |a, b| a.1.total_cmp(&b.1));
     (clip, landings)
 }
 

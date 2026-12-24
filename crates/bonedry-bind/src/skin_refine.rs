@@ -13,6 +13,7 @@
 //! ratios inside `motion_band`) and fragility, ARAP energy and area distortion all drop.
 //! Otherwise the original weights are returned untouched.
 
+use bonedry_core::sort::sort_items;
 use crate::cor::{compute_cor_centers, seam_twins, seamless_faces};
 use crate::pis::{PisConfig, PisProblem};
 use crate::skin_metrics::{
@@ -299,7 +300,7 @@ pub fn with_dense_weights(skinned: &SkinnedMesh, dense: &[Vec<f64>]) -> SkinnedM
     let mut out = skinned.clone();
     for (v, row) in dense.iter().enumerate() {
         let mut idx: Vec<usize> = (0..row.len()).collect();
-        idx.sort_by(|&a, &b| row[b].total_cmp(&row[a]).then(a.cmp(&b)));
+        sort_items(&mut idx, |&a, &b| row[b].total_cmp(&row[a]).then(a.cmp(&b)));
         let top: Vec<usize> = idx.into_iter().take(4).filter(|&j| row[j] > 0.0).collect();
         let sum: f64 = top.iter().map(|&j| row[j]).sum();
         let mut joints = [0u16; 4];

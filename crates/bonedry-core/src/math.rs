@@ -1067,7 +1067,7 @@ impl DMat {
 
         // Sort singular triplets descending by sigma.
         let mut order: Vec<usize> = (0..n).collect();
-        order.sort_by(|&a, &b| s_vals[b].total_cmp(&s_vals[a]));
+        crate::sort::sort_items(&mut order, |&a, &b| s_vals[b].total_cmp(&s_vals[a]));
 
         let mut u_sorted = DMat::zeros(m, n);
         let mut v_sorted = DMat::zeros(n, n);

@@ -65,19 +65,18 @@ pub(crate) enum RuntimeVal {
     Assembly(Vec<AssemblyPart>),
     Rig(RigGraph),
     ClipBuilder {
-        rig: RigGraph,
+        rig: Box<RigGraph>,
         name: String,
         duration: f64,
         fps: f64,
         looped: bool,
         actuates: Vec<ActuateTarget>,
-        clip: Option<Clip>,
-        lint_cfg: LintConfig,
+        clip: Option<Box<Clip>>,
     },
     Assembly2D(Vec<PartInput2D>),
     Rig2D(Rig2D),
     ClipBuilder2D {
-        rig: Rig2D,
+        rig: Box<Rig2D>,
         name: String,
         duration: f64,
         fps: f64,
@@ -86,8 +85,7 @@ pub(crate) enum RuntimeVal {
         ik_tracks: Vec<IkTrack2DSpec>,
         keyframes: Vec<Keyframe2DSpec>,
         draw_orders: Vec<DrawOrderEvent2D>,
-        clip: Option<Clip2D>,
-        lint_cfg: LintConfig,
+        clip: Option<Box<Clip2D>>,
     },
 }
 
@@ -528,12 +526,11 @@ impl BoneDryEngine {
                 looped,
                 actuates,
                 clip,
-                lint_cfg,
             } => {
                 let mut final_clip = if let Some(c) = clip {
                     Some(c)
                 } else if !actuates.is_empty() {
-                    Some(generate_actuate(
+                    Some(Box::new(generate_actuate(
                         &rig,
                         name.clone(),
                         duration,
@@ -541,7 +538,7 @@ impl BoneDryEngine {
                         looped,
                         &actuates,
                         XpbdConfig::default(),
-                    ))
+                    )))
                 } else {
                     None
                 };
@@ -556,7 +553,6 @@ impl BoneDryEngine {
                     looped,
                     actuates,
                     clip: final_clip,
-                    lint_cfg,
                 }
             }
             RuntimeVal::ClipBuilder2D { .. } => finalize_clip_builder_2d(val),
@@ -587,7 +583,7 @@ impl BoneDryEngine {
                     } else {
                         var_name.to_string()
                     };
-                    clips.insert(key.clone(), Arc::new(c.clone()));
+                    clips.insert(key.clone(), Arc::new((**c).clone()));
                     self.store.current.clips = Arc::new(clips);
                     self.store.current.active_clip = Some(key);
                 }
@@ -612,7 +608,7 @@ impl BoneDryEngine {
                     } else {
                         var_name.to_string()
                     };
-                    clips.insert(key.clone(), Arc::new(c.clone()));
+                    clips.insert(key.clone(), Arc::new((**c).clone()));
                     self.store.current.clips_2d = Arc::new(clips);
                     self.store.current.active_clip_2d = Some(key);
                 }
@@ -736,10 +732,7 @@ impl BoneDryEngine {
                     .ok_or("units() expects \"m\", \"mm\", \"cm\", or \"px\"")?
                     .as_str()?;
                 if u == "px" {
-                    let ppu = get_kw(&call.args, "ppu")
-                        .map(|v| v.as_f64())
-                        .transpose()?
-                        .unwrap_or(100.0)
+                    let ppu = f64_kw(&call.args, "ppu", 100.0)?
                         .max(1.0);
                     *ppu_2d = ppu;
                     *units_scale = 1.0 / ppu;
@@ -794,17 +787,11 @@ impl BoneDryEngine {
                     .ok_or("part_box() requires size=(sx,sy,sz)")?
                     .as_vec3()?
                     * sc;
-                let at = get_kw(&call.args, "at")
-                    .map(|v| v.as_vec3())
-                    .transpose()?
-                    .unwrap_or(Vec3::ZERO)
+                let at = vec3_kw(&call.args, "at", Vec3::ZERO)?
                     * sc;
-                let rot_deg = get_kw(&call.args, "rot")
-                    .map(|v| v.as_vec3())
-                    .transpose()?
-                    .unwrap_or(Vec3::ZERO);
+                let rot_deg = vec3_kw(&call.args, "rot", Vec3::ZERO)?;
                 let mut mesh = TriMesh::make_box(name.clone(), size.x, size.y, size.z);
-                if let Some(c) = get_kw(&call.args, "color").map(|v| v.as_vec3()).transpose()? {
+                if let Some(c) = opt_vec3(get_kw(&call.args, "color"))? {
                     mesh = mesh.with_color(c.x as f32, c.y as f32, c.z as f32);
                 }
                 let tf = Transform::from_pos_rot(
@@ -830,22 +817,13 @@ impl BoneDryEngine {
                     .to_string();
                 let r = get_kw(&call.args, "r").ok_or("part_cyl() requires r")?.as_f64()? * sc;
                 let h = get_kw(&call.args, "h").ok_or("part_cyl() requires h")?.as_f64()? * sc;
-                let segs = get_kw(&call.args, "segs")
-                    .map(|v| v.as_f64())
-                    .transpose()?
-                    .unwrap_or(24.0).min(4096.0) as usize;
+                let segs = f64_kw(&call.args, "segs", 24.0)?.min(4096.0) as usize;
                 let axis = parse_axis(get_kw(&call.args, "axis"))?;
-                let at = get_kw(&call.args, "at")
-                    .map(|v| v.as_vec3())
-                    .transpose()?
-                    .unwrap_or(Vec3::ZERO)
+                let at = vec3_kw(&call.args, "at", Vec3::ZERO)?
                     * sc;
-                let rot_deg = get_kw(&call.args, "rot")
-                    .map(|v| v.as_vec3())
-                    .transpose()?
-                    .unwrap_or(Vec3::ZERO);
+                let rot_deg = vec3_kw(&call.args, "rot", Vec3::ZERO)?;
                 let mut mesh = TriMesh::make_cylinder(name.clone(), r, h, segs, axis);
-                if let Some(c) = get_kw(&call.args, "color").map(|v| v.as_vec3()).transpose()? {
+                if let Some(c) = opt_vec3(get_kw(&call.args, "color"))? {
                     mesh = mesh.with_color(c.x as f32, c.y as f32, c.z as f32);
                 }
                 let tf = Transform::from_pos_rot(
@@ -879,22 +857,13 @@ impl BoneDryEngine {
                     .ok_or("part_gear() requires module")?
                     .as_f64()?
                     * sc;
-                let thickness = get_kw(&call.args, "thickness")
-                    .map(|v| v.as_f64())
-                    .transpose()?
-                    .unwrap_or(0.02)
+                let thickness = f64_kw(&call.args, "thickness", 0.02)?
                     * sc;
-                let at = get_kw(&call.args, "at")
-                    .map(|v| v.as_vec3())
-                    .transpose()?
-                    .unwrap_or(Vec3::ZERO)
+                let at = vec3_kw(&call.args, "at", Vec3::ZERO)?
                     * sc;
-                let rot_deg = get_kw(&call.args, "rot")
-                    .map(|v| v.as_vec3())
-                    .transpose()?
-                    .unwrap_or(Vec3::ZERO);
+                let rot_deg = vec3_kw(&call.args, "rot", Vec3::ZERO)?;
                 let mut mesh = TriMesh::make_gear(name.clone(), teeth, module, thickness);
-                if let Some(c) = get_kw(&call.args, "color").map(|v| v.as_vec3()).transpose()? {
+                if let Some(c) = opt_vec3(get_kw(&call.args, "color"))? {
                     mesh = mesh.with_color(c.x as f32, c.y as f32, c.z as f32);
                 }
                 let tf = Transform::from_pos_rot(
@@ -924,18 +893,12 @@ impl BoneDryEngine {
                     .ok_or("part_capsule() requires len")?
                     .as_f64()?
                     * sc;
-                let segs = get_kw(&call.args, "segs")
-                    .map(|v| v.as_f64())
-                    .transpose()?
-                    .unwrap_or(16.0).min(4096.0) as usize;
+                let segs = f64_kw(&call.args, "segs", 16.0)?.min(4096.0) as usize;
                 let axis = parse_axis(get_kw(&call.args, "axis"))?;
-                let at = get_kw(&call.args, "at")
-                    .map(|v| v.as_vec3())
-                    .transpose()?
-                    .unwrap_or(Vec3::ZERO)
+                let at = vec3_kw(&call.args, "at", Vec3::ZERO)?
                     * sc;
                 let mut mesh = TriMesh::make_capsule(name.clone(), r, len, segs, 4, axis);
-                if let Some(c) = get_kw(&call.args, "color").map(|v| v.as_vec3()).transpose()? {
+                if let Some(c) = opt_vec3(get_kw(&call.args, "color"))? {
                     mesh = mesh.with_color(c.x as f32, c.y as f32, c.z as f32);
                 }
                 parts.push(AssemblyPart::simple(PartInput {
@@ -952,10 +915,7 @@ impl BoneDryEngine {
                     RuntimeVal::Unit => Vec::new(),
                     _ => return Err("part_biped() requires an assembly input".into()),
                 };
-                let name = get_pos_or_kw(&call.args, 0, "name")
-                    .map(|v| v.as_str())
-                    .transpose()?
-                    .unwrap_or("biped_body")
+                let name = opt_str(get_pos_or_kw(&call.args, 0, "name"))?.unwrap_or("biped_body")
                     .to_string();
                 let mesh = TriMesh::make_biped_proxy(name.clone());
                 parts.push(AssemblyPart::simple(PartInput {
@@ -967,10 +927,7 @@ impl BoneDryEngine {
                 Ok(RuntimeVal::Assembly(parts))
             }
             "skeleton" => {
-                let name = get_pos_or_kw(&call.args, 0, "name")
-                    .map(|v| v.as_str())
-                    .transpose()?
-                    .unwrap_or("skeleton");
+                let name = opt_str(get_pos_or_kw(&call.args, 0, "name"))?.unwrap_or("skeleton");
                 Ok(RuntimeVal::Rig(RigGraph::new(name)))
             }
             "bone" => {
@@ -979,7 +936,7 @@ impl BoneDryEngine {
                     .ok_or("bone() requires name")?
                     .as_str()?
                     .to_string();
-                let parent = match get_kw(&call.args, "parent").map(|v| v.as_str()).transpose()? {
+                let parent = match opt_str(get_kw(&call.args, "parent"))? {
                     Some(pn) => Some(
                         rig.link_id(pn)
                             .ok_or_else(|| format!("bone '{bname}': unknown parent '{pn}'"))?,
@@ -1001,68 +958,38 @@ impl BoneDryEngine {
                 Ok(RuntimeVal::Rig(rig))
             }
             "humanoid_balance_rig" => {
-                let name = get_pos_or_kw(&call.args, 0, "name")
-                    .map(|v| v.as_str())
-                    .transpose()?
-                    .unwrap_or("balance_walker");
+                let name = opt_str(get_pos_or_kw(&call.args, 0, "name"))?.unwrap_or("balance_walker");
                 Ok(RuntimeVal::Rig(build_humanoid_balance_rig(name)))
             }
             "rope_3d" => {
-                let name = get_pos_or_kw(&call.args, 0, "name")
-                    .map(|v| v.as_str())
-                    .transpose()?
-                    .unwrap_or("rope");
-                let from = get_kw(&call.args, "from")
-                    .map(|v| v.as_vec3())
-                    .transpose()?
-                    .unwrap_or(Vec3::new(-1.0, 0.0, 2.0))
+                let name = opt_str(get_pos_or_kw(&call.args, 0, "name"))?.unwrap_or("rope");
+                let from = vec3_kw(&call.args, "from", Vec3::new(-1.0, 0.0, 2.0))?
                     * sc;
-                let to = get_kw(&call.args, "to")
-                    .map(|v| v.as_vec3())
-                    .transpose()?
-                    .unwrap_or(Vec3::new(1.0, 0.0, 2.0))
+                let to = vec3_kw(&call.args, "to", Vec3::new(1.0, 0.0, 2.0))?
                     * sc;
                 let segments = count_kw(&call.args, "segments", 8, 1000)?;
-                let radius = get_kw(&call.args, "radius")
-                    .map(|v| v.as_f64())
-                    .transpose()?
-                    .unwrap_or(0.028)
+                let radius = f64_kw(&call.args, "radius", 0.028)?
                     * sc;
-                let pin_end = get_kw(&call.args, "pin_end")
-                    .map(|v| v.as_bool())
-                    .transpose()?
-                    .unwrap_or(false);
+                let pin_end = bool_kw(&call.args, "pin_end", false)?;
                 Ok(RuntimeVal::Rig(build_rope_3d(name, from, to, segments, radius, pin_end)?))
             }
             "prop_chest" => {
-                let name = get_pos_or_kw(&call.args, 0, "name")
-                    .map(|v| v.as_str())
-                    .transpose()?
-                    .unwrap_or("chest");
+                let name = opt_str(get_pos_or_kw(&call.args, 0, "name"))?.unwrap_or("chest");
                 Ok(RuntimeVal::Rig(build_chest_prop_3d(name)?))
             }
             "prop_door" => {
-                let name = get_pos_or_kw(&call.args, 0, "name")
-                    .map(|v| v.as_str())
-                    .transpose()?
-                    .unwrap_or("door");
+                let name = opt_str(get_pos_or_kw(&call.args, 0, "name"))?.unwrap_or("door");
                 Ok(RuntimeVal::Rig(build_door_prop_3d(name)?))
             }
             "quadruped_rig" => {
-                let name = get_pos_or_kw(&call.args, 0, "name")
-                    .map(|v| v.as_str())
-                    .transpose()?
-                    .unwrap_or("quadruped");
+                let name = opt_str(get_pos_or_kw(&call.args, 0, "name"))?.unwrap_or("quadruped");
                 Ok(RuntimeVal::Rig(build_quadruped_rig_3d(name)?))
             }
             "load_anim" => {
                 let path_s = get_pos_or_kw(&call.args, 0, "path")
                     .ok_or("load_anim() requires path=\"file.glb\"")?
                     .as_str()?;
-                let clip_idx = get_kw(&call.args, "clip")
-                    .map(|v| v.as_f64())
-                    .transpose()?
-                    .unwrap_or(0.0) as usize;
+                let clip_idx = f64_kw(&call.args, "clip", 0.0)? as usize;
                 let bytes = self.read_input_bytes(path_s, base_dir)?;
                 let (rig, mut clips) = import_glb_animated_bytes(&bytes)?;
                 if clips.is_empty() {
@@ -1078,35 +1005,24 @@ impl BoneDryEngine {
                 let fps = chosen.fps;
                 let looped = chosen.looped;
                 Ok(RuntimeVal::ClipBuilder {
-                    rig,
+                    rig: Box::new(rig),
                     name: cname,
                     duration: dur,
                     fps,
                     looped,
                     actuates: Vec::new(),
-                    clip: Some(chosen),
-                    lint_cfg: LintConfig::default(),
+                    clip: Some(Box::new(chosen)),
                 })
             }
             "load_bvh" => {
                 let path_s = get_pos_or_kw(&call.args, 0, "path")
                     .ok_or("load_bvh() requires path=\"file.bvh\"")?
                     .as_str()?;
-                let scale = get_kw(&call.args, "scale")
-                    .map(|v| v.as_f64())
-                    .transpose()?;
-                let up_s = get_kw(&call.args, "up")
-                    .map(|v| v.as_str())
-                    .transpose()?
-                    .unwrap_or("y");
+                let scale = opt_f64(get_kw(&call.args, "scale"))?;
+                let up_s = str_kw(&call.args, "up", "y")?;
                 let up_axis = up_s.chars().next().unwrap_or('y');
-                let normalize_names = get_kw(&call.args, "normalize_names")
-                    .map(|v| v.as_bool())
-                    .transpose()?
-                    .unwrap_or(true);
-                let cname = get_kw(&call.args, "name")
-                    .map(|v| v.as_str())
-                    .transpose()?
+                let normalize_names = bool_kw(&call.args, "normalize_names", true)?;
+                let cname = opt_str(get_kw(&call.args, "name"))?
                     .map(|s| s.to_string())
                     .unwrap_or_else(|| {
                         Path::new(path_s)
@@ -1131,22 +1047,18 @@ impl BoneDryEngine {
                 let fps = clip.fps;
                 let looped = clip.looped;
                 Ok(RuntimeVal::ClipBuilder {
-                    rig,
+                    rig: Box::new(rig),
                     name: cname,
                     duration: dur,
                     fps,
                     looped,
                     actuates: Vec::new(),
-                    clip: Some(clip),
-                    lint_cfg: LintConfig::default(),
+                    clip: Some(Box::new(clip)),
                 })
             }
             "scale_rig" => {
                 let mut rig = expect_rig(input, "scale_rig()")?;
-                let factor = get_pos_or_kw(&call.args, 0, "factor")
-                    .map(|v| v.as_f64())
-                    .transpose()?
-                    .unwrap_or(1.0)
+                let factor = opt_f64(get_pos_or_kw(&call.args, 0, "factor"))?.unwrap_or(1.0)
                     .clamp(0.15, 5.0);
                 rig.scale_by(factor);
                 Ok(RuntimeVal::Rig(rig))
@@ -1172,32 +1084,16 @@ impl BoneDryEngine {
                 let preset = get_pos_or_kw(&call.args, 0, "preset")
                     .ok_or("equip() requires preset (sword, greatsword, axe, staff, shield, rifle)")?
                     .as_str()?;
-                let sock_name = get_kw(&call.args, "socket")
-                    .map(|v| v.as_str())
-                    .transpose()?
-                    .unwrap_or("weapon_R")
+                let sock_name = str_kw(&call.args, "socket", "weapon_R")?
                     .to_string();
-                let prop_name = get_kw(&call.args, "name")
-                    .map(|v| v.as_str())
-                    .transpose()?
-                    .unwrap_or(preset)
+                let prop_name = str_kw(&call.args, "name", preset)?
                     .to_string();
-                let scale = get_kw(&call.args, "scale")
-                    .map(|v| v.as_f64())
-                    .transpose()?
-                    .unwrap_or(1.0);
-                let col_rgb = get_kw(&call.args, "color")
-                    .map(|v| v.as_vec3())
-                    .transpose()?
+                let scale = f64_kw(&call.args, "scale", 1.0)?;
+                let col_rgb = opt_vec3(get_kw(&call.args, "color"))?
                     .map(|c| [c.x as f32, c.y as f32, c.z as f32]);
-                let extra_off = get_kw(&call.args, "offset")
-                    .map(|v| v.as_vec3())
-                    .transpose()?
-                    .unwrap_or(Vec3::ZERO)
+                let extra_off = vec3_kw(&call.args, "offset", Vec3::ZERO)?
                     * sc;
-                let extra_rot = get_kw(&call.args, "rot")
-                    .map(|v| v.as_vec3())
-                    .transpose()?
+                let extra_rot = opt_vec3(get_kw(&call.args, "rot"))?
                     .map(|r| Quat::from_euler_xyz(r.x.to_radians(), r.y.to_radians(), r.z.to_radians()))
                     .unwrap_or(Quat::IDENTITY);
 
@@ -1278,24 +1174,16 @@ impl BoneDryEngine {
                     .ok_or("socket() requires name")?
                     .as_str()?
                     .to_string();
-                let parent_name = get_kw(&call.args, "parent")
-                    .or_else(|| get_kw(&call.args, "bone"))
-                    .map(|v| v.as_str())
-                    .transpose()?
+                let parent_name = opt_str(get_kw(&call.args, "parent").or_else(|| get_kw(&call.args, "bone")))?
                     .unwrap_or(&rig.links[rig.root.0].name)
                     .to_string();
                 let parent = rig
                     .link_id(&parent_name)
                     .ok_or_else(|| format!("socket '{sname}': unknown parent '{parent_name}'"))?;
-                let local_offset = get_kw(&call.args, "at")
-                    .or_else(|| get_kw(&call.args, "offset"))
-                    .map(|v| v.as_vec3())
-                    .transpose()?
+                let local_offset = opt_vec3(get_kw(&call.args, "at").or_else(|| get_kw(&call.args, "offset")))?
                     .unwrap_or(Vec3::ZERO)
                     * sc;
-                let local_rot = get_kw(&call.args, "rot")
-                    .map(|v| v.as_vec3())
-                    .transpose()?
+                let local_rot = opt_vec3(get_kw(&call.args, "rot"))?
                     .map(|r| {
                         Quat::from_euler_xyz(
                             r.x.to_radians(),
@@ -1304,10 +1192,7 @@ impl BoneDryEngine {
                         )
                     })
                     .unwrap_or(Quat::IDENTITY);
-                let scale = get_kw(&call.args, "scale")
-                    .map(|v| v.as_vec3())
-                    .transpose()?
-                    .unwrap_or(Vec3::ONE);
+                let scale = vec3_kw(&call.args, "scale", Vec3::ONE)?;
                 rig.sockets.retain(|s| s.name != sname);
                 rig.sockets.push(Socket3D {
                     name: sname,
@@ -1331,7 +1216,7 @@ impl BoneDryEngine {
                     Ok((w * sc, h * sc))
                 };
                 let eyes = parse_vec3_list(get_kw(&call.args, "eyes"), sc)?;
-                let mouth = get_kw(&call.args, "mouth").map(|v| v.as_vec3()).transpose()?.map(|p| p * sc);
+                let mouth = opt_vec3(get_kw(&call.args, "mouth"))?.map(|p| p * sc);
                 if eyes.is_empty() && mouth.is_none() {
                     return Err("face() requires eyes=[(x,y,z), ...] or mouth=(x,y,z)".into());
                 }
@@ -1347,22 +1232,10 @@ impl BoneDryEngine {
                 Ok(RuntimeVal::Rig(rig))
             }
             "biped_rig" => {
-                let name = get_pos_or_kw(&call.args, 0, "name")
-                    .map(|v| v.as_str())
-                    .transpose()?
-                    .unwrap_or("biped");
-                let res = get_kw(&call.args, "res")
-                    .map(|v| v.as_f64())
-                    .transpose()?
-                    .unwrap_or(36.0) as usize;
-                let stiffness = get_kw(&call.args, "stiffness")
-                    .map(|v| v.as_f64())
-                    .transpose()?
-                    .unwrap_or(0.5);
-                let compute_cor = get_kw(&call.args, "cor")
-                    .map(|v| v.as_bool())
-                    .transpose()?
-                    .unwrap_or(true);
+                let name = opt_str(get_pos_or_kw(&call.args, 0, "name"))?.unwrap_or("biped");
+                let res = f64_kw(&call.args, "res", 36.0)? as usize;
+                let stiffness = f64_kw(&call.args, "stiffness", 0.5)?;
+                let compute_cor = bool_kw(&call.args, "cor", true)?;
                 let mode = parse_deform_mode(get_kw(&call.args, "mode"))?;
                 let cfg = GvbConfig {
                     resolution: res,
@@ -1374,22 +1247,10 @@ impl BoneDryEngine {
                 Ok(RuntimeVal::Rig(rig))
             }
             "tree_rig" => {
-                let name = get_pos_or_kw(&call.args, 0, "name")
-                    .map(|v| v.as_str())
-                    .transpose()?
-                    .unwrap_or("rootcause_tree");
-                let res = get_kw(&call.args, "res")
-                    .map(|v| v.as_f64())
-                    .transpose()?
-                    .unwrap_or(36.0) as usize;
-                let stiffness = get_kw(&call.args, "stiffness")
-                    .map(|v| v.as_f64())
-                    .transpose()?
-                    .unwrap_or(0.5);
-                let compute_cor = get_kw(&call.args, "cor")
-                    .map(|v| v.as_bool())
-                    .transpose()?
-                    .unwrap_or(true);
+                let name = opt_str(get_pos_or_kw(&call.args, 0, "name"))?.unwrap_or("rootcause_tree");
+                let res = f64_kw(&call.args, "res", 36.0)? as usize;
+                let stiffness = f64_kw(&call.args, "stiffness", 0.5)?;
+                let compute_cor = bool_kw(&call.args, "cor", true)?;
                 let mode = parse_deform_mode(get_kw(&call.args, "mode"))?;
                 let cfg = GvbConfig {
                     resolution: res,
@@ -1410,18 +1271,9 @@ impl BoneDryEngine {
                     Some(RuntimeVal::Assembly(p)) => p,
                     _ => return Err(format!("bind_skin(): '{}' is not an assembly", asm_var)),
                 };
-                let res = get_kw(&call.args, "res")
-                    .map(|v| v.as_f64())
-                    .transpose()?
-                    .unwrap_or(48.0) as usize;
-                let stiffness = get_kw(&call.args, "stiffness")
-                    .map(|v| v.as_f64())
-                    .transpose()?
-                    .unwrap_or(0.5);
-                let compute_cor = get_kw(&call.args, "cor")
-                    .map(|v| v.as_bool())
-                    .transpose()?
-                    .unwrap_or(true);
+                let res = f64_kw(&call.args, "res", 48.0)? as usize;
+                let stiffness = f64_kw(&call.args, "stiffness", 0.5)?;
+                let compute_cor = bool_kw(&call.args, "cor", true)?;
                 let mode = parse_deform_mode(get_kw(&call.args, "mode"))?;
                 let cfg = GvbConfig {
                     resolution: res,
@@ -1444,10 +1296,7 @@ impl BoneDryEngine {
             }
             "refine_skin" => {
                 let mut rig = expect_rig(input, "refine_skin()")?;
-                let method = get_kw(&call.args, "method")
-                    .map(|v| v.as_str())
-                    .transpose()?
-                    .unwrap_or("smooth");
+                let method = str_kw(&call.args, "method", "smooth")?;
                 let method = match method {
                     "smooth" => RefineMethod::Smooth,
                     "pis" => RefineMethod::Pis,
@@ -1457,14 +1306,8 @@ impl BoneDryEngine {
                         ))
                     }
                 };
-                let gate = get_kw(&call.args, "gate")
-                    .map(|v| v.as_bool())
-                    .transpose()?
-                    .unwrap_or(true);
-                let iters = get_kw(&call.args, "iters")
-                    .map(|v| v.as_f64())
-                    .transpose()?
-                    .unwrap_or(32.0);
+                let gate = bool_kw(&call.args, "gate", true)?;
+                let iters = f64_kw(&call.args, "iters", 32.0)?;
                 if !(1.0..=4096.0).contains(&iters) {
                     return Err(format!("refine_skin(): iters={iters} must be in 1..=4096"));
                 }
@@ -1504,10 +1347,7 @@ impl BoneDryEngine {
                 let limb_link = rig
                     .link_id(limb_name)
                     .ok_or_else(|| format!("unknown limb '{limb_name}'"))?;
-                let count = get_kw(&call.args, "count")
-                    .map(|v| v.as_f64())
-                    .transpose()?
-                    .unwrap_or(2.0) as usize;
+                let count = f64_kw(&call.args, "count", 2.0)? as usize;
                 bake_twist_bones(&mut rig, None, &TwistBakeSpec { limb_link, count })?;
                 Ok(RuntimeVal::Rig(rig))
             }
@@ -1516,15 +1356,9 @@ impl BoneDryEngine {
                     RuntimeVal::Assembly(p) => p,
                     _ => return Err("rig_from_parts() expects an assembly input".into()),
                 };
-                let root = get_kw(&call.args, "root").map(|v| v.as_str()).transpose()?;
-                let rname = get_kw(&call.args, "name")
-                    .map(|v| v.as_str())
-                    .transpose()?
-                    .unwrap_or("bonedry_rig");
-                let density = get_kw(&call.args, "density")
-                    .map(|v| v.as_f64())
-                    .transpose()?
-                    .unwrap_or(2700.0);
+                let root = opt_str(get_kw(&call.args, "root"))?;
+                let rname = str_kw(&call.args, "name", "bonedry_rig")?;
+                let density = f64_kw(&call.args, "density", 2700.0)?;
                 let raw_parts: Vec<PartInput> = aparts.iter().map(|a| a.part.clone()).collect();
                 let mut rig = bind_rigid_assembly(rname, &raw_parts, root, density)?;
                 for (i, ap) in aparts.into_iter().enumerate() {
@@ -1553,23 +1387,12 @@ impl BoneDryEngine {
                 let cid = rig
                     .link_id(c_name)
                     .ok_or_else(|| format!("joint '{jname}': unknown child '{c_name}'"))?;
-                let jtype = get_kw(&call.args, "type")
-                    .map(|v| v.as_str())
-                    .transpose()?
-                    .unwrap_or("hinge");
-                let anchor = get_kw(&call.args, "anchor")
-                    .map(|v| v.as_vec3())
-                    .transpose()?
+                let jtype = str_kw(&call.args, "type", "hinge")?;
+                let anchor = opt_vec3(get_kw(&call.args, "anchor"))?
                     .map(|v| v * sc)
                     .unwrap_or(rig.links[cid.0].rest_world.pos);
-                let axis = get_kw(&call.args, "axis")
-                    .map(|v| v.as_vec3())
-                    .transpose()?
-                    .unwrap_or(Vec3::Y);
-                let damping = get_kw(&call.args, "damping")
-                    .map(|v| v.as_f64())
-                    .transpose()?
-                    .unwrap_or(0.2);
+                let axis = vec3_kw(&call.args, "axis", Vec3::Y)?;
+                let damping = f64_kw(&call.args, "damping", 0.2)?;
 
                 let kind = match jtype {
                     "fixed" => JointKind::Fixed,
@@ -1582,9 +1405,7 @@ impl BoneDryEngine {
                         JointKind::Slider { axis, range }
                     }
                     "ball" => {
-                        let swing_limit = get_kw(&call.args, "swing")
-                            .map(|v| v.as_f64())
-                            .transpose()?
+                        let swing_limit = opt_f64(get_kw(&call.args, "swing"))?
                             .map(|d| d.to_radians());
                         let twist_limit = range_kw(&call.args, "twist")?.map(|(lo, hi)| (lo.to_radians(), hi.to_radians()));
                         JointKind::Ball { swing_limit, twist_limit }
@@ -1603,15 +1424,11 @@ impl BoneDryEngine {
                         rig.add_contact_exclude(gp, cid);
                     }
                 }
-                if let Some(mt) = get_kw(&call.args, "max_torque")
-                    .map(|v| v.as_f64())
-                    .transpose()?
+                if let Some(mt) = opt_f64(get_kw(&call.args, "max_torque"))?
                 {
                     rig.joints[jid.0].max_torque = Some(mt);
                 }
-                if let Some(arm) = get_kw(&call.args, "armature")
-                    .map(|v| v.as_f64())
-                    .transpose()?
+                if let Some(arm) = opt_f64(get_kw(&call.args, "armature"))?
                 {
                     rig.joints[jid.0].armature = arm;
                 }
@@ -1633,22 +1450,13 @@ impl BoneDryEngine {
                     let ab = rig.links[lb.0].rest_world.inverse_rigid().transform_point(world_pin);
                     (aa, ab)
                 } else {
-                    let aa = get_kw(&call.args, "anchor_a")
-                        .map(|v| v.as_vec3())
-                        .transpose()?
-                        .unwrap_or(Vec3::ZERO)
+                    let aa = vec3_kw(&call.args, "anchor_a", Vec3::ZERO)?
                         * sc;
-                    let ab = get_kw(&call.args, "anchor_b")
-                        .map(|v| v.as_vec3())
-                        .transpose()?
-                        .unwrap_or(Vec3::ZERO)
+                    let ab = vec3_kw(&call.args, "anchor_b", Vec3::ZERO)?
                         * sc;
                     (aa, ab)
                 };
-                let compliance = get_kw(&call.args, "compliance")
-                    .map(|v| v.as_f64())
-                    .transpose()?
-                    .unwrap_or(0.0);
+                let compliance = f64_kw(&call.args, "compliance", 0.0)?;
                 rig.equalities.push(EqualityConstraint::Connect {
                     name: cname,
                     link_a: la,
@@ -1681,10 +1489,7 @@ impl BoneDryEngine {
                 let ratio = get_kw(&call.args, "ratio")
                     .ok_or("gear_couple() requires ratio")?
                     .as_f64()?;
-                let phase = get_kw(&call.args, "phase")
-                    .map(|v| v.as_f64())
-                    .transpose()?
-                    .unwrap_or(0.0)
+                let phase = f64_kw(&call.args, "phase", 0.0)?
                     .to_radians();
                 rig.equalities.push(EqualityConstraint::GearCouple {
                     name: gname,
@@ -1712,15 +1517,9 @@ impl BoneDryEngine {
                     .as_str()?;
                 let base_link = rig.link_id(b_name).ok_or_else(|| format!("unknown link '{b_name}'"))?;
                 let target_link = rig.link_id(t_name).ok_or_else(|| format!("unknown link '{t_name}'"))?;
-                let base_anchor = get_kw(&call.args, "base_anchor")
-                    .map(|v| v.as_vec3())
-                    .transpose()?
-                    .unwrap_or(Vec3::ZERO)
+                let base_anchor = vec3_kw(&call.args, "base_anchor", Vec3::ZERO)?
                     * sc;
-                let target_anchor = get_kw(&call.args, "target_anchor")
-                    .map(|v| v.as_vec3())
-                    .transpose()?
-                    .unwrap_or(Vec3::ZERO)
+                let target_anchor = vec3_kw(&call.args, "target_anchor", Vec3::ZERO)?
                     * sc;
                 let (s_lo, s_hi) = range_kw(&call.args, "stroke")?.unwrap_or((0.05, 0.50));
                 let stroke_range = (s_lo * sc, s_hi * sc);
@@ -1812,14 +1611,8 @@ impl BoneDryEngine {
                     .ok_or("tendon() requires name")?
                     .as_str()?
                     .to_string();
-                let stiffness = get_kw(&call.args, "stiffness")
-                    .map(|v| v.as_f64())
-                    .transpose()?
-                    .unwrap_or(500.0);
-                let damping = get_kw(&call.args, "damping")
-                    .map(|v| v.as_f64())
-                    .transpose()?
-                    .unwrap_or(1.0);
+                let stiffness = f64_kw(&call.args, "stiffness", 500.0)?;
+                let damping = f64_kw(&call.args, "damping", 1.0)?;
                 let mut via_sites = Vec::new();
                 if let Some(list) = get_kw(&call.args, "via").map(|v| v.as_list()).transpose()? {
                     for item in list {
@@ -1853,18 +1646,13 @@ impl BoneDryEngine {
             }
             "auto_inertia" => {
                 let mut rig = expect_rig(input, "auto_inertia()")?;
-                let density = get_kw(&call.args, "density")
-                    .map(|v| v.as_f64())
-                    .transpose()?
-                    .unwrap_or(2700.0);
+                let density = f64_kw(&call.args, "density", 2700.0)?;
                 recompute_rig_inertia(&mut rig, density);
                 Ok(RuntimeVal::Rig(rig))
             }
             "animate" => {
                 let (rig, pos_clip_name) = if let RuntimeVal::Rig(r) = input {
-                    let cname = get_pos_or_kw(&call.args, 0, "name")
-                        .map(|v| v.as_str())
-                        .transpose()?
+                    let cname = opt_str(get_pos_or_kw(&call.args, 0, "name"))?
                         .map(|s| s.to_string());
                     (r, cname)
                 } else if let Some(arg0) = get_pos_or_kw(&call.args, 0, "rig") {
@@ -1889,34 +1677,22 @@ impl BoneDryEngine {
                     (expect_rig(input, "animate()")?, None)
                 };
                 let rig = rig_with_bones(RuntimeVal::Rig(rig), "animate()")?;
-                let duration = get_kw(&call.args, "duration")
-                    .map(|v| v.as_f64())
-                    .transpose()?
-                    .unwrap_or(2.0);
-                let fps = get_kw(&call.args, "fps")
-                    .map(|v| v.as_f64())
-                    .transpose()?
-                    .unwrap_or(60.0);
+                let duration = f64_kw(&call.args, "duration", 2.0)?;
+                let fps = f64_kw(&call.args, "fps", 60.0)?;
                 check_frames(duration, fps)?;
-                let looped = get_kw(&call.args, "loop")
-                    .map(|v| v.as_bool())
-                    .transpose()?
-                    .unwrap_or(true);
-                let name = get_kw(&call.args, "name")
-                    .map(|v| v.as_str())
-                    .transpose()?
+                let looped = bool_kw(&call.args, "loop", true)?;
+                let name = opt_str(get_kw(&call.args, "name"))?
                     .map(|s| s.to_string())
                     .or(pos_clip_name)
                     .unwrap_or_else(|| "clip".to_string());
                 Ok(RuntimeVal::ClipBuilder {
-                    rig,
+                    rig: Box::new(rig),
                     name,
                     duration,
                     fps,
                     looped,
                     actuates: Vec::new(),
                     clip: None,
-                    lint_cfg: LintConfig::default(),
                 })
             }
             "actuate" => {
@@ -1927,7 +1703,6 @@ impl BoneDryEngine {
                     fps,
                     looped,
                     mut actuates,
-                    lint_cfg: lc,
                     ..
                 } = input
                 else {
@@ -1940,10 +1715,7 @@ impl BoneDryEngine {
                     .joint_id(jname)
                     .ok_or_else(|| format!("actuate(): unknown joint '{jname}'"))?;
                 let is_slider = matches!(rig.joints[jid.0].kind, JointKind::Slider { .. });
-                let from_raw = get_kw(&call.args, "from")
-                    .map(|v| v.as_f64())
-                    .transpose()?
-                    .unwrap_or(0.0);
+                let from_raw = f64_kw(&call.args, "from", 0.0)?;
                 let to_raw = get_kw(&call.args, "to")
                     .ok_or("actuate() requires to=<val>")?
                     .as_f64()?;
@@ -1952,17 +1724,11 @@ impl BoneDryEngine {
                 } else {
                     (from_raw.to_radians(), to_raw.to_radians())
                 };
-                let ease = get_kw(&call.args, "ease")
-                    .map(|v| v.as_str())
-                    .transpose()?
+                let ease = opt_str(get_kw(&call.args, "ease"))?
                     .map(EaseMode::parse)
                     .unwrap_or(EaseMode::Cubic);
-                let continuous_kw = get_kw(&call.args, "continuous")
-                    .map(|v| v.as_bool())
-                    .transpose()?;
-                let cyclic_kw = get_kw(&call.args, "cyclic")
-                    .map(|v| v.as_bool())
-                    .transpose()?;
+                let continuous_kw = opt_bool(get_kw(&call.args, "continuous"))?;
+                let cyclic_kw = opt_bool(get_kw(&call.args, "cyclic"))?;
                 // Auto-enable continuous constant-velocity spin when looping an exact non-zero
                 // integer multiple of 360 deg (e.g. from=0, to=360) and neither flag was forced.
                 let delta_deg = (to_raw - from_raw).abs();
@@ -1990,7 +1756,6 @@ impl BoneDryEngine {
                     looped,
                     actuates,
                     clip: None,
-                    lint_cfg: lc,
                 })
             }
             "explode" => {
@@ -2000,26 +1765,20 @@ impl BoneDryEngine {
                     duration,
                     fps,
                     looped,
-                    lint_cfg: lc,
                     ..
                 } = input
                 else {
                     return Err("explode() must follow animate()".into());
                 };
-                let axis = match get_kw(&call.args, "axis").map(|v| v.as_str()).transpose()? {
+                let axis = match opt_str(get_kw(&call.args, "axis"))? {
                     None | Some("auto") => ExplodeAxis::Auto,
                     Some("x") => ExplodeAxis::Axis(Axis::X),
                     Some("y") => ExplodeAxis::Axis(Axis::Y),
                     Some("z") => ExplodeAxis::Axis(Axis::Z),
                     Some(o) => return Err(format!("invalid explode axis '{o}'")),
                 };
-                let factor = get_kw(&call.args, "factor")
-                    .map(|v| v.as_f64())
-                    .transpose()?
-                    .unwrap_or(1.8);
-                let ease = get_kw(&call.args, "ease")
-                    .map(|v| v.as_str())
-                    .transpose()?
+                let factor = f64_kw(&call.args, "factor", 1.8)?;
+                let ease = opt_str(get_kw(&call.args, "ease"))?
                     .map(EaseMode::parse)
                     .unwrap_or(EaseMode::Smoothstep);
                 let clip = generate_explode(&rig, name.clone(), duration, fps, looped, axis, factor, ease);
@@ -2030,8 +1789,7 @@ impl BoneDryEngine {
                     fps,
                     looped,
                     actuates: Vec::new(),
-                    clip: Some(clip),
-                    lint_cfg: lc,
+                    clip: Some(Box::new(clip)),
                 })
             }
             "turntable" => {
@@ -2040,16 +1798,12 @@ impl BoneDryEngine {
                     name,
                     duration,
                     fps,
-                    lint_cfg: lc,
                     ..
                 } = input
                 else {
                     return Err("turntable() must follow animate()".into());
                 };
-                let turns = get_kw(&call.args, "turns")
-                    .map(|v| v.as_f64())
-                    .transpose()?
-                    .unwrap_or(1.0);
+                let turns = f64_kw(&call.args, "turns", 1.0)?;
                 let axis = parse_axis(get_kw(&call.args, "axis"))?;
                 let clip = generate_turntable(&rig, name.clone(), duration, fps, turns, axis);
                 let looped = clip.looped;
@@ -2060,8 +1814,7 @@ impl BoneDryEngine {
                     fps,
                     looped,
                     actuates: Vec::new(),
-                    clip: Some(clip),
-                    lint_cfg: lc,
+                    clip: Some(Box::new(clip)),
                 })
             }
             "policy_rollout" => {
@@ -2070,7 +1823,6 @@ impl BoneDryEngine {
                     name,
                     duration: req_dur,
                     fps,
-                    lint_cfg: lc,
                     ..
                 } = input
                 else {
@@ -2084,24 +1836,15 @@ impl BoneDryEngine {
                     .map_err(|e| format!("policy file is not valid UTF-8: {e}"))?;
                 let policy = PolicyMlp::from_json_str(pol_str)?;
 
-                let seed = get_kw(&call.args, "seed")
-                    .map(|v| v.as_f64())
-                    .transpose()?
-                    .unwrap_or(42.0) as u64;
+                let seed = f64_kw(&call.args, "seed", 42.0)? as u64;
                 let is_balance_policy = policy.obs_dim == BALANCE_OBS_DIM
                     && policy.act_dim == BALANCE_ACT_DIM
                     && rig.link_id("pelvis").is_some()
                     && rig.link_id("foot_L").is_some();
 
                 if is_balance_policy {
-                    let shove_scale = get_kw(&call.args, "shove_scale")
-                        .map(|v| v.as_f64())
-                        .transpose()?
-                        .unwrap_or(0.65);
-                    let label = get_kw(&call.args, "label")
-                        .map(|v| v.as_str())
-                        .transpose()?
-                        .unwrap_or("4 Hits");
+                    let shove_scale = f64_kw(&call.args, "shove_scale", 0.65)?;
+                    let label = str_kw(&call.args, "label", "4 Hits")?;
 
                     let shoves_4 = vec![
                         ShoveEvent { time_s: 1.10, dv_xy: [1.55 * shove_scale / 0.65, 0.35 * shove_scale / 0.65], strength: shove_scale },
@@ -2147,8 +1890,7 @@ impl BoneDryEngine {
                         fps,
                         looped: false,
                         actuates: Vec::new(),
-                        clip: Some(clip),
-                        lint_cfg: lc,
+                        clip: Some(Box::new(clip)),
                     })
                 } else {
                     let end_effector = get_kw(&call.args, "end_effector")
@@ -2157,10 +1899,7 @@ impl BoneDryEngine {
                     let task = get_kw(&call.args, "task")
                         .map(|v| v.as_str().map(|s| s.to_string()))
                         .transpose()?;
-                    let label = get_kw(&call.args, "label")
-                        .map(|v| v.as_str())
-                        .transpose()?
-                        .unwrap_or("Rig RL")
+                    let label = str_kw(&call.args, "label", "Rig RL")?
                         .to_string();
                     let waypoints = parse_vec3_list(get_kw(&call.args, "targets"), sc)?;
                     let cfg = RigRolloutConfig {
@@ -2202,8 +1941,7 @@ impl BoneDryEngine {
                         fps,
                         looped: false,
                         actuates: Vec::new(),
-                        clip: Some(clip),
-                        lint_cfg: lc,
+                        clip: Some(Box::new(clip)),
                     })
                 }
             }
@@ -2216,7 +1954,6 @@ impl BoneDryEngine {
                     name,
                     fps,
                     clip: Some(proc_clip),
-                    lint_cfg: lc,
                     ..
                 } = finalized
                 else {
@@ -2230,35 +1967,17 @@ impl BoneDryEngine {
                     .map_err(|e| format!("policy file is not valid UTF-8: {e}"))?;
                 let policy = PolicyMlp::from_json_str(pol_str)?;
 
-                let at_t = get_kw(&call.args, "at")
-                    .map(|v| v.as_f64())
-                    .transpose()?
-                    .unwrap_or(proc_clip.duration)
+                let at_t = f64_kw(&call.args, "at", proc_clip.duration)?
                     .clamp(0.05, proc_clip.duration.max(0.05));
-                let blend_dur = get_kw(&call.args, "blend")
-                    .map(|v| v.as_f64())
-                    .transpose()?
-                    .unwrap_or(0.25)
+                let blend_dur = f64_kw(&call.args, "blend", 0.25)?
                     .max(0.04);
-                let rl_dur = get_kw(&call.args, "duration")
-                    .map(|v| v.as_f64())
-                    .transpose()?
-                    .unwrap_or(3.0)
+                let rl_dur = f64_kw(&call.args, "duration", 3.0)?
                     .max(0.5);
                 // The rollout runs at 10 fps or more.
                 check_frames(rl_dur, fps.max(10.0))?;
-                let seed = get_kw(&call.args, "seed")
-                    .map(|v| v.as_f64())
-                    .transpose()?
-                    .unwrap_or(42.0) as u64;
-                let return_home = get_kw(&call.args, "return_home")
-                    .map(|v| v.as_bool())
-                    .transpose()?
-                    .unwrap_or(false);
-                let label = get_kw(&call.args, "label")
-                    .map(|v| v.as_str())
-                    .transpose()?
-                    .unwrap_or("Proc->RL Blend")
+                let seed = f64_kw(&call.args, "seed", 42.0)? as u64;
+                let return_home = bool_kw(&call.args, "return_home", false)?;
+                let label = str_kw(&call.args, "label", "Proc->RL Blend")?
                     .to_string();
 
                 let proc_head = slice_clip_head(&proc_clip, at_t, fps);
@@ -2269,10 +1988,7 @@ impl BoneDryEngine {
                     && rig.link_id("foot_L").is_some();
 
                 let merged_clip = if is_balance_policy {
-                    let shove_scale = get_kw(&call.args, "shove_scale")
-                        .map(|v| v.as_f64())
-                        .transpose()?
-                        .unwrap_or(0.65);
+                    let shove_scale = f64_kw(&call.args, "shove_scale", 0.65)?;
                     let shoves = vec![
                         ShoveEvent { time_s: 0.45, dv_xy: [1.50 * shove_scale / 0.65, 0.35 * shove_scale / 0.65], strength: shove_scale },
                         ShoveEvent { time_s: 2.10, dv_xy: [-1.40 * shove_scale / 0.65, 0.60 * shove_scale / 0.65], strength: shove_scale },
@@ -2359,42 +2075,23 @@ impl BoneDryEngine {
                     fps: out_fps,
                     looped: false,
                     actuates: Vec::new(),
-                    clip: Some(merged_clip),
-                    lint_cfg: lc,
+                    clip: Some(Box::new(merged_clip)),
                 })
             }
             "walk_cycle" => {
-                let RuntimeVal::ClipBuilder { rig, name, fps, lint_cfg: lc, .. } = input else {
+                let RuntimeVal::ClipBuilder { rig, name, fps, .. } = input else {
                     return Err("walk_cycle() must follow animate()".into());
                 };
-                let stride = get_kw(&call.args, "stride")
-                    .map(|v| v.as_f64())
-                    .transpose()?
-                    .unwrap_or(0.90)
+                let stride = f64_kw(&call.args, "stride", 0.90)?
                     * sc;
-                let speed = get_kw(&call.args, "speed")
-                    .map(|v| v.as_f64())
-                    .transpose()?
-                    .unwrap_or(1.20)
+                let speed = f64_kw(&call.args, "speed", 1.20)?
                     * sc;
-                let step_height = get_kw(&call.args, "step_height")
-                    .map(|v| v.as_f64())
-                    .transpose()?
-                    .unwrap_or(0.11)
+                let step_height = f64_kw(&call.args, "step_height", 0.11)?
                     * sc;
-                let lean = get_kw(&call.args, "lean")
-                    .map(|v| v.as_f64())
-                    .transpose()?
-                    .unwrap_or(0.10);
-                let bounce = get_kw(&call.args, "bounce")
-                    .map(|v| v.as_f64())
-                    .transpose()?
-                    .unwrap_or(0.032)
+                let lean = f64_kw(&call.args, "lean", 0.10)?;
+                let bounce = f64_kw(&call.args, "bounce", 0.032)?
                     * sc;
-                let sec_hl = get_kw(&call.args, "secondary_halflife")
-                    .map(|v| v.as_f64())
-                    .transpose()?
-                    .unwrap_or(0.09);
+                let sec_hl = f64_kw(&call.args, "secondary_halflife", 0.09)?;
                 let cfg = StrideWheelConfig {
                     stride_length_m: stride,
                     speed_mps: speed,
@@ -2415,8 +2112,7 @@ impl BoneDryEngine {
                     fps,
                     looped: true,
                     actuates: Vec::new(),
-                    clip: Some(clip),
-                    lint_cfg: lc,
+                    clip: Some(Box::new(clip)),
                 })
             }
             "wind_sway" => {
@@ -2426,28 +2122,15 @@ impl BoneDryEngine {
                     duration,
                     fps,
                     looped,
-                    lint_cfg: lc,
                     ..
                 } = input
                 else {
                     return Err("wind_sway() must follow animate()".into());
                 };
-                let direction = get_kw(&call.args, "dir")
-                    .map(|v| v.as_vec3())
-                    .transpose()?
-                    .unwrap_or(Vec3::X);
-                let speed_mps = get_kw(&call.args, "speed")
-                    .map(|v| v.as_f64())
-                    .transpose()?
-                    .unwrap_or(6.0);
-                let gust_hz = get_kw(&call.args, "gust_hz")
-                    .map(|v| v.as_f64())
-                    .transpose()?
-                    .unwrap_or(1.0);
-                let stiffness = get_kw(&call.args, "stiffness")
-                    .map(|v| v.as_f64())
-                    .transpose()?
-                    .unwrap_or(1.0);
+                let direction = vec3_kw(&call.args, "dir", Vec3::X)?;
+                let speed_mps = f64_kw(&call.args, "speed", 6.0)?;
+                let gust_hz = f64_kw(&call.args, "gust_hz", 1.0)?;
+                let stiffness = f64_kw(&call.args, "stiffness", 1.0)?;
                 let cfg = WindSwayConfig { direction, speed_mps, gust_hz, stiffness };
                 let clip = generate_wind_sway(&rig, name.clone(), duration, fps, looped, &cfg);
                 Ok(RuntimeVal::ClipBuilder {
@@ -2457,8 +2140,7 @@ impl BoneDryEngine {
                     fps,
                     looped,
                     actuates: Vec::new(),
-                    clip: Some(clip),
-                    lint_cfg: lc,
+                    clip: Some(Box::new(clip)),
                 })
             }
             name if crate::engine_gamedev::is_gamedev_3d_op(name) => {
@@ -2475,15 +2157,11 @@ impl BoneDryEngine {
                     looped,
                     actuates,
                     mut clip,
-                    lint_cfg: lc,
                 } = finalized
                 else {
                     return Err("secondary_chain() must follow a clip stage".into());
                 };
-                let halflife = get_kw(&call.args, "halflife")
-                    .map(|v| v.as_f64())
-                    .transpose()?
-                    .unwrap_or(0.08);
+                let halflife = f64_kw(&call.args, "halflife", 0.08)?;
                 let bone_vals = get_kw(&call.args, "bones")
                     .ok_or("secondary_chain() requires bones=[...]")?
                     .as_list()?;
@@ -2506,7 +2184,6 @@ impl BoneDryEngine {
                     looped,
                     actuates,
                     clip,
-                    lint_cfg: lc,
                 })
             }
             "transition" => {
@@ -2524,14 +2201,8 @@ impl BoneDryEngine {
                     Some(RuntimeVal::ClipBuilder { clip: Some(c), .. }) => c.clone(),
                     _ => return Err(format!("transition(): '{}' is not a finalized clip", b_name)),
                 };
-                let duration = get_kw(&call.args, "duration")
-                    .map(|v| v.as_f64())
-                    .transpose()?
-                    .unwrap_or(0.25);
-                let name = get_kw(&call.args, "name")
-                    .map(|v| v.as_str())
-                    .transpose()?
-                    .unwrap_or("transition_clip")
+                let duration = f64_kw(&call.args, "duration", 0.25)?;
+                let name = str_kw(&call.args, "name", "transition_clip")?
                     .to_string();
                 let out_clip = transition_inertial_quintic(&clip_a, &clip_b, duration, name.clone());
                 let total_d = out_clip.duration;
@@ -2543,8 +2214,7 @@ impl BoneDryEngine {
                     fps,
                     looped: false,
                     actuates: Vec::new(),
-                    clip: Some(out_clip),
-                    lint_cfg: LintConfig::default(),
+                    clip: Some(Box::new(out_clip)),
                 })
             }
             "ik_track" => {
@@ -2554,7 +2224,6 @@ impl BoneDryEngine {
                     duration,
                     fps,
                     looped,
-                    lint_cfg: lc,
                     ..
                 } = input
                 else {
@@ -2566,10 +2235,7 @@ impl BoneDryEngine {
                 let lid = rig
                     .link_id(link_name)
                     .ok_or_else(|| format!("ik_track(): unknown link '{link_name}'"))?;
-                let tip = get_kw(&call.args, "tip")
-                    .map(|v| v.as_vec3())
-                    .transpose()?
-                    .unwrap_or(Vec3::ZERO)
+                let tip = vec3_kw(&call.args, "tip", Vec3::ZERO)?
                     * sc;
                 let path_vals = get_kw(&call.args, "path")
                     .ok_or("ik_track() requires path=[(x,y,z), ...]")?
@@ -2578,20 +2244,11 @@ impl BoneDryEngine {
                 for pv in path_vals {
                     waypoints.push(pv.as_vec3()? * sc);
                 }
-                let posture_weight = get_kw(&call.args, "posture_weight")
-                    .map(|v| v.as_f64())
-                    .transpose()?
-                    .unwrap_or(0.05);
-                let avoid_col = get_kw(&call.args, "avoid_collisions")
-                    .map(|v| v.as_bool())
-                    .transpose()?
-                    .unwrap_or(false);
-                let margin = get_kw(&call.args, "margin")
-                    .map(|v| v.as_f64())
-                    .transpose()?
-                    .unwrap_or(0.004)
+                let posture_weight = f64_kw(&call.args, "posture_weight", 0.05)?;
+                let avoid_col = bool_kw(&call.args, "avoid_collisions", false)?;
+                let margin = f64_kw(&call.args, "margin", 0.004)?
                     * sc;
-                let solver = match get_kw(&call.args, "solver").map(|v| v.as_str()).transpose()? {
+                let solver = match opt_str(get_kw(&call.args, "solver"))? {
                     None | Some("sdls") => IkSolver3DKind::Sdls,
                     Some("2bone" | "two_bone") => IkSolver3DKind::TwoBone,
                     Some("fabrik") => IkSolver3DKind::Fabrik,
@@ -2619,8 +2276,7 @@ impl BoneDryEngine {
                     fps,
                     looped,
                     actuates: Vec::new(),
-                    clip: Some(clip),
-                    lint_cfg: lc,
+                    clip: Some(Box::new(clip)),
                 })
             }
             "avoid_collisions" => {
@@ -2628,23 +2284,11 @@ impl BoneDryEngine {
                 // - mode="solver": native Müller unilateral GJK/EPA contact projection inside XPBD
                 // - mode="project": joint-space FK Jacobian GJK/EPA + swept interval bisection
                 // - mode="auto" (default): XPBD unilateral contacts (for actuate) + swept project guard
-                let margin = get_kw(&call.args, "margin")
-                    .map(|v| v.as_f64())
-                    .transpose()?
-                    .unwrap_or(0.004)
+                let margin = f64_kw(&call.args, "margin", 0.004)?
                     * sc;
-                let mode = get_kw(&call.args, "mode")
-                    .map(|v| v.as_str())
-                    .transpose()?
-                    .unwrap_or("auto");
-                let swept_guard = get_kw(&call.args, "swept")
-                    .map(|v| v.as_bool())
-                    .transpose()?
-                    .unwrap_or(true);
-                let smooth_passes = get_kw(&call.args, "smooth")
-                    .map(|v| v.as_f64())
-                    .transpose()?
-                    .unwrap_or(2.0)
+                let mode = str_kw(&call.args, "mode", "auto")?;
+                let swept_guard = bool_kw(&call.args, "swept", true)?;
+                let smooth_passes = f64_kw(&call.args, "smooth", 2.0)?
                     .clamp(0.0, 8.0) as usize;
 
                 let RuntimeVal::ClipBuilder {
@@ -2655,7 +2299,6 @@ impl BoneDryEngine {
                     looped,
                     actuates,
                     clip,
-                    lint_cfg: lc,
                 } = input
                 else {
                     return Err("avoid_collisions() must follow animate()/actuate()/clip stage".into());
@@ -2670,7 +2313,7 @@ impl BoneDryEngine {
                         xpbd_cfg.collision_margin = margin.max(0.0);
                         xpbd_cfg.contact_compliance = 0.0;
                     }
-                    generate_actuate(&rig, name.clone(), duration, fps, looped, &actuates, xpbd_cfg)
+                    Box::new(generate_actuate(&rig, name.clone(), duration, fps, looped, &actuates, xpbd_cfg))
                 } else {
                     return Err("avoid_collisions() has no motion clip or actuations to guard".into());
                 };
@@ -2685,7 +2328,7 @@ impl BoneDryEngine {
                         smooth_passes,
                     };
                     let (c_out, _rep) = resolve_clip_collisions(&rig, &base_clip, &rcfg);
-                    c_out
+                    Box::new(c_out)
                 };
 
                 Ok(RuntimeVal::ClipBuilder {
@@ -2696,7 +2339,6 @@ impl BoneDryEngine {
                     looped,
                     actuates: Vec::new(),
                     clip: Some(resolved_clip),
-                    lint_cfg: lc,
                 })
             }
             "smooth" => {
@@ -2709,15 +2351,11 @@ impl BoneDryEngine {
                     looped,
                     actuates,
                     clip,
-                    lint_cfg: lc,
                 } = finalized
                 else {
                     return Err("smooth() must follow a clip stage".into());
                 };
-                let halflife = get_kw(&call.args, "halflife")
-                    .map(|v| v.as_f64())
-                    .transpose()?
-                    .unwrap_or(0.06);
+                let halflife = f64_kw(&call.args, "halflife", 0.06)?;
                 let smoothed = clip.map(|c| smooth_clip_spring(&c, halflife));
                 Ok(RuntimeVal::ClipBuilder {
                     rig,
@@ -2726,8 +2364,7 @@ impl BoneDryEngine {
                     fps,
                     looped,
                     actuates,
-                    clip: smoothed,
-                    lint_cfg: lc,
+                    clip: smoothed.map(Box::new),
                 })
             }
             "lint" => {
@@ -2769,7 +2406,7 @@ impl BoneDryEngine {
                 };
 
                 let lint_rep =
-                    lint_rig_and_clip(&rig, clip_opt.as_ref(), lint_cfg, self.registry.lint_rules());
+                    lint_rig_and_clip(&rig, clip_opt.as_deref(), lint_cfg, self.registry.lint_rules());
 
                 let out_list = get_kw(&call.args, "out")
                     .ok_or("export() requires out=[...]")?
@@ -2801,7 +2438,7 @@ impl BoneDryEngine {
                     }
                     let ctx = ExportContext {
                         rig: &rig,
-                        clip: clip_opt.as_ref(),
+                        clip: clip_opt.as_deref(),
                         lint: Some(&lint_rep),
                         requested_path: full,
                     };
@@ -2966,6 +2603,35 @@ pub(crate) fn forward_kw(args: &[Arg], fname: &str) -> Result<Vec3, String> {
         return Err(format!("{fname}(): forward must have a horizontal (x, y) part, got ({}, {}, {})", f.x, f.y, f.z));
     }
     Ok(f)
+}
+
+/// The value of an argument, if it is given.
+macro_rules! argument {
+    ($opt:ident, $kw:ident, $as:ident, $t:ty) => {
+        #[inline(never)]
+        pub(crate) fn $opt(v: Option<&Value>) -> Result<Option<$t>, String> {
+            v.map(|v| v.$as()).transpose()
+        }
+
+        #[inline(never)]
+        pub(crate) fn $kw(args: &[Arg], key: &str, default: $t) -> Result<$t, String> {
+            Ok($opt(get_kw(args, key))?.unwrap_or(default))
+        }
+    };
+}
+argument!(opt_f64, f64_kw, as_f64, f64);
+argument!(opt_bool, bool_kw, as_bool, bool);
+argument!(opt_vec3, vec3_kw, as_vec3, Vec3);
+argument!(opt_vec2, vec2_kw, as_vec2, Vec2);
+
+#[inline(never)]
+pub(crate) fn opt_str(v: Option<&Value>) -> Result<Option<&str>, String> {
+    v.map(|v| v.as_str()).transpose()
+}
+
+#[inline(never)]
+pub(crate) fn str_kw<'a>(args: &'a [Arg], key: &str, default: &'a str) -> Result<&'a str, String> {
+    Ok(opt_str(get_kw(args, key))?.unwrap_or(default))
 }
 
 pub(crate) fn get_kw<'a>(args: &'a [Arg], key: &str) -> Option<&'a Value> {

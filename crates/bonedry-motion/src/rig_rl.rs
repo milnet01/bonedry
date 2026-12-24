@@ -6,6 +6,7 @@
 //! with exact forward kinematics, 2nd-order velocity-controlled joint dynamics,
 //! joint limits, and per-link / `UCX_*` sphere-tree obstacle clearance checking.
 
+use bonedry_core::sort::sort_items;
 use crate::balance_rl::PolicyMlp;
 use bonedry_core::{Clip, Joint, JointKind, LinkTrack, Quat, RigGraph, Transform, TriMesh, Vec3};
 use bonedry_solve::evaluate_fk_chain;
@@ -323,7 +324,7 @@ fn spheres_for_mesh(mesh: &TriMesh, max_spheres: usize) -> Vec<([f64; 3], f64)> 
     let c = aabb.center();
     let dims = [size.x, size.y, size.z];
     let mut order = [0usize, 1, 2];
-    order.sort_by(|&a, &b| dims[b].partial_cmp(&dims[a]).unwrap_or(std::cmp::Ordering::Equal));
+    sort_items(&mut order, |&a, &b| dims[b].partial_cmp(&dims[a]).unwrap_or(std::cmp::Ordering::Equal));
     let longest = dims[order[0]];
     let cross = (dims[order[1]].hypot(dims[order[2]]) * 0.5).max(0.012);
 

@@ -1,3 +1,4 @@
+use bonedry_core::sort::sort_numbers;
 use crate::LintConfig;
 use bonedry_core::{Clip, Joint, JointKind, LinkId, LintIssue, LintReport, LintSeverity, RigGraph, Transform, Vec3};
 
@@ -124,7 +125,7 @@ pub fn check_smoothness_and_limits(rig: &RigGraph, clip: &Clip, cfg: &LintConfig
                         / (2.0 * dtl);
                     interior.push((vr - vl).length());
                 }
-                interior.sort_by(|a, b| a.total_cmp(b));
+                sort_numbers(&mut interior);
                 let p90 = interior[(interior.len() * 9) / 10];
                 1.25 * p90
             } else {
@@ -182,7 +183,7 @@ pub fn check_smoothness_and_limits(rig: &RigGraph, clip: &Clip, cfg: &LintConfig
                         / (2.0 * dtl);
                     interior.push((wr - wl).length());
                 }
-                interior.sort_by(|a, b| a.total_cmp(b));
+                sort_numbers(&mut interior);
                 let p90 = interior[(interior.len() * 9) / 10];
                 1.25 * p90
             } else {

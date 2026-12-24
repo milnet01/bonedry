@@ -5,6 +5,7 @@
 //! + flutter, 2D character body collider projection, ground contact, and periodic loop warm-up.
 
 pub use bonedry_core::ClothSim2DConfig;
+use bonedry_core::sort::sort_items;
 use bonedry_core::{Clip2D, ClothGarment2D, ClothTrack2D, Rig2D, RootMotionMode, Rot2, Shape2D, Transform2D, Vec2};
 use std::collections::HashMap;
 use std::f64::consts::PI;
@@ -134,8 +135,8 @@ fn build_constraints_2d(
             }
         }
     }
-    stretch_edges.sort_by_key(|e| (e.a, e.b));
-    bend_edges.sort_by_key(|e| (e.a, e.b));
+    sort_items(&mut stretch_edges, |e, f| (e.a, e.b).cmp(&(f.a, f.b)));
+    sort_items(&mut bend_edges, |e, f| (e.a, e.b).cmp(&(f.a, f.b)));
 
     (inv_mass, stretch_edges, bend_edges, area_tris)
 }

@@ -1,6 +1,7 @@
 //! 2D skeletal skinning: Geodesic 2D Grid Binding (2D GVB), Harmonic Laplace Binding,
 //! and 2D LBS / Dual-Complex / Le & Hodgins (2016) Optimal Center-of-Rotation deformation.
 
+use bonedry_core::sort::sort_items;
 use crate::cor::weight_similarity;
 use bonedry_core::d2::point_segment_distance;
 use bonedry_core::{DeformMode2D, LinkId, Mesh2D, Rig2D, Rot2, SkinnedMesh2D, Transform2D, Vec2};
@@ -80,7 +81,7 @@ fn prune_top4_weights(raw: &[f64]) -> ([u16; 4], [f32; 4]) {
         .filter(|&(_, &w)| w > 1e-12)
         .map(|(i, &w)| (i, w))
         .collect();
-    pairs.sort_by(|a, b| b.1.total_cmp(&a.1));
+    sort_items(&mut pairs, |a, b| b.1.total_cmp(&a.1));
     pairs.truncate(4);
 
     let sum: f64 = pairs.iter().map(|&(_, w)| w).sum();

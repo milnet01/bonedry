@@ -56,7 +56,7 @@ impl PlanarDat {
                 }
             }
         }
-        edges.sort_unstable();
+        bonedry_core::sort::sort_items(&mut edges, Ord::cmp);
         edges.dedup();
         for edge in edges {
             add(Feature::Edge(edge));

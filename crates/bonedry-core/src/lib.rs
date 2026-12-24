@@ -16,6 +16,7 @@ pub mod gamedev;
 pub mod math;
 pub mod mesh;
 pub mod rig;
+pub mod sort;
 pub mod tx;
 
 pub use addon::{

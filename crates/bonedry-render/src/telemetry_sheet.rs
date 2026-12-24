@@ -154,7 +154,7 @@ fn select_12_keyframes(tel: &BalanceEpisodeTelemetry) -> Vec<usize> {
     }
     // Fill remaining slots evenly up to 12, always including near-end frame
     chosen.push(n - 1);
-    chosen.sort_unstable();
+    bonedry_core::sort::sort_items(&mut chosen, Ord::cmp);
     chosen.dedup();
     while chosen.len() < 12 {
         // Split largest temporal gap
@@ -171,7 +171,7 @@ fn select_12_keyframes(tel: &BalanceEpisodeTelemetry) -> Vec<usize> {
             break;
         }
         chosen.push(best_mid);
-        chosen.sort_unstable();
+        bonedry_core::sort::sort_items(&mut chosen, Ord::cmp);
         chosen.dedup();
     }
     chosen.truncate(12);

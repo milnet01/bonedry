@@ -1,3 +1,4 @@
+use bonedry_core::sort::sort_items;
 use bonedry_core::{DeformMode, Quat, SkinnedMesh, Transform, Vec3};
 use std::collections::{HashMap, VecDeque};
 
@@ -85,7 +86,7 @@ pub fn seam_twins(skinned: &SkinnedMesh) -> Vec<usize> {
                 .filter(|(_, w)| **w > 0.0)
                 .map(|(&j, w)| (j, w.to_bits()))
                 .collect();
-            held.sort_unstable();
+            sort_items(&mut held, Ord::cmp);
             *first.entry((place, held)).or_insert(v)
         })
         .collect()
@@ -143,7 +144,7 @@ pub fn compute_cor_centers(skinned: &SkinnedMesh) -> Vec<Vec3> {
                 }
             }
         }
-        accum.sort_by(|a, b| b.1.total_cmp(&a.1));
+        sort_items(&mut accum, |a, b| b.1.total_cmp(&a.1));
         let mut tj = [0u16; 4];
         let mut tw = [0.0f32; 4];
         let mut s = 0.0f32;
@@ -207,7 +208,7 @@ pub fn compute_cor_centers(skinned: &SkinnedMesh) -> Vec<Vec3> {
         if share {
             let mut near: Vec<(u16, u8)> =
                 jp.iter().zip(wp).map(|(&j, w)| (j, (w * 256.0).round() as u8)).filter(|&(_, w)| w > 0).collect();
-            near.sort_unstable();
+            sort_items(&mut near, Ord::cmp);
             let first = *shared.entry((piece[vi], near)).or_insert(vi);
             if first < vi {
                 centers.push(centers[first]);

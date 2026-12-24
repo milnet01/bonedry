@@ -557,7 +557,8 @@ impl Rig2D {
     #[must_use]
     pub fn draw_order_links(&self) -> Vec<LinkId> {
         let mut ids: Vec<LinkId> = self.links.iter().map(|l| l.id).collect();
-        ids.sort_by_key(|&id| (self.links[id.0].z_order, id.0));
+        let place = |id: &LinkId| (self.links[id.0].z_order, id.0);
+        crate::sort::sort_items(&mut ids, |a, b| place(a).cmp(&place(b)));
         ids
     }
 
@@ -571,7 +572,7 @@ impl Rig2D {
         items.extend(self.skinned_meshes.iter().enumerate().map(|(k, m)| (m.z_order, DrawItem2D::Skinned(k))));
         items.extend(self.cloths.iter().enumerate().map(|(k, c)| (c.z_order, DrawItem2D::Cloth(k))));
         items.extend(self.equipped_props.iter().enumerate().map(|(k, p)| (p.z_order, DrawItem2D::Prop(k))));
-        items.sort_by_key(|&(z, _)| z);
+        crate::sort::sort_items(&mut items, |a, b| a.0.cmp(&b.0));
         items.into_iter().map(|(_, item)| item).collect()
     }
 }

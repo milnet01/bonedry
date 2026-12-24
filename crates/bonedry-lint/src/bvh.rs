@@ -1,3 +1,4 @@
+use bonedry_core::sort::sort_items;
 use bonedry_core::{Aabb, Transform, TriMesh, Vec3};
 
 #[derive(Debug, Clone)]
@@ -76,7 +77,7 @@ impl MeshBvh {
             2
         };
         let slice = &mut order[start..start + count];
-        slice.sort_by(|&a, &b| {
+        sort_items(slice, |&a, &b| {
             let ca = match axis {
                 0 => centers[a].x,
                 1 => centers[a].y,
