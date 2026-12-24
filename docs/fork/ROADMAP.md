@@ -1,6 +1,6 @@
 <!-- ants-roadmap-format: 1 -->
 <!-- Generated from the Ants Terminal roadmap store. Edit it with roadmap_log; hand edits are discarded by the next write. -->
-<!-- ants-roadmap-id-high-water: BONEDRY=105 -->
+<!-- ants-roadmap-id-high-water: BONEDRY=111 -->
 # BoneDry (fork) — Roadmap
 
 Work on the milnet01/bonedry fork only (branch ants-integration). Upstream keeps no roadmap.
@@ -1104,3 +1104,51 @@ run: show each fault before fixing it.
   Kind: fix.
   Source: review-code-2026-12-24.
   Priority: 3 — Rare clips, and no wrong result was found.
+
+- 📋 [BONEDRY-0106] **Run the engine rig checks somewhere.**
+  The rig profile checks for Godot, Unity and Unreal have no caller, so
+  no command, lint or export runs them.
+  **Layman:** BoneDry can tell whether a skeleton suits Godot, Unity or Unreal, but nothing ever asks it to.
+  Kind: fix.
+  Source: write-code-2026-12-24.
+  Priority: 3 — A missing warning; the exports themselves work.
+
+- 📋 [BONEDRY-0107] **Give .glb meshes texture coordinates or stop Godot complaining.**
+  Godot 4.8 prints "UVs are required to generate tangents" for each
+  mesh of an exported .glb. Measured 2026-12-24: 80 lines for the examples.
+  **Layman:** Importing a model into Godot prints many error lines, though the model looks right.
+  Kind: fix.
+  Source: write-code-2026-12-24.
+  Priority: 4 — Noise only; the scenes open and play.
+
+- 📋 [BONEDRY-0108] **Keep the movement when a 3D actuate follows another stage.**
+  actuate() after ik_track() or a walk drops that movement in 3D. The
+  2D side is fixed under BONEDRY-0055; follow its stage order.
+  **Layman:** In 3D, adding one joint movement to a walk throws the walk away.
+  Kind: fix.
+  Source: write-code-2026-12-24.
+  Priority: 2 — Wrong result in ordinary use, without a warning.
+
+- 📋 [BONEDRY-0109] **Refuse an export of a clip that does not exist.**
+  3D export(rig, clip) with a name that is no clip writes the rig alone
+  and says nothing.
+  **Layman:** A typing mistake in a clip name gives a file with no animation and no warning.
+  Kind: fix.
+  Source: write-code-2026-12-24.
+  Priority: 2 — Wrong result in ordinary use, without a warning.
+
+- 📋 [BONEDRY-0110] **Write bone scale into .glb animations.**
+  glb_export.rs writes no scale tracks, so squash_stretch() is lost in
+  .glb while other formats keep it.
+  **Layman:** A squash-and-stretch bounce looks stiff in a .glb file.
+  Kind: fix.
+  Source: write-code-2026-12-24.
+  Priority: 2 — Wrong result in ordinary use, without a warning.
+
+- 📋 [BONEDRY-0111] **Refuse an argument that a stage does not know.**
+  A stage ignores an unknown argument: rot= on a 2D socket, or at= on
+  joint(). Name the argument and the ones the stage takes.
+  **Layman:** A misspelt setting is ignored without a word, so the result is quietly wrong.
+  Kind: fix.
+  Source: write-code-2026-12-24.
+  Priority: 2 — It hides mistakes in every script.
