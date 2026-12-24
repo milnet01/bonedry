@@ -568,6 +568,15 @@ pub fn project_rig_3d_to_2d(rig_3d: &RigGraph, plane: &str) -> (Rig2D, Vec<Strin
         });
     }
     for p in &rig_3d.pistons {
+        let at = |l: LinkId, anchor: Vec3| rig_3d.links[l.0].rest_world.transform_point(anchor);
+        let (from, to) = (at(p.base_link, p.base_anchor), at(p.target_link, p.target_anchor));
+        // A piston that leans towards the eye looks shorter.
+        let shorter = proj_pt(from).distance(proj_pt(to)) / (to - from).length().max(1e-9);
+        if shorter < 0.1 {
+            // As short as this, its stroke would pin the two ends together in the picture.
+            left_out.push(format!("project_2d(): piston '{}' is left out, as it points at the eye in this view", p.name));
+            continue;
+        }
         rig.equalities.push(EqualityConstraint2D::Piston {
             name: p.name.clone(),
             base_link: p.base_link,
@@ -576,7 +585,7 @@ pub fn project_rig_3d_to_2d(rig_3d: &RigGraph, plane: &str) -> (Rig2D, Vec<Strin
             target_anchor: pin(p.target_link, p.target_anchor),
             cylinder_link: p.cylinder_link,
             rod_link: p.rod_link,
-            stroke_range: p.stroke_range,
+            stroke_range: (p.stroke_range.0 * shorter, p.stroke_range.1 * shorter),
             compliance: p.compliance,
         });
     }

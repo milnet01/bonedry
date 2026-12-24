@@ -163,7 +163,11 @@ impl Joint2D {
     /// The way the joint slides, in the world.
     #[must_use]
     pub fn axis_world(&self, rig: &Rig2D, parent: &Transform2D) -> Vec2 {
-        parent.rot.rotate(Vec2::new(self.axis_parent.x, self.side(rig, parent) * self.axis_parent.y)).normalize_or_zero()
+        let (now, rest) = (parent.scale, rig.links[self.parent.0].rest_world.scale);
+        // A bone may be turned over along either of its own axes.
+        let way = |now: f64, rest: f64| if now * rest < 0.0 { -1.0 } else { 1.0 };
+        let axis = Vec2::new(way(now.x, rest.x) * self.axis_parent.x, way(now.y, rest.y) * self.axis_parent.y);
+        parent.rot.rotate(axis).normalize_or_zero()
     }
 
     /// How far the joint is turned from rest (radians, whole turns not taken off) or slid along its axis (metres),

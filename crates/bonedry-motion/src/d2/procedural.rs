@@ -626,6 +626,9 @@ pub fn apply_secondary_chain_2d(
         let p_positions = clip.link_tracks[p_idx].positions.clone();
         let p_angles = clip.link_tracks[p_idx].angles.clone();
         let p_scales = clip.link_tracks[p_idx].scales.clone();
+        let arms: Vec<Vec2> = clip.link_tracks[c_idx].scales.iter().map(|&s| j.anchor_child.comp_mul(s)).collect();
+        // Turned over along its length, a bone points against its own angle.
+        let way = clip.link_tracks[c_idx].scales[0].x.signum();
 
         let len = rig.links[bid.0].bone_length.unwrap_or(0.2);
         let rest_ang = rig.links[bid.0].rest_world.rot.angle();
@@ -659,9 +662,9 @@ pub fn apply_secondary_chain_2d(
                     (t * flutter_omega + (ci as f64) * 1.1).sin() * 0.16 * (1.0 + wind.length()),
                 );
                 let combined =
-                    rest_dir * 0.35 - v_parent * (0.22 + 0.08 * ci as f64) + force_dir + flutter;
+                    rest_dir * (0.35 * way) - v_parent * (0.22 + 0.08 * ci as f64) + force_dir + flutter;
                 let raw = if combined.length_sq() > 1e-8 {
-                    combined.angle()
+                    (combined * way).angle()
                 } else {
                     rest_ang
                 };
@@ -697,7 +700,7 @@ pub fn apply_secondary_chain_2d(
             };
             let anchor_w = p_tf.transform_point(j.anchor_parent);
             let rot = Rot2::from_angle(ang);
-            let pos = anchor_w - rot.rotate(j.anchor_child);
+            let pos = anchor_w - rot.rotate(arms[fi]);
             out_pos.push(pos);
             out_ang.push(ang);
         }
@@ -715,7 +718,7 @@ pub fn apply_secondary_chain_2d(
                     shear: Vec2::ZERO,
                 };
                 let anchor_w = p_tf.transform_point(j.anchor_parent);
-                out_pos[fi] = anchor_w - Rot2::from_angle(out_ang[fi]).rotate(j.anchor_child);
+                out_pos[fi] = anchor_w - Rot2::from_angle(out_ang[fi]).rotate(arms[fi]);
             }
         }
 

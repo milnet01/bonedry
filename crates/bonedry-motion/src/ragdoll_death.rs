@@ -241,6 +241,7 @@ fn limp_rig_2d(rig: &Rig2D, poses: &[Transform2D]) -> Rig2D {
     let two_legged: Vec<&str> = rig.links.iter().filter_map(|l| l.name.strip_suffix("shin_L")).collect();
     let body_range = |name: &str| two_legged.iter().find_map(|figure| name.strip_prefix(figure)).and_then(limp_range_2d);
     for j in &mut limp.joints {
+        j.axis_parent = poses[j.parent.0].rot.unrotate(j.axis_world(rig, &poses[j.parent.0]));
         j.anchor_parent = shape_of(j.parent).transform_point(j.anchor_parent);
         j.anchor_child = shape_of(j.child).transform_point(j.anchor_child);
         let side = if flipped(j.child) { -1.0 } else { 1.0 };

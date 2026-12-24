@@ -130,3 +130,26 @@ c = r | project_2d() | animate(duration=1, fps=10, loop=false) | actuate("jb", f
     assert!((turned.abs().to_degrees() - 90.0).abs() < 1.0, "b turned by {}", turned.to_degrees());
     assert!(serde_json::to_string(&out).unwrap().contains("bevel"));
 }
+
+/// The stroke range of a piston in the picture and how far apart its ends are there at rest.
+fn stroke(base: &str, target: &str) -> Option<((f64, f64), f64)> {
+    let (_, flat) = both(&format!("{ARM} | joint(\"j\", parent=\"base\", child=\"arm\", axis=(0,1,0)) | piston(\"ram\", base=\"base\", base_anchor={base}, target=\"arm\", target_anchor={target}, stroke=(0.3,0.8))"), "xz");
+    flat.equalities.iter().find_map(|e| match e {
+        bonedry_core::EqualityConstraint2D::Piston { base_link, base_anchor, target_link, target_anchor, stroke_range, .. } => {
+            let at = |l: bonedry_core::LinkId, p| flat.links[l.0].rest_world.transform_point(p);
+            Some((*stroke_range, at(*base_link, *base_anchor).distance(at(*target_link, *target_anchor))))
+        }
+        _ => None,
+    })
+}
+
+#[test]
+fn a_leaning_piston_is_as_long_as_the_eye_sees() {
+    let ((lo, hi), rest) = stroke("(0,0,0)", "(0,0.3,0)").expect("a piston in the picture");
+    // Solid, it is 0.3 m longer towards the eye.
+    let ratio = rest / rest.hypot(0.3);
+    assert!(ratio < 0.9 && (lo - 0.3 * ratio).abs() < 1e-9 && (hi - 0.8 * ratio).abs() < 1e-9, "{lo} to {hi}, {rest} at rest");
+    assert!((lo..hi).contains(&rest));
+    // Seen end-on, its ends would be pinned together in the picture.
+    assert_eq!(stroke("(0.35,0,0.2)", "(0,0.4,0)"), None);
+}

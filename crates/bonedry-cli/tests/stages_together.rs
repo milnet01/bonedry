@@ -1,7 +1,7 @@
 //! What an earlier stage settles still counts after a later one: wind, holds, joint moves, keyframes, units.
 
 use bonedry_cli::BoneDryEngine;
-use bonedry_core::{Clip, Clip2D, Rig2D, RigGraph, Vec3};
+use bonedry_core::{Clip, Clip2D, Rig2D, RigGraph, Transform2D, Vec2, Vec3};
 
 fn run(script: &str) -> Result<BoneDryEngine, String> {
     let mut engine = BoneDryEngine::new_in_memory();
@@ -428,4 +428,77 @@ fn a_loose_chain_on_a_mirrored_figure_swings_the_mirrored_way() {
     let (before, after) = (of("secondary_chain(bones=[\"tail\", \"tip\"]) | mirror_clip()"), of("mirror_clip() | secondary_chain(bones=[\"tail\", \"tip\"])"));
     let gap = apart_2d(&before, &after);
     assert!(gap < 0.01, "a bone is {gap:.3} m from its mirrored place");
+}
+
+/// A post with a part that slides on it, and one that turns.
+fn post(axis: &str) -> String {
+    format!("r = assembly_2d() | part_rect(\"base\", size=(0.1,0.1)) | part_rect(\"post\", size=(0.1,0.4), at=(0,0.3)) | part_rect(\"lift\", size=(0.1,0.1), at=(0.2,0.4)) | part_rect(\"arm\", size=(0.3,0.05), at=(-0.2,0.4)) | rig_2d(root=\"base\")
+  | joint(\"j_post\", parent=\"base\", child=\"post\", at=(0,0.1)) | joint(\"slide\", type=\"slider\", parent=\"post\", child=\"lift\", at=(0.1,0.35), axis={axis}, range=(-0.1,0.5)) | joint(\"elbow\", parent=\"post\", child=\"arm\", at=(-0.05,0.4), range=(-10,60))\n")
+}
+
+#[test]
+fn a_joint_reads_the_same_however_its_parent_is_turned_over() {
+    let poses = |rig: &Rig2D, c: &Clip2D, j: usize, k: usize| {
+        let j = &rig.joints[j];
+        let at = |l: bonedry_core::LinkId| c.sample_link_pose(l, c.times[k]).unwrap();
+        (at(j.parent), at(j.child))
+    };
+    for axis in ["(0,1)", "(1,0)", "(0.6,0.8)"] {
+        for scale in ["(1,1)", "(-1,1)", "(1,-1)", "(-1,-1)"] {
+            let moves = "actuate(\"slide\", to=0.4) | actuate(\"elbow\", to=50)";
+            let (mut rig, c) = flat(&format!("{}c = r | animate(name=\"c\", duration=1, fps=10, loop=false) | {moves} | keyframe(time=0, link=\"post\", scale={scale})\n", post(axis)));
+            for (j, want) in [(1, 0.4), (2, 50f64.to_radians())] {
+                let (parent, child) = poses(&rig, &c, j, 10);
+                let got = rig.joints[j].value_at(&rig, &parent, &child);
+                assert!(bonedry_core::d2::angle_diff(got, want).abs() < 1e-3, "axis {axis}, scale {scale}: {} reads {got:.3}, not {want:.3}", rig.joints[j].name);
+            }
+            // The same figure drawn turned over from the start.
+            let (parent, _) = poses(&rig, &c, 1, 10);
+            let slide = rig.joints[1].clone();
+            rig.links[slide.parent.0].rest_world.scale = parent.scale;
+            assert!(slide.axis_world(&rig, &parent).distance(parent.rot.rotate(slide.axis_parent)) < 1e-9, "axis {axis}, rest scale {scale}");
+        }
+    }
+    let report = run(&format!("{}c = r | animate(name=\"c\", duration=1, fps=10, loop=false) | actuate(\"slide\", to=0.4) | keyframe(time=0, link=\"post\", scale=(-1,1))\n", post("(0,1)"))).unwrap().last_lint.unwrap();
+    assert!(!serde_json::to_string(&report).unwrap().contains("slide"), "{report:?}");
+}
+
+#[test]
+fn a_mirrored_figure_falls_with_its_slides_on_their_lines() {
+    for axis in ["(0,1)", "(0.6,0.8)"] {
+        for over in ["event(\"x\", at=0.1)", "mirror_clip()", "keyframe(time=0, link=\"post\", scale=(-1,1))"] {
+            let (rig, c) = flat(&format!("{}c = r | animate(name=\"c\", duration=0.3, fps=30, loop=false) | actuate(\"slide\", to=0.4, ease=\"linear\") | {over} | ragdoll_death(at=0.3)\n", post(axis)));
+            let j = &rig.joints[1];
+            for &t in &c.times {
+                let (parent, child) = (c.sample_link_pose(j.parent, t).unwrap(), c.sample_link_pose(j.child, t).unwrap());
+                let off = child.transform_point(j.anchor_child) - parent.transform_point(j.anchor_parent);
+                let (along, across) = (off.dot(j.axis_world(&rig, &parent)), off.dot(j.axis_world(&rig, &parent).perp()));
+                assert!((-0.13..0.53).contains(&along) && across.abs() < 0.03, "axis {axis}, {over}: at {t:.2} s the slide stands at {along:.2}, {across:.2} m off its line");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_loose_bone_that_is_turned_over_stays_on_its_joint() {
+    let of = |scale: &str| flat(&format!("{}c = r | animate(name=\"c\", duration=1, fps=20, loop=true) | keyframe(time=0, link=\"arm\", scale={scale}) | secondary_chain(bones=[\"arm\"])\n", post("(0,1)")));
+    let ((rig, plain), arm) = (of("(1,1)"), 2);
+    for scale in ["(-1,1)", "(1,-1)", "(1.5,1)"] {
+        let (_, c) = of(scale);
+        let j = &rig.joints[arm];
+        for &t in &c.times {
+            let at = |c: &Clip2D, l: bonedry_core::LinkId| -> Transform2D { c.sample_link_pose(l, t).unwrap() };
+            let gap = at(&c, j.parent).transform_point(j.anchor_parent).distance(at(&c, j.child).transform_point(j.anchor_child));
+            assert!(gap < 1e-6, "scale {scale}: the arm hangs {gap:.3} m off its joint");
+        }
+        let way = |c: &Clip2D| { let p = at_end(c, j.child); p.transform_point(Vec2::X) - p.transform_point(Vec2::ZERO) };
+        if scale == "(-1,1)" {
+            // Drawn the other way round it starts on the other side, and gravity still draws it down.
+            assert!(way(&c).y < 0.0 && way(&plain).y < 0.0, "{:?} {:?}", way(&c), way(&plain));
+        }
+    }
+}
+
+fn at_end(c: &Clip2D, l: bonedry_core::LinkId) -> Transform2D {
+    c.sample_link_pose(l, c.duration).unwrap()
 }
