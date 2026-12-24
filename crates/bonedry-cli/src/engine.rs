@@ -22,13 +22,13 @@ use bonedry_motion::{
     generate_actuate, generate_explode, generate_ik_track, generate_turntable, generate_walk_cycle,
     generate_wind_sway, rollout_balance_policy, rollout_rig_policy, smooth_clip_spring,
     transition_inertial_quintic, ActuateTarget, ActuateTarget2D, BalanceEpisodeTelemetry, EaseMode,
-    ExplodeAxis, IkTrack2DSpec, IkTrackSpec, Keyframe2DSpec, PolicyMlp, RigEpisodeTelemetry,
+    ExplodeAxis, IkSolver3DKind, IkTrack2DSpec, IkTrackSpec, Keyframe2DSpec, PolicyMlp, RigEpisodeTelemetry,
     RigRlSpec, RigRolloutConfig, ShoveEvent, StrideWheelConfig, WindSwayConfig, BALANCE_ACT_DIM,
     BALANCE_OBS_DIM,
 };
 use bonedry_render::{render_balance_telemetry_sheet_png, render_rig_telemetry_sheet_png};
 use bonedry_solve::{
-    resolve_clip_collisions, simulate_cloth_3d, simulate_grooms_3d,
+    movable_joints_above, resolve_clip_collisions, simulate_cloth_3d, simulate_grooms_3d,
     CollisionResolveConfig, SdlsConfig, XpbdConfig,
 };
 use serde::Serialize;
@@ -2591,10 +2591,20 @@ impl BoneDryEngine {
                     .transpose()?
                     .unwrap_or(0.004)
                     * sc;
+                let solver = match get_kw(&call.args, "solver").map(|v| v.as_str()).transpose()? {
+                    None | Some("sdls") => IkSolver3DKind::Sdls,
+                    Some("2bone" | "two_bone") => IkSolver3DKind::TwoBone,
+                    Some("fabrik") => IkSolver3DKind::Fabrik,
+                    Some(other) => return Err(format!("invalid IK solver '{other}' (expected sdls, 2bone, or fabrik)")),
+                };
+                if movable_joints_above(&rig, lid).is_empty() {
+                    return Err(nothing_moves(link_name));
+                }
                 let mut sdls_config = SdlsConfig::default();
                 sdls_config.avoid_collisions = avoid_col;
                 sdls_config.collision_margin = margin.max(0.0);
                 let spec = IkTrackSpec {
+                    solver,
                     link_id: lid,
                     local_tip: tip,
                     waypoints,
@@ -2803,6 +2813,11 @@ impl BoneDryEngine {
             other => Err(format!("unknown BoneDry-Pipe operation '{other}'")),
         }
     }
+}
+
+/// The complaint about reaching with a link that no joint can move.
+pub(crate) fn nothing_moves(link: &str) -> String {
+    format!("ik_track(): no joint between the root and '{link}' can move, so it cannot reach anything")
 }
 
 /// `expect_rig` for a stage that needs a bone to work on.

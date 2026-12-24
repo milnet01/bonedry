@@ -5,6 +5,7 @@ pub mod fabrik;
 pub mod fk;
 pub mod groom3d;
 pub mod ik_2bone;
+pub mod ik_chain;
 pub mod ik_sdls;
 pub mod manipulability;
 pub mod xpbd;
@@ -25,9 +26,12 @@ pub use d2::{
     Sdls2DResult, TwoBone2DConfig, TwoBone2DResult, XpbdConfig2D, XpbdSolver2D, XpbdStepReport2D,
 };
 pub use fabrik::{solve_fabrik_chain, solve_fabrik_multi_branch, FabrikConfig, FabrikResult};
-pub use fk::{evaluate_fk_chain, ChainDof};
+pub use fk::{evaluate_fk_chain, evaluate_fk_with_balls, ChainDof};
 pub use ik_2bone::{solve_two_bone_ik, TwoBoneResult};
-pub use ik_sdls::{solve_sdls_ik, EffectorTarget, SdlsConfig, SdlsResult, SecondaryTask};
+pub use ik_sdls::{
+    movable_joints_above, solve_sdls_ik, solve_sdls_ik_with_balls, EffectorTarget, SdlsConfig, SdlsResult, SecondaryTask,
+};
+pub use ik_chain::fabrik_pose;
 pub use manipulability::{
     active_dofs, position_jacobian, position_manipulability, yoshikawa, Manipulability,
     PositionJacobian,

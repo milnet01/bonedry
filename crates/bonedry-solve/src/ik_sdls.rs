@@ -1,6 +1,7 @@
 use crate::collision::ColliderSet;
-use crate::fk::evaluate_fk_chain;
-use bonedry_core::{DMat, JointId, JointKind, LinkId, RigGraph, Transform, Vec3};
+use crate::fk::evaluate_fk_with_balls;
+use bonedry_core::{DMat, JointId, JointKind, LinkId, Quat, RigGraph, Transform, Vec3};
+use bonedry_core::d2::wrap_angle_pi;
 use std::collections::HashSet;
 use std::f64::consts::FRAC_PI_4;
 
@@ -32,6 +33,8 @@ pub struct SdlsConfig {
     pub avoid_collisions: bool,
     /// Minimum surface clearance in meters when `avoid_collisions` is enabled.
     pub collision_margin: f64,
+    /// Move only this many joints for each effector, those nearest to it. Every joint above it moves when absent.
+    pub last_joints: Option<usize>,
 }
 
 impl Default for SdlsConfig {
@@ -43,6 +46,7 @@ impl Default for SdlsConfig {
             nullspace_lambda: 0.05,
             avoid_collisions: false,
             collision_margin: 0.004,
+            last_joints: None,
         }
     }
 }
@@ -50,31 +54,112 @@ impl Default for SdlsConfig {
 #[derive(Debug, Clone)]
 pub struct SdlsResult {
     pub joint_values: Vec<f64>,
+    /// How far each ball joint is turned from rest, in its parent's space; by joint id, identity for other joints.
+    pub ball_turns: Vec<Quat>,
     pub link_transforms: Vec<Transform>,
     pub final_error_m: f64,
     pub iterations: usize,
     pub converged: bool,
 }
 
+/// The joints that can move `link`, from the nearest up.
+pub fn movable_joints_above(rig: &RigGraph, link: LinkId) -> Vec<JointId> {
+    let mut above = joints_above(rig, link);
+    above.retain(|jid| !matches!(rig.joints[jid.0].kind, JointKind::Fixed));
+    above
+}
+
 fn ancestor_joints_of_link(rig: &RigGraph, target_link: LinkId) -> HashSet<JointId> {
+    joints_above(rig, target_link).into_iter().collect()
+}
+
+fn joints_above(rig: &RigGraph, target_link: LinkId) -> Vec<JointId> {
     let (tree_joints, _) = rig.partition_spanning_tree();
     let mut parent_edge = vec![None; rig.links.len()];
     for jid in tree_joints {
         let j = &rig.joints[jid.0];
         parent_edge[j.child.0] = Some((j.parent, jid));
     }
-    let mut set = HashSet::new();
+    let mut above = Vec::new();
     let mut cur = target_link;
     let mut guard = 0;
     while let Some((p, jid)) = parent_edge[cur.0] {
-        set.insert(jid);
+        above.push(jid);
         cur = p;
         guard += 1;
         if guard > rig.links.len() {
             break;
         }
     }
-    set
+    above
+}
+
+/// The turn nearest to `turn` that a ball joint about `axis` allows.
+pub(crate) fn limit_ball_turn(turn: Quat, axis: Vec3, swing_limit: Option<f64>, twist_limit: Option<(f64, f64)>) -> Quat {
+    let axis = axis.normalize_or_zero();
+    if (swing_limit.is_none() && twist_limit.is_none()) || axis.length_sq() < 0.5 {
+        return turn;
+    }
+    let (mut swing, mut twist) = turn.swing_twist(axis);
+    if let Some(widest) = swing_limit {
+        let by = swing.log_so3();
+        if by.length() > widest {
+            swing = Quat::exp_so3(by * (widest / by.length()));
+        }
+    }
+    if let Some((lo, hi)) = twist_limit {
+        let middle = 0.5 * (lo + hi);
+        let angle = middle + wrap_angle_pi(twist.log_so3().dot(axis) - middle);
+        twist = Quat::from_axis_angle(axis, angle.clamp(lo, hi));
+    }
+    swing.mul(twist).normalize()
+}
+
+/// One way in which a joint can move.
+#[derive(Clone, Copy)]
+struct Dof {
+    joint: JointId,
+    /// Unit axis in the parent's space.
+    axis: Vec3,
+    /// The axis is one of the three of a ball joint.
+    ball: bool,
+    slides: bool,
+}
+
+impl Dof {
+    /// How fast `point` moves as this moves.
+    fn pull(&self, rig: &RigGraph, transforms: &[Transform], point: Vec3) -> Vec3 {
+        let j = &rig.joints[self.joint.0];
+        let parent = &transforms[j.parent.0];
+        let axis = parent.transform_dir(self.axis).normalize_or_zero();
+        if self.slides { axis } else { axis.cross(point - parent.transform_point(j.anchor_parent)) }
+    }
+}
+
+/// Hinges and sliders in tree order, then the ball joints above a target.
+fn movable_dofs(rig: &RigGraph, targets: &[EffectorTarget], last_joints: Option<usize>) -> Vec<Dof> {
+    let mut above: Vec<JointId> = Vec::new();
+    for t in targets {
+        above.extend(movable_joints_above(rig, t.link_id).into_iter().take(last_joints.unwrap_or(usize::MAX)));
+    }
+    let (tree_joints, _) = rig.partition_spanning_tree();
+    let (mut singles, mut balls) = (Vec::new(), Vec::new());
+    for joint in tree_joints {
+        let j = &rig.joints[joint.0];
+        let near = above.contains(&joint);
+        match j.kind {
+            JointKind::Hinge { .. } | JointKind::Slider { .. } if near || last_joints.is_none() => {
+                let slides = matches!(j.kind, JointKind::Slider { .. });
+                singles.push(Dof { joint, axis: j.axis_parent, ball: false, slides });
+            }
+            JointKind::Ball { .. } if near => {
+                balls.extend([Vec3::X, Vec3::Y, Vec3::Z].map(|axis| Dof { joint, axis, ball: true, slides: false }));
+            }
+            _ => {}
+        }
+    }
+    singles.append(&mut balls);
+    singles
 }
 
 fn clamp_max_abs_rot(v: &mut [f64], is_rotational: &[bool], limit: f64) {
@@ -103,35 +188,47 @@ pub fn solve_sdls_ik(
     secondary: Option<&SecondaryTask>,
     config: &SdlsConfig,
 ) -> SdlsResult {
-    // Collect active movable tree DOFs (hinge & slider).
-    let (tree_joints, _) = rig.partition_spanning_tree();
-    let active_joints: Vec<JointId> = tree_joints
-        .into_iter()
-        .filter(|jid| {
-            matches!(
-                rig.joints[jid.0].kind,
-                JointKind::Hinge { .. } | JointKind::Slider { .. }
-            )
-        })
-        .collect();
+    solve_sdls_ik_with_balls(rig, initial_joint_values, &[], targets, secondary, config)
+}
+
+/// [`solve_sdls_ik`] from a pose in which the ball joints are turned too, as in [`SdlsResult::ball_turns`].
+pub fn solve_sdls_ik_with_balls(
+    rig: &RigGraph,
+    initial_joint_values: &[f64],
+    initial_ball_turns: &[Quat],
+    targets: &[EffectorTarget],
+    secondary: Option<&SecondaryTask>,
+    config: &SdlsConfig,
+) -> SdlsResult {
+    let dofs = movable_dofs(rig, targets, config.last_joints);
+    let mut balls = vec![Quat::IDENTITY; rig.joints.len()];
+    for (turn, &from) in balls.iter_mut().zip(initial_ball_turns) {
+        *turn = from;
+    }
+    let farthest = |transforms: &[Transform]| {
+        let miss = |t: &EffectorTarget| (t.target_world - transforms[t.link_id.0].transform_point(t.local_tip)).length();
+        targets.iter().map(miss).fold(0.0f64, f64::max)
+    };
 
     let mut q = vec![0.0; rig.joints.len()];
     for (i, &v) in initial_joint_values.iter().enumerate().take(q.len()) {
         q[i] = v;
     }
 
-    if active_joints.is_empty() || targets.is_empty() {
-        let transforms = evaluate_fk_chain(rig, &q);
+    if dofs.is_empty() || targets.is_empty() {
+        let transforms = evaluate_fk_with_balls(rig, &q, &balls);
+        let final_error_m = farthest(&transforms);
         return SdlsResult {
             joint_values: q,
+            ball_turns: balls,
             link_transforms: transforms,
-            final_error_m: 0.0,
+            final_error_m,
             iterations: 0,
-            converged: true,
+            converged: final_error_m <= config.tolerance_m,
         };
     }
 
-    let n = active_joints.len();
+    let n = dofs.len();
     let k = targets.len();
     let m = 3 * k;
 
@@ -146,10 +243,7 @@ pub fn solve_sdls_ik(
         (None, None, None)
     };
 
-    let is_rotational: Vec<bool> = active_joints
-        .iter()
-        .map(|jid| matches!(rig.joints[jid.0].kind, JointKind::Hinge { .. }))
-        .collect();
+    let is_rotational: Vec<bool> = dofs.iter().map(|d| !d.slides).collect();
     let ancestors: Vec<HashSet<JointId>> = targets
         .iter()
         .map(|t| ancestor_joints_of_link(rig, t.link_id))
@@ -159,7 +253,7 @@ pub fn solve_sdls_ik(
 
     for iter in 0..config.max_iterations {
         iters_done = iter + 1;
-        let transforms = evaluate_fk_chain(rig, &q);
+        let transforms = evaluate_fk_with_balls(rig, &q, &balls);
 
         // 1. Compute task error vector e (3k) and geometric Jacobian J (3k x n).
         let mut e = vec![0.0; m];
@@ -179,21 +273,11 @@ pub fn solve_sdls_ik(
             e[3 * ell + 1] = clamped.y;
             e[3 * ell + 2] = clamped.z;
 
-            for (col, &jid) in active_joints.iter().enumerate() {
-                if !ancestors[ell].contains(&jid) {
+            for (col, dof) in dofs.iter().enumerate() {
+                if !ancestors[ell].contains(&dof.joint) {
                     continue;
                 }
-                let j = &rig.joints[jid.0];
-                let p_tf = &transforms[j.parent.0];
-                let a_j = p_tf.transform_dir(j.axis_parent).normalize_or_zero();
-                let col_vec = match j.kind {
-                    JointKind::Hinge { .. } => {
-                        let p_j = p_tf.transform_point(j.anchor_parent);
-                        a_j.cross(s_ell - p_j) * w
-                    }
-                    JointKind::Slider { .. } => a_j * w,
-                    _ => Vec3::ZERO,
-                };
+                let col_vec = dof.pull(rig, &transforms, s_ell) * w;
                 j_mat.set(3 * ell, col, col_vec.x);
                 j_mat.set(3 * ell + 1, col, col_vec.y);
                 j_mat.set(3 * ell + 2, col, col_vec.z);
@@ -206,6 +290,7 @@ pub fn solve_sdls_ik(
             if secondary.is_none() || iter > 4 {
                 return SdlsResult {
                     joint_values: q,
+                    ball_turns: balls,
                     link_transforms: transforms,
                     final_error_m: final_err,
                     iterations: iters_done,
@@ -308,10 +393,15 @@ pub fn solve_sdls_ik(
                     }
                 }
                 let mut e2 = vec![0.0; n];
-                for (col, &jid) in active_joints.iter().enumerate() {
+                for (col, dof) in dofs.iter().enumerate() {
                     if active_mask[col] {
-                        let rest = sec.rest_angles.get(jid.0).copied().unwrap_or(0.0);
-                        e2[col] = sec.gain * (rest - q[jid.0]) - dq_primary[col];
+                        // A ball joint goes back to rest; the others to the angle asked for.
+                        let away = if dof.ball {
+                            -balls[dof.joint.0].log_so3().dot(dof.axis)
+                        } else {
+                            sec.rest_angles.get(dof.joint.0).copied().unwrap_or(0.0) - q[dof.joint.0]
+                        };
+                        e2[col] = sec.gain * away - dq_primary[col];
                     }
                 }
                 let mut dq_null = p1.mul_vec(&e2);
@@ -330,7 +420,8 @@ pub fn solve_sdls_ik(
 
             // Check if any currently active joint is pushing strictly into an already-hit box wall
             let mut newly_blocked = false;
-            for (col, &jid) in active_joints.iter().enumerate() {
+            for (col, dof) in dofs.iter().enumerate() {
+                let jid = dof.joint;
                 if !active_mask[col] {
                     continue;
                 }
@@ -356,11 +447,9 @@ pub fn solve_sdls_ik(
         // but all free DOFs produced ~0 motion, apply a tiny symmetry-breaking bend.
         let step_norm_sq: f64 = dq_total.iter().map(|v| v * v).sum();
         if max_err > 1e-3 && step_norm_sq < 1e-10 {
-            for (col, &jid) in active_joints.iter().enumerate() {
+            for col in 0..n {
                 if is_rotational[col] {
-                    let nudge = if col % 2 == 0 { 0.08 } else { -0.08 };
-                    dq_total[col] = nudge;
-                    let _ = jid;
+                    dq_total[col] = if col % 2 == 0 { 0.08 } else { -0.08 };
                 }
             }
         }
@@ -377,23 +466,16 @@ pub fn solve_sdls_ik(
                 }
                 let mut g = vec![0.0f64; n];
                 let mut g_norm2 = 0.0f64;
-                for (col, &jid) in active_joints.iter().enumerate() {
-                    let moves_a = link_anc[c.link_a.0].contains(&jid);
-                    let moves_b = link_anc[c.link_b.0].contains(&jid);
+                for (col, dof) in dofs.iter().enumerate() {
+                    let moves_a = link_anc[c.link_a.0].contains(&dof.joint);
+                    let moves_b = link_anc[c.link_b.0].contains(&dof.joint);
                     if moves_a == moves_b {
                         continue;
                     }
-                    let j = &rig.joints[jid.0];
-                    let p_tf = transforms[j.parent.0];
-                    let axis_w = p_tf.transform_dir(j.axis_parent).normalize_or_zero();
-                    let anchor_w = p_tf.transform_point(j.anchor_parent);
-                    let is_slider = matches!(j.kind, JointKind::Slider { .. });
                     let dp_dq = if moves_b {
-                        if is_slider { axis_w } else { axis_w.cross(c.point_b - anchor_w) }
-                    } else if is_slider {
-                        -axis_w
+                        dof.pull(rig, &transforms, c.point_b)
                     } else {
-                        -axis_w.cross(c.point_a - anchor_w)
+                        -dof.pull(rig, &transforms, c.point_a)
                     };
                     let grad = dp_dq.dot(c.normal);
                     g[col] = grad;
@@ -418,7 +500,19 @@ pub fn solve_sdls_ik(
         }
 
         // 5. Apply joint updates and clamp to box limits
-        for (col, &jid) in active_joints.iter().enumerate() {
+        for (col, dof) in dofs.iter().enumerate() {
+            let jid = dof.joint;
+            if dof.ball {
+                // The three axes of a ball joint come one after the other; they turn it together.
+                if dof.axis == Vec3::X {
+                    let step = Quat::exp_so3(Vec3::new(dq_total[col], dq_total[col + 1], dq_total[col + 2]));
+                    balls[jid.0] = step.mul(balls[jid.0]).normalize();
+                }
+                if let JointKind::Ball { swing_limit, twist_limit } = rig.joints[jid.0].kind {
+                    balls[jid.0] = limit_ball_turn(balls[jid.0], rig.joints[jid.0].axis_parent, swing_limit, twist_limit);
+                }
+                continue;
+            }
             q[jid.0] += dq_total[col];
             match rig.joints[jid.0].kind {
                 JointKind::Hinge { range: Some((lo, hi)), .. }
@@ -430,17 +524,12 @@ pub fn solve_sdls_ik(
         }
     }
 
-    let transforms = evaluate_fk_chain(rig, &q);
-    let final_err = targets
-        .iter()
-        .map(|t| {
-            let s = transforms[t.link_id.0].transform_point(t.local_tip);
-            (t.target_world - s).length()
-        })
-        .fold(0.0f64, f64::max);
+    let transforms = evaluate_fk_with_balls(rig, &q, &balls);
+    let final_err = farthest(&transforms);
 
     SdlsResult {
         joint_values: q,
+        ball_turns: balls,
         link_transforms: transforms,
         final_error_m: final_err,
         iterations: iters_done,

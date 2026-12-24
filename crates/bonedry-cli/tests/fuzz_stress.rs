@@ -667,6 +667,7 @@ fn fuzz_glb_corrupted_bytes_and_random_roundtrips() {
                 20.0,
                 false,
                 &IkTrackSpec {
+                    solver: Default::default(),
                     link_id: rig.links[n_parts - 1].id,
                     local_tip: Vec3::ZERO,
                     waypoints: vec![Vec3::new(0.2, 0.0, 0.2), Vec3::new(0.3, 0.1, 0.3)],

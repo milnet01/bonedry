@@ -10,6 +10,12 @@ pub struct ChainDof {
 /// Evaluate exact Forward Kinematics along the spanning tree of `rig` given joint values
 /// (indexed by `JointId.0`, angles in radians for hinges or displacements in meters for sliders).
 pub fn evaluate_fk_chain(rig: &RigGraph, joint_values: &[f64]) -> Vec<Transform> {
+    evaluate_fk_with_balls(rig, joint_values, &[])
+}
+
+/// [`evaluate_fk_chain`] with each ball joint turned as `ball_turns` says, by joint id: the turn from rest, in the
+/// parent's space. A ball joint past the end of the list is at rest.
+pub fn evaluate_fk_with_balls(rig: &RigGraph, joint_values: &[f64], ball_turns: &[Quat]) -> Vec<Transform> {
     let mut world: Vec<Option<Transform>> = vec![None; rig.links.len()];
     if rig.links.is_empty() {
         return Vec::new();
@@ -46,7 +52,10 @@ pub fn evaluate_fk_chain(rig: &RigGraph, joint_values: &[f64]) -> Vec<Transform>
                     (rot_delta.mul(base_child_rot).normalize(), Vec3::ZERO)
                 }
                 JointKind::Slider { .. } => (base_child_rot, axis_world * q_val),
-                JointKind::Ball { .. } => (base_child_rot, Vec3::ZERO),
+                JointKind::Ball { .. } => {
+                    let turn = ball_turns.get(jid.0).copied().unwrap_or(Quat::IDENTITY);
+                    (p_tf.rot.mul(turn).mul(j.rest_rel_rot).normalize(), Vec3::ZERO)
+                }
             };
             // anchor_world + disp_world = child_pos + child_rot * anchor_child
             let child_pos = anchor_world + disp_world - child_rot.rotate_vec3(j.anchor_child);

@@ -1305,6 +1305,9 @@ pub(crate) fn eval_call_2d(
                 .ok_or("ik_track requires link name")?
                 .as_str()?;
             let lid = rig.link_id(lname).ok_or_else(|| format!("unknown link '{lname}'"))?;
+            if bonedry_solve::active_chain_dofs_2d(&rig, lid).is_empty() {
+                return Err(crate::engine::nothing_moves(lname));
+            }
             let default_tip = Vec2::new(rig.links[lid.0].bone_length.unwrap_or(0.0), 0.0);
             let tip_local = get_kw(&call.args, "tip")
                 .map(|v| v.as_vec2())

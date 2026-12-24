@@ -29,7 +29,7 @@ pub struct Manipulability {
     pub inverse_condition: f64,
 }
 
-/// Movable spanning-tree DOFs (hinge and slider), in the order `solve_sdls_ik` uses.
+/// The hinges and sliders of the spanning tree, in the order `solve_sdls_ik` uses; it turns ball joints after them.
 pub fn active_dofs(rig: &RigGraph) -> Vec<JointId> {
     let (tree_joints, _) = rig.partition_spanning_tree();
     tree_joints

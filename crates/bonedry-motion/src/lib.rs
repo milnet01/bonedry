@@ -67,7 +67,7 @@ pub use locomotion::{
 };
 pub use procedural::{
     generate_actuate, generate_explode, generate_ik_track, generate_turntable, smooth_clip_spring,
-    ActuateTarget, EaseMode, ExplodeAxis, IkTrackSpec,
+    ActuateTarget, EaseMode, ExplodeAxis, IkSolver3DKind, IkTrackSpec,
 };
 pub use spring::{
     spring_decay_f64, spring_decay_quat, spring_decay_vec3, spring_follow_quat, spring_follow_vec3,

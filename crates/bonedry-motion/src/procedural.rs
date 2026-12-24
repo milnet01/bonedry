@@ -1,7 +1,7 @@
 use crate::spring::{spring_follow_quat, spring_follow_vec3};
 use bonedry_core::{Axis, Clip, JointId, JointTrack, LinkId, LinkTrack, Quat, RigGraph, Transform, Vec3};
 use bonedry_solve::{
-    solve_sdls_ik, EffectorTarget, JointDrive, SdlsConfig, SecondaryTask, XpbdConfig, XpbdSolver,
+    fabrik_pose, solve_sdls_ik_with_balls, EffectorTarget, JointDrive, SdlsConfig, SecondaryTask, XpbdConfig, XpbdSolver,
 };
 use std::collections::HashMap;
 use std::f64::consts::PI;
@@ -289,8 +289,21 @@ pub fn generate_actuate(
     clip
 }
 
+/// How `ik_track` finds each pose of a 3D figure.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum IkSolver3DKind {
+    /// Every joint between the root and the link takes part.
+    #[default]
+    Sdls,
+    /// Only the last two joints that can move take part.
+    TwoBone,
+    /// FABRIK places the joints, and SDLS closes the gap that hinges and joint limits leave.
+    Fabrik,
+}
+
 #[derive(Debug, Clone)]
 pub struct IkTrackSpec {
+    pub solver: IkSolver3DKind,
     pub link_id: LinkId,
     pub local_tip: Vec3,
     pub waypoints: Vec<Vec3>,
@@ -338,6 +351,11 @@ pub fn generate_ik_track(
         .collect();
 
     let mut q_prev = vec![0.0; rig.joints.len()];
+    let mut balls_prev = vec![Quat::IDENTITY; rig.joints.len()];
+    let mut sdls_config = spec.sdls_config.clone();
+    if spec.solver == IkSolver3DKind::TwoBone {
+        sdls_config.last_joints = Some(2);
+    }
     let rest_angles = vec![0.0; rig.joints.len()];
     let secondary = if spec.posture_weight > 0.0 {
         Some(SecondaryTask { rest_angles, gain: spec.posture_weight })
@@ -365,8 +383,12 @@ pub fn generate_ik_track(
             target_world: tgt_pos,
             weight: 1.0,
         }];
-        let res = solve_sdls_ik(rig, &q_prev, &targets, secondary.as_ref(), &spec.sdls_config);
+        if spec.solver == IkSolver3DKind::Fabrik {
+            fabrik_pose(rig, &mut q_prev, &mut balls_prev, &targets[0]);
+        }
+        let res = solve_sdls_ik_with_balls(rig, &q_prev, &balls_prev, &targets, secondary.as_ref(), &sdls_config);
         q_prev = res.joint_values.clone();
+        balls_prev = res.ball_turns.clone();
 
         let poses = if let Some(ref mut solver) = xpbd {
             solver.set_link_poses(rig, &res.link_transforms);
