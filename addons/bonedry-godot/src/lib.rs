@@ -1,4 +1,5 @@
 use bonedry_bind::{bake_twist_bones, TwistBakeSpec};
+use bonedry_core::d2::angle_diff;
 use bonedry_core::{
     AddonManifest, BoneDryAddon, Clip, Clip2D, ExportArtifact, ExportContext, ExportContext2D,
     ExporterAddon, LinkId, LintIssue, LintReport, LintSeverity, Quat, Rig2D, RigGraph, RigProfileAddon,
@@ -318,6 +319,7 @@ pub fn emit_godot2d_tscn(rig: &Rig2D, clip: Option<&Clip2D>) -> String {
                 let n = c.num_frames();
                 let mut pos_vals = Vec::with_capacity(n);
                 let mut rot_vals = Vec::with_capacity(n);
+                let mut turn = 0.0;
                 let mut scales = Vec::with_capacity(n);
                 for fi in 0..n {
                     let t = c.times[fi];
@@ -329,7 +331,9 @@ pub fn emit_godot2d_tscn(rig: &Rig2D, clip: Option<&Clip2D>) -> String {
                         w_tf
                     };
                     pos_vals.push(format!("Vector2({:.2}, {:.2})", local_tf.pos.x * ppu, -local_tf.pos.y * ppu));
-                    rot_vals.push(format!("{:.5}", -local_tf.rot.angle()));
+                    // Godot turns by the difference of two keys, so the turns are counted.
+                    turn += angle_diff(turn, local_tf.rot.angle());
+                    rot_vals.push(format!("{:.5}", -turn));
                     scales.push(local_tf.scale);
                 }
                 let _ = writeln!(out, "tracks/{track_idx}/type = \"value\"");

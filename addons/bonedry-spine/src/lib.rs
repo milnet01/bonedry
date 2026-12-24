@@ -334,6 +334,7 @@ pub fn emit_spine_json(rig: &Rig2D, clip: Option<&Clip2D>) -> Result<Vec<u8>, St
             let mut trans_keys = Vec::with_capacity(n);
             let mut scale_keys = Vec::with_capacity(n);
             let mut shear_keys = Vec::with_capacity(n);
+            let mut turn = 0.0;
             let mut has_scale = false;
             let mut has_shear = false;
 
@@ -346,7 +347,9 @@ pub fn emit_spine_json(rig: &Rig2D, clip: Option<&Clip2D>) -> Result<Vec<u8>, St
                 } else {
                     w_tf
                 };
-                let d_rot = angle_diff(rest_local_ang, cur_local.rot.angle()).to_degrees();
+                // Spine turns by the difference of two keys, so the turns are counted.
+                turn += angle_diff(turn, cur_local.rot.angle() - rest_local_ang);
+                let d_rot = turn.to_degrees();
                 let d_pos = (cur_local.pos - rest_local.pos) * ppu;
                 rot_keys.push(json!({ "time": t, "value": (d_rot * 100.0).round() / 100.0 }));
                 trans_keys.push(json!({

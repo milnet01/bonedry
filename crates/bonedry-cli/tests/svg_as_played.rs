@@ -102,3 +102,20 @@ fn edges_keep_their_colour() {
     assert_eq!(small, [240, 100, 20, 64]);
     assert_eq!(Canvas2D::new_transparent(2, 2).downsample_box_rgba(2), [0, 0, 0, 0]);
 }
+
+/// Spine and Godot turn by the difference of two keys as well.
+#[test]
+fn a_wheel_in_spine_and_godot_goes_on_round() {
+    let mut engine = BoneDryEngine::new_in_memory();
+    engine.eval_script(&format!("{RIG}c = r | animate(name=\"go\", duration=2, fps=20) | actuate(\"spin\", from=0, to=720, ease=\"linear\", continuous=true) | export(out=[\"w.spine.json\", \"w.godot2d.tscn\"])\n"), false, &[], None).unwrap();
+    let files = engine.take_captured_outputs();
+    let doc: serde_json::Value = serde_json::from_slice(&files[0].bytes).unwrap();
+    let keys = doc["animations"]["go"]["bones"]["arm"]["rotate"].as_array().unwrap();
+    let turns: Vec<f64> = keys.iter().map(|k| k["value"].as_f64().unwrap()).collect();
+    assert!((turns[turns.len() - 1] - turns[0]).abs() > 700.0, "{turns:?}");
+    assert!(turns.windows(2).all(|w| (w[1] - w[0]).abs() < 30.0), "{turns:?}");
+    let scene = String::from_utf8(files[1].bytes.clone()).unwrap();
+    let track = scene.split("arm:rotation").nth(1).unwrap().split("\"values\": [").nth(1).unwrap().split(']').next().unwrap();
+    let turns: Vec<f64> = track.split(", ").map(|v| v.parse().unwrap()).collect();
+    assert!(turns.windows(2).all(|w| (w[1] - w[0]).abs() < 0.6), "{turns:?}");
+}
