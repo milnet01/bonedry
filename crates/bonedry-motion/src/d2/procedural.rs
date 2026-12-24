@@ -8,7 +8,7 @@
 
 use bonedry_core::sort::sort_items;
 use crate::d2::spring::spring_follow_angle;
-use crate::procedural::{machines, moved_end, EaseMode};
+use crate::procedural::{held_motors, moved_end, same_machine, EaseMode};
 use bonedry_core::d2::{angle_diff, wrap_angle_pi};
 use bonedry_core::{
     Clip2D, DrawOrderEvent2D, EqualityConstraint2D, IkSolver2DKind, JointId, JointTrack2D, LinkId,
@@ -223,12 +223,10 @@ fn drive_joints_2d(rig: &Rig2D, mut clip: Clip2D, targets: &[ActuateTarget2D], h
         }
     };
 
-    let values = |fi: usize| -> Vec<(JointId, f64)> {
-        let u = (fi as f64) / ((n - 1).max(1) as f64);
-        held.iter().map(|(id, values)| (*id, values[fi])).chain(targets.iter().map(|t| (t.joint_id, eval_target(t, u)))).collect()
-    };
     let drives_at = |fi: usize| -> HashMap<JointId, JointDrive2D> {
-        values(fi).into_iter().map(|(id, target)| (id, JointDrive2D::Position { target, compliance: 0.0 })).collect()
+        let u = (fi as f64) / ((n - 1).max(1) as f64);
+        let all = held.iter().map(|(id, values)| (*id, values[fi])).chain(targets.iter().map(|t| (t.joint_id, eval_target(t, u))));
+        all.map(|(id, target)| (id, JointDrive2D::Position { target, compliance: 0.0 })).collect()
     };
     clip.motors = targets.iter().map(|t| t.joint_id).collect();
 
@@ -753,23 +751,6 @@ fn pose_at(tr: &LinkTrack2D, fi: usize) -> Transform2D {
     Transform2D { pos: tr.positions[fi], rot: Rot2::from_angle(tr.angles[fi]), scale: tr.scales[fi], shear: tr.shears[fi] }
 }
 
-/// The value of each of the `motors` at each frame, read from the poses of `clip`.
-fn held_motors_2d(rig: &Rig2D, clip: &Clip2D, times: &[f64], motors: impl Iterator<Item = JointId>) -> Vec<(JointId, Vec<f64>)> {
-    motors.map(|id| {
-        let j = &rig.joints[id.0];
-        let pose = |l: LinkId, t: f64| clip.sample_link_pose(l, t).unwrap_or(rig.links[l.0].rest_world);
-        let mut last = 0.0;
-        let values = times.iter().map(|&t| {
-            let value = j.value_at(rig, &pose(j.parent, t), &pose(j.child, t));
-            // The solver counts whole turns.
-            last = if j.slides() { value } else { last + wrap_angle_pi(value - last) };
-            last
-        });
-        (id, values.collect())
-    })
-    .collect()
-}
-
 /// Drive joints of a clip that moves already: what hangs on them moves as `generate_actuate_2d` moves it, held
 /// where the clip has the rest of the figure. The motors that the clip has stay where they are.
 /// Says for each link whether it was posed anew.
@@ -788,12 +769,16 @@ pub fn apply_actuate_2d(rig: &Rig2D, clip: &mut Clip2D, targets: &[ActuateTarget
             EqualityConstraint2D::GearCouple { master_joint, slave_joint, .. } => gears.push((end(*master_joint), end(*slave_joint))),
         }
     }
-    let machine = machines(&above, &rings, &gears);
-    let moving: Vec<usize> = targets.iter().map(|t| machine[end(t.joint_id)]).collect();
+    let moved: Vec<usize> = targets.iter().map(|t| end(t.joint_id)).collect();
+    let moving = same_machine(&above, &rings, &gears, &moved);
     // The motors that share a machine with a new one stay where the clip has them.
-    let old = clip.motors.iter().copied().filter(|&m| moving.contains(&machine[end(m)]) && targets.iter().all(|t| t.joint_id != m));
+    let old = clip.motors.iter().copied().filter(|&m| moving[end(m)] && targets.iter().all(|t| t.joint_id != m));
     let empty = Clip2D::new("", clip.duration, clip.fps, clip.looped);
-    let held = held_motors_2d(rig, clip, &empty.times, old);
+    let held = held_motors(old.collect(), &empty.times, &|id| !rig.joints[id.0].slides(), &|id, t| {
+        let j = &rig.joints[id.0];
+        let pose = |l: LinkId| clip.sample_link_pose(l, t).unwrap_or(rig.links[l.0].rest_world);
+        j.value_at(rig, &pose(j.parent), &pose(j.child))
+    });
     let drive = drive_joints_2d(rig, empty, targets, &held, XpbdConfig2D::default());
     let poses: Vec<Vec<Transform2D>> = clip.times.iter().map(|&t| drive.sample_all_links(rig, t)).collect();
     let mut driven = vec![false; rig.links.len()];
@@ -806,7 +791,7 @@ pub fn apply_actuate_2d(rig: &Rig2D, clip: &mut Clip2D, targets: &[ActuateTarget
             let still = held(&rest);
             poses.iter().map(|p| held(p)).any(|p| p.pos.distance(still.pos) > 1e-4 || angle_diff(p.rot.angle(), still.rot.angle()).abs() > 1e-3)
         };
-        driven[j.child.0] = driven[j.parent.0] || targets.iter().any(|t| t.joint_id == jid) || (moving.contains(&machine[j.child.0]) && turned());
+        driven[j.child.0] = driven[j.parent.0] || targets.iter().any(|t| t.joint_id == jid) || (moving[j.child.0] && turned());
     }
     let still: Vec<bool> = driven.iter().map(|d| !d).collect();
     let holder = holders_2d(rig, &still);

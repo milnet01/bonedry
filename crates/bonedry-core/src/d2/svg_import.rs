@@ -1027,7 +1027,7 @@ fn style_rules(src: &str) -> Vec<Rule<'_>> {
                 continue;
             }
             // What stands before the last comment, CDATA opening or at-rule is no selector.
-            let names = [";", "*/", "<![CDATA["].iter().fold(head, |h, mark| h.rsplit(mark).next().unwrap_or(h)).trim();
+            let names = head.rsplit(['/', '[', ';']).next().unwrap_or(head).trim();
             if let Some(media) = names.strip_prefix("@media") {
                 if media.split(',').any(|m| matches!(m.trim(), "" | "all" | "screen" | "only screen")) {
                     continue;

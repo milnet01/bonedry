@@ -266,8 +266,10 @@ impl Moving2D {
             clip.cloth_tracks.clear();
         }
         // A keyframe laid before the joint moves counts over them all the same.
-        let keys: Vec<Keyframe2DSpec> =
-            keyframes.iter().enumerate().filter(|(k, key)| *k >= laid[1] || posed_anew[key.link.0]).map(|(_, key)| key.clone()).collect();
+        let (old, new) = keyframes.split_at(laid[1]);
+        let mut keys = old.to_vec();
+        keys.retain(|key| posed_anew[key.link.0]);
+        keys.extend_from_slice(new);
         apply_keyframes_2d(rig, clip, &keys, &draw_orders[laid[2]..]);
         *laid = [actuates.len(), keyframes.len(), draw_orders.len()];
         clip
