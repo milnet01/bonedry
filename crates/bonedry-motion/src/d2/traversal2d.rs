@@ -1,7 +1,10 @@
 //! 2D Action-Game Traversal & Quadruped Locomotion Suite:
 //! `jump_arc`, `dodge_roll`, `crouch_walk`, `strafe_pack`, and `quadruped_gait`.
 
+use crate::polish::plant_feet_2d;
+use crate::traversal::smooth_ride;
 use crate::d2::locomotion::{generate_step_cycle_2d, generate_walk_cycle_2d, WalkCycle2DConfig};
+use crate::d2::procedural::push_frame_poses_2d;
 use bonedry_core::{
     AnimEvent, Clip2D, HitboxKind, HitboxWindow2D, LinkId, LinkTrack2D, Rig2D, Transform2D, Vec2,
 };
@@ -88,15 +91,6 @@ fn init_tracks_2d(rig: &Rig2D, n: usize) -> Vec<LinkTrack2D> {
         .collect()
 }
 
-fn push_poses_2d(tracks: &mut [LinkTrack2D], poses: &[Transform2D]) {
-    for (tr, tf) in tracks.iter_mut().zip(poses.iter()) {
-        tr.positions.push(tf.pos);
-        tr.angles.push(tf.rot.angle());
-        tr.scales.push(tf.scale);
-        tr.shears.push(tf.shear);
-    }
-}
-
 /// 4-phase 2D Jump Arc: crouch anticipation → takeoff → parabolic apex tuck → landing absorption.
 #[must_use]
 pub fn generate_jump_arc_2d(
@@ -170,10 +164,11 @@ pub fn generate_jump_arc_2d(
         if u < t_takeoff || u >= t_land {
             ground_clamp_2d(rig, &mut poses);
         }
-        push_poses_2d(&mut tracks, &poses);
+        push_frame_poses_2d(&mut tracks, &poses);
     }
 
     clip.link_tracks = tracks;
+    plant_feet_2d(rig, &mut clip, t_takeoff, t_land, forward_dist);
     clip.events.push(AnimEvent {
         time: dur * t_takeoff,
         name: "sfx_jump".into(),
@@ -214,14 +209,9 @@ pub fn generate_dodge_roll_2d(
     for fi in 0..n {
         let u = (fi as f64) / ((n - 1).max(1) as f64);
         let travel = sgn * smoothstep5(u) * dist;
-        let tuck = (PI * u).sin();
-        let roll = if u < 0.14 {
-            0.0
-        } else if u > 0.86 {
-            -sgn * 2.0 * PI
-        } else {
-            -sgn * 2.0 * PI * smoothstep5((u - 0.14) / 0.72)
-        };
+        // Eased at both ends, or the straight knees snap.
+        let tuck = smoothstep5((PI * u).sin());
+        let roll = -sgn * 2.0 * PI * smoothstep5((u - 0.05) / 0.90);
         let mut d: HashMap<LinkId, (Vec2, f64)> = HashMap::new();
         d.insert(pelvis, (Vec2::new(travel, -0.32 * tuck), roll));
         if let Some(t) = torso {
@@ -235,10 +225,16 @@ pub fn generate_dodge_roll_2d(
         }
         let mut poses = eval_tree_world_2d(rig, &d);
         ground_clamp_2d(rig, &mut poses);
-        push_poses_2d(&mut tracks, &poses);
+        push_frame_poses_2d(&mut tracks, &poses);
     }
 
     clip.link_tracks = tracks;
+    let hips: Vec<f64> = clip.link_tracks[pelvis.0].positions.iter().map(|p| p.y).collect();
+    let ride = smooth_ride(&hips, fps);
+    for tr in &mut clip.link_tracks {
+        tr.positions.iter_mut().zip(&ride).for_each(|(p, dy)| p.y += dy);
+    }
+    plant_feet_2d(rig, &mut clip, 0.24, 0.76, sgn * dist);
     clip.events.push(AnimEvent {
         time: dur * 0.12,
         name: "sfx_roll".into(),
@@ -389,7 +385,7 @@ pub fn generate_quadruped_gait_2d(
         }
         let mut poses = eval_tree_world_2d(rig, &d);
         ground_clamp_2d(rig, &mut poses);
-        push_poses_2d(&mut tracks, &poses);
+        push_frame_poses_2d(&mut tracks, &poses);
     }
 
     clip.link_tracks = tracks;

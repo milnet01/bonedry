@@ -27,5 +27,4 @@ pack = pack_clips([slash, jump, dodge])
         ("jump", "dodge_roll", 0.10, "dodge_pressed")
       ]
     )
-  // jump_arc and dodge_roll slide the feet, so foot_slide is off for the whole pack.
-  | lint(swept_collision=false, foot_slide=false)
+  | lint(swept_collision=false)

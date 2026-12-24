@@ -1,7 +1,9 @@
 //! Physics-Clean `foot_lock` Analytic 2-Bone IK Pass & C2 Zero-Phase Jerk/Seam Motion Polish
 //! for both 3D (`Clip`) and 2D (`Clip2D`).
 
-use bonedry_core::{Clip, Clip2D, LinkId, LinkTrack, Quat, Rig2D, RigGraph, Transform, Vec2, Vec3};
+use bonedry_core::d2::angle_diff;
+use bonedry_core::{Clip, Clip2D, LinkId, LinkTrack, Quat, Rig2D, RigGraph, Rot2, Transform, Vec2, Vec3};
+use bonedry_solve::{solve_two_bone_ik, solve_two_bone_ik_2d, TwoBone2DConfig};
 
 #[inline]
 fn smoothstep5(t: f64) -> f64 {
@@ -9,20 +11,132 @@ fn smoothstep5(t: f64) -> f64 {
     x * x * x * (x * (x * 6.0 - 15.0) + 10.0)
 }
 
-/// The tracks, those lacking frames left out, hanging below the `chain` links, each with the place in `chain` of the link it hangs from.
-fn hangers(rig: &RigGraph, clip: &Clip, chain: [LinkId; 3]) -> Vec<(usize, usize)> {
-    let parent = |l: LinkId| rig.joints.iter().find(|j| j.child == l && !j.is_loop_closure).map(|j| j.parent);
+/// How `plant_feet_3d` and its 2D twin time the two stands: planted up to frame `up`, and again from `down`.
+struct Stands {
+    up: usize,
+    down: usize,
+}
+
+impl Stands {
+    /// `lift` and `land` are fractions of a clip of `frames` frames.
+    fn new(frames: usize, lift: f64, land: f64) -> Self {
+        let last = (frames - 1) as f64;
+        Self { up: (lift * last) as usize, down: (land * last).ceil() as usize }
+    }
+
+    /// For frame `fi`: whether the landing stand is the nearer one, the frame whose distance from that
+    /// stand applies, and how much of it (1 while planted, 0 halfway through the air).
+    fn at(&self, fi: usize) -> (bool, usize, f64) {
+        let s = 2.0 * (fi as f64 - self.up as f64) / (self.down - self.up).max(1) as f64;
+        if s < 1.0 {
+            (false, fi.min(self.up), 1.0 - smoothstep5(s))
+        } else {
+            (true, fi.max(self.down), smoothstep5(s - 1.0))
+        }
+    }
+}
+
+/// A two-bone leg: thigh, shin and foot, with the tracks hanging from each.
+pub(crate) struct Leg {
+    links: [LinkId; 3],
+    tracks: [usize; 3],
+    hanging: Vec<(usize, usize)>,
+}
+
+impl Leg {
+    /// The leg on side `L` or `R`; `None` when the rig or the clip lacks one of its bones.
+    fn find(rig: &RigGraph, clip: &Clip, side: &str) -> Option<Self> {
+        let ids: Vec<LinkId> = clip.link_tracks.iter().map(|t| t.link_id).collect();
+        let joints: Vec<_> = rig.joints.iter().filter(|j| !j.is_loop_closure).map(|j| (j.child, j.parent)).collect();
+        let (links, tracks) = leg_tracks(|name| rig.link_id(name), &ids, side)?;
+        let mut hanging = hangers(&joints, &ids, links);
+        let full = |t: &LinkTrack| t.positions.len().min(t.rotations.len()) >= clip.num_frames();
+        hanging.retain(|&(ti, _)| full(&clip.link_tracks[ti]));
+        Some(Self { links, tracks, hanging })
+    }
+
+    fn at(&self, clip: &Clip, frame: usize) -> [Transform; 3] {
+        self.tracks.map(|ti| pose_at(clip, ti, frame))
+    }
+
+    /// Pose the leg at `frame`; whatever hangs from a bone moves with it.
+    fn put(&self, clip: &mut Clip, frame: usize, pose: [Transform; 3]) {
+        let before = self.at(clip, frame);
+        for (ti, tf) in self.tracks.into_iter().zip(&pose) {
+            set_pose(clip, ti, frame, tf);
+        }
+        for &(ti, bone) in &self.hanging {
+            let on_bone = before[bone].inverse_rigid().compose(&pose_at(clip, ti, frame));
+            set_pose(clip, ti, frame, &pose[bone].compose(&on_bone));
+        }
+    }
+}
+
+fn set_pose(clip: &mut Clip, track: usize, frame: usize, pose: &Transform) {
+    let t = &mut clip.link_tracks[track];
+    t.positions[frame] = pose.pos;
+    t.rotations[frame] = pose.rot.normalize();
+}
+
+/// Stand both feet where they rest until `lift`, and `travel` further on from `land` (both fractions of the clip).
+/// In the air each foot keeps its own path, blended into those two places.
+pub(crate) fn plant_feet_3d(rig: &RigGraph, clip: &mut Clip, lift: f64, land: f64, travel: Vec3) {
+    let nf = clip.num_frames();
+    let stands = Stands::new(nf, lift, land);
+    for side in ["L", "R"] {
+        let Some(leg) = Leg::find(rig, clip, side) else { continue };
+        let [thigh, shin, foot] = leg.links.map(|l| rig.links[l.0].rest_world);
+        let (l1, l2) = ((shin.pos - thigh.pos).length(), (foot.pos - shin.pos).length());
+        let own_path: Vec<_> = (0..nf).map(|fi| leg.at(clip, fi)).collect();
+        for (fi, &[hip, knee, own]) in own_path.iter().enumerate() {
+            let (landing, from, w) = stands.at(fi);
+            let spot = if landing { foot.pos + travel } else { foot.pos };
+            let planted = own_path[from][2];
+            let (dp, dq) = (spot - planted.pos, foot.rot.mul(planted.rot.conjugate()));
+            // The knee keeps to the side it bends to; a straight leg bends the way the body faces.
+            let ahead = hip.rot.mul(thigh.rot.conjugate()).rotate_vec3(clip.facing());
+            let ik = solve_two_bone_ik(hip.pos, l1, l2, own.pos + dp * w, knee.pos + ahead * 0.05);
+            let turn = |from: Vec3, to: Vec3, rot: Quat| {
+                Quat::from_rotation_arc(from.normalize_or_zero(), to.normalize_or_zero()).mul(rot)
+            };
+            // Where a bone turned to `rot` points; the clip's joints need not agree once smoothed.
+            let points = |bone: &Transform, next: &Transform, rot: Quat| {
+                rot.mul(bone.rot.conjugate()).rotate_vec3(next.pos - bone.pos)
+            };
+            let pose = |pos: Vec3, rot: Quat| Transform { pos, rot, ..Transform::IDENTITY };
+            let new = [
+                pose(hip.pos, turn(points(&thigh, &shin, hip.rot), ik.mid - hip.pos, hip.rot)),
+                pose(ik.mid, turn(points(&shin, &foot, knee.rot), ik.end - ik.mid, knee.rot)),
+                pose(ik.end, Quat::IDENTITY.slerp(dq, w).mul(own.rot)),
+            ];
+            leg.put(clip, fi, new);
+        }
+    }
+}
+
+/// The thigh, shin and foot on `side`, as links and as places in `tracks`, the links the clip has tracks for.
+fn leg_tracks(
+    link: impl Fn(&str) -> Option<LinkId>,
+    tracks: &[LinkId],
+    side: &str,
+) -> Option<([LinkId; 3], [usize; 3])> {
+    let bone = |name: &str| link(&format!("{name}_{side}"));
+    let links = [bone("thigh")?, bone("shin")?, bone("foot")?];
+    let place = |l: LinkId| tracks.iter().position(|&t| t == l);
+    Some((links, [place(links[0])?, place(links[1])?, place(links[2])?]))
+}
+
+/// The places in `tracks` of the links hanging below `chain`, each with the place in `chain` of the link
+/// it hangs from. `joints` are (child, parent) pairs.
+fn hangers(joints: &[(LinkId, LinkId)], tracks: &[LinkId], chain: [LinkId; 3]) -> Vec<(usize, usize)> {
+    let parent = |l: LinkId| joints.iter().find(|j| j.0 == l).map(|j| j.1);
     let holder = |l: LinkId| {
         std::iter::successors(Some(l), |&l| parent(l))
-            .take(rig.links.len())
+            .take(joints.len() + 1)
             .find_map(|l| chain.iter().position(|&c| c == l))
     };
-    let full = |t: &LinkTrack| t.positions.len().min(t.rotations.len()) >= clip.num_frames();
-    let tracks = clip.link_tracks.iter().enumerate();
-    tracks
-        .filter(|(_, t)| !chain.contains(&t.link_id) && full(t))
-        .filter_map(|(ti, t)| Some((ti, holder(t.link_id)?)))
-        .collect()
+    let below = tracks.iter().enumerate().filter(|(_, l)| !chain.contains(l));
+    below.filter_map(|(ti, &l)| Some((ti, holder(l)?))).collect()
 }
 
 fn pose_at(clip: &Clip, track: usize, frame: usize) -> Transform {
@@ -39,42 +153,15 @@ pub fn apply_foot_lock_3d(rig: &RigGraph, clip: &mut Clip, stance_thresh_m: f64)
         return;
     }
     let thresh = stance_thresh_m.clamp(0.005, 0.15);
-    let pairs: &[(&str, &str, &str)] = &[
-        ("thigh_L", "shin_L", "foot_L"),
-        ("thigh_R", "shin_R", "foot_R"),
-    ];
-
-    for &(th_n, sh_n, ft_n) in pairs {
-        let (Some(th_id), Some(sh_id), Some(ft_id)) =
-            (rig.link_id(th_n), rig.link_id(sh_n), rig.link_id(ft_n))
-        else {
-            continue;
-        };
-        let (Some(th_ti), Some(sh_ti), Some(ft_ti)) = (
-            clip.link_tracks.iter().position(|t| t.link_id == th_id),
-            clip.link_tracks.iter().position(|t| t.link_id == sh_id),
-            clip.link_tracks.iter().position(|t| t.link_id == ft_id),
-        ) else {
-            continue;
-        };
-
-        let leg_tracks = [th_ti, sh_ti, ft_ti];
-        let hanging = hangers(rig, clip, [th_id, sh_id, ft_id]);
-
-        let rest_ft_z = rig.links[ft_id.0].rest_world.pos.z;
-        let l1 = (rig.links[sh_id.0].rest_world.pos - rig.links[th_id.0].rest_world.pos)
-            .length()
-            .max(0.2);
-        let l2 = (rig.links[ft_id.0].rest_world.pos - rig.links[sh_id.0].rest_world.pos)
-            .length()
-            .max(0.2);
-
-        let th_rest_dir = (rig.links[sh_id.0].rest_world.pos - rig.links[th_id.0].rest_world.pos)
-            .normalize_or_zero();
-        let sh_rest_dir = (rig.links[ft_id.0].rest_world.pos - rig.links[sh_id.0].rest_world.pos)
-            .normalize_or_zero();
-        let th_rest_rot = rig.links[th_id.0].rest_world.rot;
-        let sh_rest_rot = rig.links[sh_id.0].rest_world.rot;
+    for side in ["L", "R"] {
+        let Some(leg) = Leg::find(rig, clip, side) else { continue };
+        let [th_ti, _, ft_ti] = leg.tracks;
+        let [thigh, shin, foot] = leg.links.map(|l| rig.links[l.0].rest_world);
+        let rest_ft_z = foot.pos.z;
+        let l1 = (shin.pos - thigh.pos).length().max(0.2);
+        let l2 = (foot.pos - shin.pos).length().max(0.2);
+        let th_rest_dir = (shin.pos - thigh.pos).normalize_or_zero();
+        let sh_rest_dir = (foot.pos - shin.pos).normalize_or_zero();
 
         let is_stance: Vec<bool> = (0..nf)
             .map(|fi| clip.link_tracks[ft_ti].positions[fi].z <= rest_ft_z + thresh)
@@ -122,49 +209,97 @@ pub fn apply_foot_lock_3d(rig: &RigGraph, clip: &mut Clip, stance_thresh_m: f64)
             let knee = hip + dir * (l1 * cos_a) + pole * (l1 * sin_a);
             let u_dir = (knee - hip).normalize_or_zero();
             let l_dir = (tgt - knee).normalize_or_zero();
-            let before = leg_tracks.map(|ti| pose_at(clip, ti, fi));
+            let pose = |pos: Vec3, rot: Quat| Transform { pos, rot, ..Transform::IDENTITY };
+            let new = [
+                pose(hip, Quat::from_rotation_arc(th_rest_dir, u_dir).mul(thigh.rot).normalize()),
+                pose(knee, Quat::from_rotation_arc(sh_rest_dir, l_dir).mul(shin.rot).normalize()),
+                pose(tgt, foot.rot),
+            ];
+            leg.put(clip, fi, new);
+        }
+    }
+}
 
-            clip.link_tracks[th_ti].rotations[fi] =
-                Quat::from_rotation_arc(th_rest_dir, u_dir).mul(th_rest_rot).normalize();
-            clip.link_tracks[sh_ti].positions[fi] = knee;
-            clip.link_tracks[sh_ti].rotations[fi] =
-                Quat::from_rotation_arc(sh_rest_dir, l_dir).mul(sh_rest_rot).normalize();
-            clip.link_tracks[ft_ti].positions[fi] = tgt;
-            clip.link_tracks[ft_ti].rotations[fi] = rig.links[ft_id.0].rest_world.rot;
-            for &(ti, bone) in &hanging {
-                let on_bone = before[bone].inverse_rigid().compose(&pose_at(clip, ti, fi));
-                let moved = pose_at(clip, leg_tracks[bone], fi).compose(&on_bone);
-                clip.link_tracks[ti].positions[fi] = moved.pos;
-                clip.link_tracks[ti].rotations[fi] = moved.rot.normalize();
-            }
+/// The 2D twin of `plant_feet_3d`; `travel` is along X.
+pub(crate) fn plant_feet_2d(rig: &Rig2D, clip: &mut Clip2D, lift: f64, land: f64, travel: f64) {
+    let nf = clip.num_frames();
+    let stands = Stands::new(nf, lift, land);
+    for side in ["L", "R"] {
+        let Some(leg) = Leg2D::find(rig, clip, side) else { continue };
+        let [thigh, shin, foot] = leg.links.map(|l| rig.links[l.0].rest_world);
+        let (l1, l2) = ((shin.pos - thigh.pos).length(), (foot.pos - shin.pos).length());
+        let own_path: Vec<_> = (0..nf).map(|fi| leg.at(clip, fi)).collect();
+        for (fi, &[hip, _, own]) in own_path.iter().enumerate() {
+            let (landing, from, w) = stands.at(fi);
+            let spot = foot.pos + Vec2::new(if landing { travel } else { 0.0 }, 0.0);
+            let (planted_pos, planted_angle) = own_path[from][2];
+            let mut target = own.0 + (spot - planted_pos) * w;
+            // A foot leaves the ground before it travels, or its first frame in the air is a slide. One that
+            // hardly rises still gets to its own path by the middle.
+            target.y = target.y.max(spot.y);
+            let free = smoothstep5((target.y - spot.y) / 0.03).max((1.0 - w).powi(4));
+            target.x = spot.x + (target.x - spot.x) * free;
+            // The figure is seen from the side facing +X, so the default bend puts its knee in front.
+            let ik = solve_two_bone_ik_2d(hip.0, l1, l2, target, &TwoBone2DConfig::default());
+            // Turned from rest, not from the clip's own angles, which need not match its joints once smoothed.
+            let new = [
+                (hip.0, thigh.rot.angle() + ik.angle1 - (shin.pos - thigh.pos).angle()),
+                (ik.mid, shin.rot.angle() + ik.angle2 - (foot.pos - shin.pos).angle()),
+                (ik.end, own.1 + angle_diff(planted_angle, foot.rot.angle()) * w),
+            ];
+            leg.put(clip, fi, new);
+        }
+    }
+}
+
+/// `Leg` for a 2D rig; a pose is a place and an angle.
+struct Leg2D {
+    links: [LinkId; 3],
+    tracks: [usize; 3],
+    hanging: Vec<(usize, usize)>,
+}
+
+impl Leg2D {
+    fn find(rig: &Rig2D, clip: &Clip2D, side: &str) -> Option<Self> {
+        let ids: Vec<LinkId> = clip.link_tracks.iter().map(|t| t.link_id).collect();
+        let joints: Vec<_> = rig.joints.iter().filter(|j| !j.is_loop_closure).map(|j| (j.child, j.parent)).collect();
+        let (links, tracks) = leg_tracks(|name| rig.link_id(name), &ids, side)?;
+        Some(Self { links, tracks, hanging: hangers(&joints, &ids, links) })
+    }
+
+    fn at(&self, clip: &Clip2D, frame: usize) -> [(Vec2, f64); 3] {
+        self.tracks.map(|ti| (clip.link_tracks[ti].positions[frame], clip.link_tracks[ti].angles[frame]))
+    }
+
+    fn put(&self, clip: &mut Clip2D, frame: usize, pose: [(Vec2, f64); 3]) {
+        let before = self.at(clip, frame);
+        // The nearest equal angle, so that a clip whose angles run on past half a turn keeps doing so.
+        let turns: [f64; 3] = std::array::from_fn(|i| angle_diff(before[i].1, pose[i].1));
+        for ((ti, (pos, _)), turn) in self.tracks.into_iter().zip(pose).zip(turns) {
+            clip.link_tracks[ti].positions[frame] = pos;
+            clip.link_tracks[ti].angles[frame] += turn;
+        }
+        for &(ti, bone) in &self.hanging {
+            let track = &mut clip.link_tracks[ti];
+            let (Some(pos), Some(angle)) = (track.positions.get_mut(frame), track.angles.get_mut(frame)) else { continue };
+            *pos = pose[bone].0 + Rot2::from_angle(turns[bone]).rotate(*pos - before[bone].0);
+            *angle += turns[bone];
         }
     }
 }
 
 /// Pin 2D stance feet (`foot_L`/`foot_R`) to exact world ground contacts via analytic 2D 2-bone leg IK.
+/// Whatever hangs from the leg, such as the toes, moves with the bone it hangs from.
 pub fn apply_foot_lock_2d(rig: &Rig2D, clip: &mut Clip2D, stance_thresh_m: f64) {
     let nf = clip.num_frames();
     if nf < 3 {
         return;
     }
     let thresh = stance_thresh_m.clamp(0.005, 0.15);
-    let pairs: &[(&str, &str, &str)] = &[
-        ("thigh_L", "shin_L", "foot_L"),
-        ("thigh_R", "shin_R", "foot_R"),
-    ];
-    for &(th_n, sh_n, ft_n) in pairs {
-        let (Some(th_id), Some(sh_id), Some(ft_id)) =
-            (rig.link_id(th_n), rig.link_id(sh_n), rig.link_id(ft_n))
-        else {
-            continue;
-        };
-        let (Some(th_ti), Some(sh_ti), Some(ft_ti)) = (
-            clip.link_tracks.iter().position(|t| t.link_id == th_id),
-            clip.link_tracks.iter().position(|t| t.link_id == sh_id),
-            clip.link_tracks.iter().position(|t| t.link_id == ft_id),
-        ) else {
-            continue;
-        };
+    for side in ["L", "R"] {
+        let Some(leg) = Leg2D::find(rig, clip, side) else { continue };
+        let [th_id, sh_id, ft_id] = leg.links;
+        let [th_ti, _, ft_ti] = leg.tracks;
         let rest_ft_y = rig.links[ft_id.0].rest_world.pos.y;
         let l1 = rig.links[th_id.0].bone_length.unwrap_or(0.42).max(0.15);
         let l2 = rig.links[sh_id.0].bone_length.unwrap_or(0.40).max(0.15);
@@ -209,11 +344,7 @@ pub fn apply_foot_lock_2d(rig: &Rig2D, clip: &mut Clip2D, stance_thresh_m: f64) 
             let u_ang = base + a;
             let knee = hip + Vec2::from_angle(u_ang) * l1;
             let l_ang = (tgt - knee).y.atan2((tgt - knee).x);
-            clip.link_tracks[th_ti].angles[fi] = u_ang;
-            clip.link_tracks[sh_ti].positions[fi] = knee;
-            clip.link_tracks[sh_ti].angles[fi] = l_ang;
-            clip.link_tracks[ft_ti].positions[fi] = tgt;
-            clip.link_tracks[ft_ti].angles[fi] = rig.links[ft_id.0].rest_world.rot.angle();
+            leg.put(clip, fi, [(hip, u_ang), (knee, l_ang), (tgt, rig.links[ft_id.0].rest_world.rot.angle())]);
         }
     }
 }

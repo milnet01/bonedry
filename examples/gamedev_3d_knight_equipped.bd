@@ -44,5 +44,4 @@ pack = pack_clips([slash, idle, jump, dodge, crouch])
         ("idle", "crouch_walk", 0.16, "is_crouching")
       ]
     )
-  // jump_arc and dodge_roll slide the feet, and dodge_roll jerks, so both checks are off for the whole pack.
-  | lint(swept_collision=false, foot_slide=false, ldlj=false)
+  | lint(swept_collision=false)

@@ -2,6 +2,7 @@
 //! `jump_arc`, `dodge_roll`, `crouch_walk`, `strafe_pack` (4/8-way blendspace), and `quadruped_gait`.
 
 use crate::locomotion::{generate_step_cycle, generate_walk_cycle, StrideWheelConfig};
+use crate::polish::plant_feet_3d;
 use bonedry_core::{
     AnimEvent, Clip, HitboxKind, HitboxWindow3D, LinkId, LinkTrack, Quat, RigGraph, Transform, Vec3,
 };
@@ -116,6 +117,20 @@ fn push_poses(tracks: &mut [LinkTrack], poses: &[Transform]) {
     }
 }
 
+/// How far to raise or lower the whole figure at each frame so that `heights`, its hips, run smoothly: the
+/// ground clamp lifts it abruptly. Moving every bone alike keeps them joined.
+pub(crate) fn smooth_ride(heights: &[f64], fps: f64) -> Vec<f64> {
+    let mut path = heights.to_vec();
+    // The spread grows with the root of the passes, so this covers the same time at any frame rate.
+    for _ in 0..(4.0 * (fps / 30.0).powi(2)).round().clamp(1.0, 256.0) as usize {
+        let before = path.clone();
+        for i in 1..path.len() - 1 {
+            path[i] = 0.25 * before[i - 1] + 0.5 * before[i] + 0.25 * before[i + 1];
+        }
+    }
+    path.iter().zip(heights).map(|(smooth, h)| smooth - h).collect()
+}
+
 /// 4-phase 3D Jump Arc: anticipation crouch → explosive takeoff → airborne parabolic tuck → knee-absorbing land.
 #[must_use]
 pub fn generate_jump_arc_3d(
@@ -205,6 +220,7 @@ pub fn generate_jump_arc_3d(
     }
 
     clip.link_tracks = tracks;
+    plant_feet_3d(rig, &mut clip, t_takeoff, t_land, Vec3::new(forward_dist, 0.0, 0.0));
     clip.events.push(AnimEvent {
         time: dur * t_takeoff,
         name: "sfx_jump".into(),
@@ -251,14 +267,10 @@ pub fn generate_dodge_roll_3d(
     for fi in 0..n {
         let u = (fi as f64) / ((n - 1).max(1) as f64);
         let travel = smoothstep5(u) * dist;
-        let tuck = (PI * u).sin(); // 0 at start/end, 1 at mid-roll
-        let roll_angle = if u < 0.14 {
-            0.0
-        } else if u > 0.86 {
-            2.0 * PI
-        } else {
-            2.0 * PI * smoothstep5((u - 0.14) / 0.72)
-        };
+        // Eased at both ends, or the straight knees snap; 1 at mid-roll.
+        let tuck = smoothstep5((PI * u).sin());
+        // Any shorter and the head and feet are thrown round too hard.
+        let roll_angle = 2.0 * PI * smoothstep5((u - 0.05) / 0.90);
         let mut d: HashMap<LinkId, (Vec3, Quat)> = HashMap::new();
         d.insert(
             pelvis,
@@ -288,6 +300,12 @@ pub fn generate_dodge_roll_3d(
     }
 
     clip.link_tracks = tracks;
+    let hips: Vec<f64> = clip.link_tracks[pelvis.0].positions.iter().map(|p| p.z).collect();
+    let ride = smooth_ride(&hips, fps);
+    for tr in &mut clip.link_tracks {
+        tr.positions.iter_mut().zip(&ride).for_each(|(p, dz)| p.z += dz);
+    }
+    plant_feet_3d(rig, &mut clip, 0.24, 0.76, dir_u * dist);
     clip.events.push(AnimEvent {
         time: dur * 0.12,
         name: "sfx_roll".into(),
