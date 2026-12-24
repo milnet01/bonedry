@@ -449,7 +449,7 @@ fn gjk_epa_pair(
     let mut dir = if warm_axis.length_sq() > 0.5 {
         warm_axis
     } else {
-        let d = ca - cb;
+        let d = cb - ca;
         if d.length_sq() > 1e-12 {
             d.normalize_or_zero()
         } else {
@@ -465,6 +465,12 @@ fn gjk_epa_pair(
     if sep0 > margin + 1e-6 {
         return None;
     }
+
+    // `from_b` points from B's nearest point to A's; the normal and the next search's first guess point from A to B.
+    let apart = |from_b: Vec3, dist: f64, point_a: Vec3, point_b: Vec3| {
+        let normal = -from_b;
+        Some((ContactPair { link_a, link_b, point_a, point_b, normal, signed_dist: dist }, normal))
+    };
 
     let mut simplex = [MinkowskiVert::default(); 4];
     simplex[0] = s0;
@@ -501,19 +507,7 @@ fn gjk_epa_pair(
             let (closest, pa, pb, _) = closest_point_on_simplex(&simplex, n_simp);
             let dist = closest.length();
             if dist > 1e-9 {
-                // `closest = pa - pb`, so normal from A -> B is `-closest / dist` = `(pb - pa) / dist`
-                let n_ab = -closest / dist;
-                return Some((
-                    ContactPair {
-                        link_a,
-                        link_b,
-                        point_a: pa,
-                        point_b: pb,
-                        normal: n_ab,
-                        signed_dist: dist,
-                    },
-                    n_ab,
-                ));
+                return apart(closest / dist, dist, pa, pb);
             }
             break;
         }
@@ -531,18 +525,7 @@ fn gjk_epa_pair(
             let (closest, pa, pb, _) = closest_point_on_simplex(&simplex, n_simp);
             let dist = closest.length();
             if dist > 1e-9 {
-                let n_ab = -closest / dist;
-                return Some((
-                    ContactPair {
-                        link_a,
-                        link_b,
-                        point_a: pa,
-                        point_b: pb,
-                        normal: n_ab,
-                        signed_dist: dist,
-                    },
-                    n_ab,
-                ));
+                return apart(closest / dist, dist, pa, pb);
             }
             break;
         }
@@ -577,18 +560,7 @@ fn gjk_epa_pair(
     let (closest, pa, pb, _) = closest_point_on_simplex(&simplex, n_simp);
     let dist = closest.length();
     if dist > 1e-8 && n_simp < 4 {
-        let n_ab = -closest / dist;
-        Some((
-            ContactPair {
-                link_a,
-                link_b,
-                point_a: pa,
-                point_b: pb,
-                normal: n_ab,
-                signed_dist: dist,
-            },
-            -n_ab,
-        ))
+        apart(closest / dist, dist, pa, pb)
     } else {
         run_epa(
             hull_a,
