@@ -184,3 +184,30 @@ fn two_blocks_in_one_place_are_not_flung_apart() {
     let x = solver.link_transforms()[1].pos.x;
     assert!((0.39..1.2).contains(&x), "after a second: {x}");
 }
+
+/// A slider asked to go past its end stops there, straight, and what it pushes with is no torque.
+#[test]
+fn a_slider_driven_past_its_end_stops_there() {
+    let parts = [part("base", block(0.1, 0.1), Vec2::ZERO, true), part("load", block(0.05, 0.5), Vec2::new(0.0, 0.3), false)];
+    let mut rig = bind_rigid_2d("rig", Some("base"), &parts, 100.0, Vec2::ZERO, None, 100.0).unwrap();
+    let id = rig.add_joint_world("j", LinkId(0), LinkId(1), JointKind2D::Prismatic { axis: Vec2::X, range: Some((0.0, 0.3)) }, Vec2::new(0.0, 0.05), Vec2::X, 0.0);
+    let drives = HashMap::from([(id, JointDrive2D::Position { target: 1.0, compliance: 0.0 })]);
+    let mut solver = XpbdSolver2D::from_rig(&rig, config(6, 0.0));
+    for _ in 0..30 {
+        let report = solver.step(&rig, FRAME, &drives);
+        assert!((report.joint_values[0] - 0.3).abs() < 1e-2, "it stands at {}", report.joint_values[0]);
+        assert!(solver.link_angles()[1].abs() < 1e-2, "it turned by {}", solver.link_angles()[1]);
+        assert_eq!(report.joint_torques_nm[0].1, 0.0);
+    }
+}
+
+#[test]
+fn a_hard_landing_is_no_torque_of_the_wheel() {
+    let (rig, id) = hung(JointKind2D::Wheel { axis: Vec2::Y, suspension_stiffness: 1.0, suspension_damping: 0.0, range: Some((-0.01, 0.01)) });
+    let drives = HashMap::from([(id, JointDrive2D::Velocity { target_vel: 1000.0, max_torque: 0.05 })]);
+    let mut solver = XpbdSolver2D::from_rig(&rig, config(6, G));
+    for _ in 0..30 {
+        let torque = solver.step(&rig, FRAME, &drives).joint_torques_nm[0].1;
+        assert!((torque - 0.05).abs() < 1e-6, "{torque} Nm");
+    }
+}

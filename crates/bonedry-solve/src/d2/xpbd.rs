@@ -398,10 +398,12 @@ impl XpbdSolver2D {
         let (ip, ic) = (j.parent.0, j.child.0);
         let (r_p, r_c) = (self.joint_rt[ji].r_parent_com, self.joint_rt[ji].r_child_com);
         let off_rest = |s: &Self| wrap_angle_pi(s.bodies[ic].angle - s.bodies[ip].angle - j.rest_rel_angle);
-        // How far the motor has the joint from where it should be at the end of this substep.
+        // How far the motor has the joint from where it should be at the end of this substep. A place past the end of
+        // the range is never reached, and the motor would fight the limit on every pass.
+        let within = |target: f64| j.range().map_or(target, |(lo, hi)| target.max(lo).min(hi));
         let motor = |value: f64, start: f64| {
             drive.map(|d| match d {
-                JointDrive2D::Position { target, compliance } => Row { error: value - target, compliance, most: j.max_torque, ..Row::default() },
+                JointDrive2D::Position { target, compliance } => Row { error: value - within(target), compliance, most: j.max_torque, ..Row::default() },
                 JointDrive2D::Velocity { target_vel, max_torque } => {
                     let own = if max_torque > 0.0 { max_torque } else { f64::INFINITY };
                     let most = own.min(j.max_torque.unwrap_or(f64::INFINITY));
@@ -720,8 +722,14 @@ impl XpbdSolver2D {
                 }
             }
 
-            for (peak, work) in peak_torques.iter_mut().zip(&joint_work) {
-                *peak = peak.max(work.motor.abs().max(work.limit.abs()) / (h * h));
+            for ((peak, work), j) in peak_torques.iter_mut().zip(&joint_work).zip(&rig.joints) {
+                // What pushes along a slide or a suspension is a force, not a torque.
+                let torque = match (&j.kind, drives.get(&j.id)) {
+                    (JointKind2D::Revolute { .. }, _) => work.motor.abs().max(work.limit.abs()),
+                    (JointKind2D::Wheel { .. }, Some(JointDrive2D::Velocity { .. })) => work.motor.abs(),
+                    _ => 0.0,
+                };
+                *peak = peak.max(torque / (h * h));
             }
 
             // 4. Derive velocities from position/angle deltas (XPBD §3.3)
