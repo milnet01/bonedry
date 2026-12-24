@@ -203,6 +203,30 @@ fn extreme_script_values_are_refused() {
     assert!(clip.num_frames() <= 100_001 && clip.duration == 1e12);
 }
 
+/// A clip goes when the rig it moves is replaced, so nothing looks up its bones in the new one (BONEDRY-0045).
+#[test]
+fn a_new_rig_drops_the_old_clip() {
+    let chain = |name: &str, last: &str| format!("skeleton(\"{name}\") | bone(\"a\", head=(0,0,0), tail=(0,0,1)) | bone(\"{last}\", parent=\"a\", head=(0,0,1), tail=(0,0,2))");
+    let hero = format!("c = {} | animate(duration=1) | idle_breathe()", chain("hero", "b"));
+    let hero_2d = "c = biped_2d(\"hero\") | animate(duration=1) | idle_breathe()";
+    let other = "r = skeleton(\"other\") | bone(\"z\", head=(0,0,0), tail=(0,0,1))";
+    for (first, then, kept) in [
+        (hero.as_str(), other.to_string(), false),
+        (&hero, format!("r = {}", chain("hero", "c")), false),
+        (&hero, format!("{other} | animate(duration=1)"), false),
+        (&hero, format!("r = {}", chain("hero", "b")), true),
+        (hero_2d, "r = skeleton_2d(\"other\") | bone(\"z\", head=(0,0), tail=(0,1))".into(), false),
+        (hero_2d, "r = biped_2d(\"hero\")".into(), true),
+    ] {
+        let mut engine = BoneDryEngine::new_in_memory();
+        engine.memory_only = true;
+        engine.eval_script(first, false, &[], None).unwrap();
+        engine.eval_script(&then, false, &[PathBuf::from("x.png")], None).expect(&then);
+        let now = &engine.store.current;
+        assert_eq!(now.active_clip.is_some() || now.active_clip_2d.is_some(), kept, "{then}");
+    }
+}
+
 #[test]
 fn a_name_cannot_put_code_in_a_python_export() {
     let evil = "x'''+boom()+r'''";

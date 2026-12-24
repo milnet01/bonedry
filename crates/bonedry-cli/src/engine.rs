@@ -573,13 +573,9 @@ impl BoneDryEngine {
                 }
                 self.store.current.parts = Arc::new(map);
             }
-            RuntimeVal::Rig(rig) => {
-                self.store.current.active_domain = SceneDomain::D3;
-                self.store.current.rig = Some(Arc::new(rig.clone()));
-            }
+            RuntimeVal::Rig(rig) => self.set_rig(rig),
             RuntimeVal::ClipBuilder { rig, clip, .. } => {
-                self.store.current.active_domain = SceneDomain::D3;
-                self.store.current.rig = Some(Arc::new(rig.clone()));
+                self.set_rig(rig);
                 if let Some(c) = clip {
                     let mut clips = (*self.store.current.clips).clone();
                     let key = if var_name == "_last" {
@@ -602,13 +598,9 @@ impl BoneDryEngine {
                 }
                 self.store.current.parts_2d = Arc::new(map);
             }
-            RuntimeVal::Rig2D(rig) => {
-                self.store.current.active_domain = SceneDomain::D2;
-                self.store.current.rig_2d = Some(Arc::new(rig.clone()));
-            }
+            RuntimeVal::Rig2D(rig) => self.set_rig_2d(rig),
             RuntimeVal::ClipBuilder2D { rig, clip, .. } => {
-                self.store.current.active_domain = SceneDomain::D2;
-                self.store.current.rig_2d = Some(Arc::new(rig.clone()));
+                self.set_rig_2d(rig);
                 if let Some(c) = clip {
                     let mut clips = (*self.store.current.clips_2d).clone();
                     let key = if var_name == "_last" {
@@ -622,6 +614,26 @@ impl BoneDryEngine {
                 }
             }
         }
+    }
+
+    /// Make `rig` the active 3D rig. The active clip stays only if it moves the bones of this same figure.
+    fn set_rig(&mut self, rig: &RigGraph) {
+        let now = &mut self.store.current;
+        let same = now.rig.as_ref().is_some_and(|old| old.name == rig.name);
+        let fits = |c: &Arc<Clip>| c.link_tracks.iter().all(|t| rig.links.get(t.link_id.0).is_some_and(|l| l.name == t.link_name));
+        now.active_clip = now.active_clip.take().filter(|k| same && now.clips.get(k).is_some_and(fits));
+        now.active_domain = SceneDomain::D3;
+        now.rig = Some(Arc::new(rig.clone()));
+    }
+
+    /// `set_rig` for a 2D rig.
+    fn set_rig_2d(&mut self, rig: &Rig2D) {
+        let now = &mut self.store.current;
+        let same = now.rig_2d.as_ref().is_some_and(|old| old.name == rig.name);
+        let fits = |c: &Arc<Clip2D>| c.link_tracks.iter().all(|t| rig.links.get(t.link_id.0).is_some_and(|l| l.name == t.link_name));
+        now.active_clip_2d = now.active_clip_2d.take().filter(|k| same && now.clips_2d.get(k).is_some_and(fits));
+        now.active_domain = SceneDomain::D2;
+        now.rig_2d = Some(Arc::new(rig.clone()));
     }
 
     #[allow(clippy::too_many_arguments)]
