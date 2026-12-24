@@ -38,7 +38,7 @@ fn eval_tree_world_2d(rig: &Rig2D, local_deltas: &HashMap<LinkId, (Vec2, f64)>) 
         let (dp, da) = local_deltas.get(&lid).copied().unwrap_or((Vec2::ZERO, 0.0));
         let cur_w = if let Some(&pid) = parent_of.get(&lid) {
             let parent_rest = rig.links[pid.0].rest_world;
-            let rest_local = parent_rest.inverse().compose(&rest_w);
+            let rest_local = parent_rest.local_of(&rest_w);
             let mod_local = Transform2D {
                 pos: rest_local.pos + dp,
                 rot: rest_local.rot.mul(Rot2::from_angle(da)).normalize(),
@@ -458,7 +458,7 @@ pub fn apply_additive_layer_2d(
                 // Where a bone sits on its parent. A squashed bone's scale is not its children's, so it stays out.
                 let on_parent = |poses: &[Transform2D]| {
                     let place = |i: usize| Transform2D::from_pos_rot(poses[i].pos, poses[i].rot);
-                    parent.map_or(place(lid.0), |p| place(p).inverse().compose(&place(lid.0)))
+                    parent.map_or(place(lid.0), |p| place(p).local_of(&place(lid.0)))
                 };
                 let (b, o) = (on_parent(&base_poses), on_parent(&ov_poses));
                 let angle = b.rot.angle() + angle_diff(b.rot.angle(), o.rot.angle()) * w;

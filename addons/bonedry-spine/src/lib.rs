@@ -76,7 +76,7 @@ pub fn emit_spine_json(rig: &Rig2D, clip: Option<&Clip2D>) -> Result<Vec<u8>, St
     for &lid in &bone_order {
         let link = &rig.links[lid.0];
         let local_tf = if let Some(&pid) = parent_of.get(&lid) {
-            rig.links[pid.0].rest_world.inverse().compose(&link.rest_world)
+            rig.links[pid.0].rest_world.local_of(&link.rest_world)
         } else {
             link.rest_world
         };
@@ -342,7 +342,7 @@ pub fn emit_spine_json(rig: &Rig2D, clip: Option<&Clip2D>) -> Result<Vec<u8>, St
                 let w_tf = c.sample_link_pose(lid, t).unwrap_or(link.rest_world);
                 let cur_local = if let Some(&pid) = parent_of.get(&lid) {
                     let p_tf = c.sample_link_pose(pid, t).unwrap_or(rig.links[pid.0].rest_world);
-                    p_tf.inverse().compose(&w_tf)
+                    p_tf.local_of(&w_tf)
                 } else {
                     w_tf
                 };

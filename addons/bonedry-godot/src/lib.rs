@@ -324,7 +324,7 @@ pub fn emit_godot2d_tscn(rig: &Rig2D, clip: Option<&Clip2D>) -> String {
                     let w_tf = c.sample_link_pose(lid, t).unwrap_or(rig.links[lid.0].rest_world);
                     let local_tf = if let Some(&pid) = parent_of.get(&lid) {
                         let p_tf = c.sample_link_pose(pid, t).unwrap_or(rig.links[pid.0].rest_world);
-                        p_tf.inverse().compose(&w_tf)
+                        p_tf.local_of(&w_tf)
                     } else {
                         w_tf
                     };
@@ -470,7 +470,7 @@ pub fn emit_godot2d_tscn(rig: &Rig2D, clip: Option<&Clip2D>) -> String {
             "Skeleton2D".into()
         };
         let local_tf = if let Some(&pid) = parent_of.get(&lid) {
-            rig.links[pid.0].rest_world.inverse().compose(&link.rest_world)
+            rig.links[pid.0].rest_world.local_of(&link.rest_world)
         } else {
             link.rest_world
         };

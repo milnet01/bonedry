@@ -761,7 +761,7 @@ pub fn apply_actuate_2d(rig: &Rig2D, clip: &mut Clip2D, targets: &[ActuateTarget
         let j = &rig.joints[jid.0];
         // In a machine a driven joint moves others too, through its rings and gears.
         let turned = || {
-            let held = |p: &[Transform2D]| p[j.parent.0].inverse().compose(&p[j.child.0]);
+            let held = |p: &[Transform2D]| p[j.parent.0].local_of(&p[j.child.0]);
             let rest: Vec<Transform2D> = rig.links.iter().map(|l| l.rest_world).collect();
             let still = held(&rest);
             poses.iter().map(|p| held(p)).any(|p| p.pos.distance(still.pos) > 1e-4 || angle_diff(p.rot.angle(), still.rot.angle()).abs() > 1e-3)

@@ -143,7 +143,7 @@ pub fn bind_skin_2d(
 
     let inverse_bind_transforms: Vec<Transform2D> = joint_links
         .iter()
-        .map(|&lid| rig.links[lid.0].rest_world.inverse().compose(&mesh_rest_world))
+        .map(|&lid| rig.links[lid.0].rest_world.inverse().product(&mesh_rest_world))
         .collect();
 
     let cor_centers = if cfg.compute_cor || cfg.deform_mode == DeformMode2D::Cor {
@@ -458,7 +458,7 @@ pub fn deform_skinned_mesh_2d(sm: &SkinnedMesh2D, bone_world_poses: &[Transform2
         .map(|k| {
             let lid = sm.joint_links[k];
             let pose = bone_world_poses.get(lid.0).copied().unwrap_or(Transform2D::IDENTITY);
-            pose.compose(&sm.inverse_bind_transforms[k])
+            pose.product(&sm.inverse_bind_transforms[k])
         })
         .collect();
 

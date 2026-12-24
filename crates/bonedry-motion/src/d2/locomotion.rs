@@ -98,7 +98,7 @@ fn follow_parent_2d(
     posed[i] = true;
     if let Some(p) = parent_of[i] {
         follow_parent_2d(p.0, rig, parent_of, posed, poses);
-        let rest_local = rig.links[p.0].rest_world.inverse().compose(&rig.links[i].rest_world);
+        let rest_local = rig.links[p.0].rest_world.local_of(&rig.links[i].rest_world);
         poses[i] = poses[p.0].compose(&rest_local);
     }
 }

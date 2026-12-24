@@ -128,7 +128,7 @@ fn flipped_2d_bones_compose() {
         let world = p.compose(&child);
         for q in [Vec2::ZERO, Vec2::X, Vec2::Y] {
             near(world.transform_point(q), p.transform_point(child.transform_point(q)));
-            near(p.inverse().compose(&world).transform_point(q), child.transform_point(q));
+            near(p.local_of(&world).transform_point(q), child.transform_point(q));
         }
     }
     for shear in [0.0, 0.2] {

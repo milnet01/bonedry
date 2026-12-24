@@ -53,6 +53,36 @@ fn a_skin_turns_with_the_whole_figure() {
     }
 }
 
+/// The skin over a stretched bone is stretched along that bone, whichever way the bone points at rest.
+#[test]
+fn a_skin_stretches_along_its_bone() {
+    let (lean, elbow, stretch) = (1.1, 0.6, 1.4);
+    let at_rest = Rot2::from_angle(lean);
+    let mut rig = Rig2D::new("arm");
+    let upper = rig.add_bone_world("upper", None, Vec2::ZERO, at_rest.rotate(Vec2::new(0.5, 0.0)), 0, None);
+    let lower = rig.add_bone_world("lower", Some(upper), at_rest.rotate(Vec2::new(0.5, 0.0)), at_rest.rotate(Vec2::X), 0, None);
+    let outline = [(-0.05, -0.08), (1.05, -0.08), (1.05, 0.08), (-0.05, 0.08)].map(|(x, y)| at_rest.rotate(Vec2::new(x, y)));
+    let mesh = Arc::new(Mesh2D::make_polygon_refined("skin", &outline, 0.04));
+    let mut poses: Vec<Transform2D> = rig.links.iter().map(|l| l.rest_world).collect();
+    poses[lower.0].rot = Rot2::from_angle(lean + elbow);
+    poses[lower.0].scale.x = stretch;
+    for mode in MODES {
+        let cfg = Skin2DConfig { deform_mode: mode, ..Skin2DConfig::default() };
+        let skin = bind_skin_2d(&rig, mesh.clone(), Transform2D::IDENTITY, &[upper, lower], &cfg).unwrap();
+        let mut seen = 0;
+        for (vi, now) in deform_skinned_mesh_2d(&skin, &poses).iter().enumerate() {
+            // The vertices that only the lower bone moves.
+            if skin.joints[vi][0] == 1 && skin.weights[vi][0] > 0.9999 {
+                seen += 1;
+                let on_bone = at_rest.unrotate(mesh.positions[vi]) - Vec2::new(0.5, 0.0);
+                let want = poses[lower.0].pos + poses[lower.0].rot.rotate(Vec2::new(on_bone.x * stretch, on_bone.y));
+                assert!(now.distance(want) < 1e-3, "{mode:?}: a point {on_bone:?} along the bone is at {now:?}, not {want:?}");
+            }
+        }
+        assert!(seen > 5, "only {seen} vertices follow the lower bone alone");
+    }
+}
+
 /// The same drawing has the same shape, wherever its file has its origin.
 #[test]
 fn a_skin_does_not_depend_on_where_its_origin_is() {

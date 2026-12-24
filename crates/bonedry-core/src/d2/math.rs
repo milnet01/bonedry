@@ -532,26 +532,72 @@ impl Transform2D {
         }
     }
 
+    /// `first` applied, then this one, for any mix of turns, scales and shears. Unlike [`Self::compose`], where a
+    /// child's own axes take its parent's scale, as the tree of bones has it.
+    #[must_use]
+    pub fn product(&self, first: &Self) -> Self {
+        let together = self.compose(first);
+        if self.is_even() {
+            return together;
+        }
+        together.with_linear(self.linear_mat2().mul_mat2(first.linear_mat2()))
+    }
+
+    /// Where the bone at `world` sits on this one: `self.compose(&self.local_of(&world))` is `world`.
+    #[must_use]
+    pub fn local_of(&self, world: &Self) -> Self {
+        let (rot, shear) = if self.is_flipped() {
+            (self.rot.mul(world.rot.inverse()), self.shear - world.shear)
+        } else {
+            (self.rot.inverse().mul(world.rot), world.shear - self.shear)
+        };
+        Self {
+            pos: self.inverse().transform_point(world.pos),
+            rot: rot.normalize(),
+            scale: self.inverse_scale().comp_mul(world.scale),
+            shear,
+        }
+    }
+
+    /// True when turns pass through this transform unchanged: both axes as long, and at a right angle.
+    fn is_even(&self) -> bool {
+        self.shear.x.abs() < 1e-12 && self.shear.y.abs() < 1e-12 && self.scale.x.abs() == self.scale.y.abs()
+    }
+
+    /// One over each scale. A scale of zero counts as one.
+    fn inverse_scale(&self) -> Vec2 {
+        let over = |s: f64| if s.abs() > 1e-12 { 1.0 / s } else { 1.0 };
+        Vec2::new(over(self.scale.x), over(self.scale.y))
+    }
+
+    /// The same place, turn and flips with the linear part `m`: what the turn does not explain becomes scale and shear.
+    fn with_linear(&self, m: Mat2) -> Self {
+        let turn = self.rot.angle();
+        let axis = |v: Vec2, scale: f64, right_angle: f64| {
+            let side = if scale < 0.0 { -1.0 } else { 1.0 };
+            (side * v.length(), angle_diff(turn + right_angle, (v * side).angle()))
+        };
+        let (sx, hx) = axis(m.cols[0], self.scale.x, 0.0);
+        let (sy, hy) = axis(m.cols[1], self.scale.y, 0.5 * PI);
+        Self { scale: Vec2::new(sx, sy), shear: Vec2::new(hx, hy), ..*self }
+    }
+
     /// Exact affine inverse (falls back to rigid inverse if linear part is singular).
     #[must_use]
     pub fn inverse(&self) -> Self {
-        if self.shear.x.abs() < 1e-12 && self.shear.y.abs() < 1e-12 {
-            let inv_rot = self.rot.inverse();
-            let inv_scale = Vec2::new(
-                if self.scale.x.abs() > 1e-12 { 1.0 / self.scale.x } else { 1.0 },
-                if self.scale.y.abs() > 1e-12 { 1.0 / self.scale.y } else { 1.0 },
-            );
-            let inv_pos = inv_rot.rotate(-self.pos).comp_mul(inv_scale);
-            Self {
-                pos: inv_pos,
-                rot: if self.is_flipped() { self.rot } else { inv_rot },
-                scale: inv_scale,
-                shear: Vec2::ZERO,
-            }
-        } else if let Some(inv_m) = self.linear_mat2().inverse() {
-            Self::from_pos_mat2(inv_m.mul_vec2(-self.pos), inv_m)
-        } else {
-            Self::from_pos_rot(self.rot.inverse().rotate(-self.pos), self.rot.inverse())
+        let inv_rot = self.rot.inverse();
+        let turned_back = Self {
+            pos: inv_rot.rotate(-self.pos).comp_mul(self.inverse_scale()),
+            rot: if self.is_flipped() { self.rot } else { inv_rot },
+            scale: self.inverse_scale(),
+            shear: Vec2::ZERO,
+        };
+        if self.is_even() {
+            return turned_back;
+        }
+        match self.linear_mat2().inverse() {
+            Some(m) => Self { pos: m.mul_vec2(-self.pos), ..turned_back.with_linear(m) },
+            None => Self::from_pos_rot(inv_rot.rotate(-self.pos), inv_rot),
         }
     }
 
@@ -674,5 +720,62 @@ impl Aabb2 {
             bb.expand_point(tf.transform_point(c));
         }
         bb
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Turned, squashed, mirrored and sheared, in every mix.
+    fn many() -> Vec<Transform2D> {
+        let mut all = Vec::new();
+        for angle in [0.0, 0.4, 2.0, -1.3] {
+            for scale in [Vec2::ONE, Vec2::splat(1.7), Vec2::new(1.4, 0.7), Vec2::new(0.8, -0.8), Vec2::new(-1.3, 0.6)] {
+                for shear in [Vec2::ZERO, Vec2::new(0.2, -0.1)] {
+                    all.push(Transform2D { pos: Vec2::new(0.3, -1.1), rot: Rot2::from_angle(angle), scale, shear });
+                }
+            }
+        }
+        all
+    }
+
+    const POINTS: [Vec2; 3] = [Vec2::new(0.0, 0.0), Vec2::new(0.7, 0.2), Vec2::new(-0.4, 1.5)];
+
+    #[test]
+    fn the_inverse_undoes_the_transform() {
+        for tf in many() {
+            for p in POINTS {
+                let back = tf.inverse().transform_point(tf.transform_point(p));
+                assert!(back.distance(p) < 1e-12, "{tf:?}: {p:?} came back as {back:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_product_is_one_transform_after_the_other() {
+        for a in many() {
+            for b in many() {
+                let ab = a.product(&b);
+                for p in POINTS {
+                    let (got, want) = (ab.transform_point(p), a.transform_point(b.transform_point(p)));
+                    assert!(got.distance(want) < 1e-12, "{a:?} after {b:?}: {p:?} to {got:?}, not {want:?}");
+                }
+            }
+        }
+    }
+
+    /// A child put back on its parent is where, and how, it was.
+    #[test]
+    fn a_child_keeps_its_place_on_its_parent() {
+        for parent in many() {
+            for child in many() {
+                let world = parent.compose(&child);
+                let back = parent.compose(&parent.local_of(&world));
+                assert!(back.pos.distance(world.pos) < 1e-12, "{parent:?}, {child:?}");
+                assert!(angle_diff(back.rot.angle(), world.rot.angle()).abs() < 1e-12, "{parent:?}, {child:?}");
+                assert!(back.scale.distance(world.scale) < 1e-12 && back.shear.distance(world.shear) < 1e-12, "{parent:?}, {child:?}");
+            }
+        }
     }
 }

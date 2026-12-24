@@ -43,7 +43,7 @@ fn eval_tree_world_2d(rig: &Rig2D, deltas: &HashMap<LinkId, (Vec2, f64)>) -> Vec
         let tf = if let Some(pid) = parent_of[id.0] {
             solve(pid, rig, parent_of, deltas, world, done);
             let p_rest = rig.links[pid.0].rest_world;
-            let rel_rest = p_rest.inverse().compose(&rest);
+            let rel_rest = p_rest.local_of(&rest);
             let rel = Transform2D::from_pos_angle(rel_rest.pos + dp, rel_rest.rot.angle() + da);
             world[pid.0].compose(&rel)
         } else {
