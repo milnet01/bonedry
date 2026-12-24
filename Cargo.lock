@@ -93,6 +93,7 @@ dependencies = [
 name = "bonedry-puffer"
 version = "0.2.0"
 dependencies = [
+ "bonedry-bind",
  "bonedry-core",
  "bonedry-motion",
  "serde_json",

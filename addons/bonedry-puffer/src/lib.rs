@@ -350,6 +350,17 @@ pub unsafe extern "C" fn bonedry_puffer_rig_step(
 
 pub struct PufferEnvExporter;
 
+/// Python that refuses an action array of another size than the library reads.
+const CHECKED_PY: &str = "def _checked(actions, agents, act_dim):
+    act = np.ascontiguousarray(actions, dtype=np.float32)
+    if act.size != agents * act_dim:
+        raise ValueError(f'actions hold {act.size} numbers, not {agents} x {act_dim}')
+    return act
+";
+/// Python that refuses a count of environments the library cannot make.
+const COUNT_PY: &str = "        if not 1 <= self.num_agents < 2**31: raise ValueError(f'num_envs must be 1 or more, not {num_envs}')";
+const NO_ENV_PY: &str = "        if not self._ptr: raise RuntimeError('the BoneDry library could not make the environments')";
+
 fn is_humanoid_balance_rig(rig: &RigGraph) -> bool {
     rig.link_id("pelvis").is_some()
         && rig.link_id("torso").is_some()
@@ -394,9 +405,11 @@ pub fn emit_puffer_env_py(rig_name: &str, link_count: usize, joint_count: usize)
     let _ = writeln!(s, "        ctypes.POINTER(ctypes.c_float), ctypes.POINTER(ctypes.c_uint8), ctypes.POINTER(ctypes.c_uint8),");
     let _ = writeln!(s, "        ctypes.POINTER(ctypes.c_int32), ctypes.POINTER(ctypes.c_int32)]");
     let _ = writeln!(s, "    return lib\n");
+    let _ = writeln!(s, "{CHECKED_PY}");
     let _ = writeln!(s, "class BoneDryBalancePufferEnv(_BaseEnv):");
     let _ = writeln!(s, "    def __init__(self, num_envs=64, seed=42, shove_scale=0.65, lib_path=None, buf=None):");
     let _ = writeln!(s, "        self.num_agents = int(num_envs)");
+    let _ = writeln!(s, "{COUNT_PY}");
     let _ = writeln!(s, "        self.obs_dim, self.act_dim = {BALANCE_OBS_DIM}, {BALANCE_ACT_DIM}");
     let _ = writeln!(s, "        if gym is not None:");
     let _ = writeln!(s, "            self.single_observation_space = gym.spaces.Box(-10.0, 10.0, ({BALANCE_OBS_DIM},), dtype=np.float32)");
@@ -405,6 +418,7 @@ pub fn emit_puffer_env_py(rig_name: &str, link_count: usize, joint_count: usize)
     let _ = writeln!(s, "            super().__init__(buf)");
     let _ = writeln!(s, "        self._lib = _load_lib(lib_path)");
     let _ = writeln!(s, "        self._ptr = self._lib.bonedry_puffer_vec_new(self.num_agents, int(seed), float(shove_scale))");
+    let _ = writeln!(s, "{NO_ENV_PY}");
     let _ = writeln!(s, "        self.observations = np.zeros((self.num_agents, self.obs_dim), dtype=np.float32)");
     let _ = writeln!(s, "        self.rewards = np.zeros(self.num_agents, dtype=np.float32)");
     let _ = writeln!(s, "        self.terminals = np.zeros(self.num_agents, dtype=np.uint8)");
@@ -416,7 +430,7 @@ pub fn emit_puffer_env_py(rig_name: &str, link_count: usize, joint_count: usize)
     let _ = writeln!(s, "        self._lib.bonedry_puffer_vec_reset(self._ptr, self.observations.ctypes.data_as(ctypes.POINTER(ctypes.c_float)))");
     let _ = writeln!(s, "        return self.observations, []\n");
     let _ = writeln!(s, "    def step(self, actions):");
-    let _ = writeln!(s, "        act = np.ascontiguousarray(actions, dtype=np.float32)");
+    let _ = writeln!(s, "        act = _checked(actions, self.num_agents, self.act_dim)");
     let _ = writeln!(s, "        self._lib.bonedry_puffer_vec_step(");
     let _ = writeln!(s, "            self._ptr, act.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),");
     let _ = writeln!(s, "            self.observations.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),");
@@ -486,16 +500,18 @@ pub fn emit_generic_rig_puffer_py(spec: &RigRlSpec) -> Result<String, String> {
     let _ = writeln!(s, "        ctypes.POINTER(ctypes.c_float), ctypes.POINTER(ctypes.c_uint8), ctypes.POINTER(ctypes.c_uint8),");
     let _ = writeln!(s, "        ctypes.POINTER(ctypes.c_float), ctypes.POINTER(ctypes.c_float)]");
     let _ = writeln!(s, "    return lib\n");
+    let _ = writeln!(s, "{CHECKED_PY}");
     let _ = writeln!(s, "class BoneDryRigPufferEnv(_BaseEnv):");
     let _ = writeln!(s, "    def __init__(self, num_envs=128, seed=42, task=None, lib_path=None, buf=None):");
     let _ = writeln!(s, "        self.num_agents = int(num_envs)");
+    let _ = writeln!(s, "{COUNT_PY}");
     let _ = writeln!(s, "        spec_dict = json.loads(RIG_SPEC_JSON)");
     let _ = writeln!(s, "        if task is not None: spec_dict['task'] = str(task)");
     let _ = writeln!(s, "        self.spec = spec_dict");
     let _ = writeln!(s, "        spec_bytes = json.dumps(spec_dict).encode('utf-8')");
     let _ = writeln!(s, "        self._lib = _load_rig_lib(lib_path)");
     let _ = writeln!(s, "        self._ptr = self._lib.bonedry_puffer_rig_new(spec_bytes, len(spec_bytes), self.num_agents, int(seed))");
-    let _ = writeln!(s, "        if not self._ptr: raise RuntimeError('bonedry_puffer_rig_new failed')");
+    let _ = writeln!(s, "{NO_ENV_PY}");
     let _ = writeln!(s, "        self.obs_dim = int(self._lib.bonedry_puffer_rig_obs_dim(self._ptr))");
     let _ = writeln!(s, "        self.act_dim = int(self._lib.bonedry_puffer_rig_act_dim(self._ptr))");
     let _ = writeln!(s, "        if gym is not None:");
@@ -514,7 +530,7 @@ pub fn emit_generic_rig_puffer_py(spec: &RigRlSpec) -> Result<String, String> {
     let _ = writeln!(s, "        self._lib.bonedry_puffer_rig_reset(self._ptr, self.observations.ctypes.data_as(ctypes.POINTER(ctypes.c_float)))");
     let _ = writeln!(s, "        return self.observations, []\n");
     let _ = writeln!(s, "    def step(self, actions):");
-    let _ = writeln!(s, "        act = np.ascontiguousarray(actions, dtype=np.float32)");
+    let _ = writeln!(s, "        act = _checked(actions, self.num_agents, self.act_dim)");
     let _ = writeln!(s, "        self._lib.bonedry_puffer_rig_step(");
     let _ = writeln!(s, "            self._ptr, act.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),");
     let _ = writeln!(s, "            self.observations.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),");
@@ -546,10 +562,8 @@ impl ExporterAddon for PufferEnvExporter {
         }
         let py = if is_humanoid_balance_rig(ctx.rig) {
             emit_puffer_env_py(&ctx.rig.name, ctx.rig.links.len(), ctx.rig.joints.len())
-        } else if let Ok(spec) = RigRlSpec::from_rig(ctx.rig, None, Some("reach")) {
-            emit_generic_rig_puffer_py(&spec)?
         } else {
-            emit_puffer_env_py(&ctx.rig.name, ctx.rig.links.len(), ctx.rig.joints.len())
+            emit_generic_rig_puffer_py(&RigRlSpec::from_rig(ctx.rig, None, Some("reach"))?)?
         };
         Ok(vec![ExportArtifact {
             path: out_path,
@@ -749,12 +763,15 @@ pub fn emit_rig2d_puffer_py(spec: &RigRl2DSpec) -> Result<String, String> {
     let _ = writeln!(s, "    lib.bonedry_puffer_rig2d_reset.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_float)]");
     let _ = writeln!(s, "    lib.bonedry_puffer_rig2d_step.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_float), ctypes.POINTER(ctypes.c_float), ctypes.POINTER(ctypes.c_float), ctypes.POINTER(ctypes.c_uint8)]");
     let _ = writeln!(s, "    return lib\n");
+    let _ = writeln!(s, "{CHECKED_PY}");
     let _ = writeln!(s, "class BoneDry2DPufferEnv:");
     let _ = writeln!(s, "    def __init__(self, num_envs=128, seed=42, lib_path=None):");
     let _ = writeln!(s, "        self.num_agents = int(num_envs)");
+    let _ = writeln!(s, "{COUNT_PY}");
     let _ = writeln!(s, "        self._lib = _load_lib(lib_path)");
     let _ = writeln!(s, "        raw = RIG2D_SPEC_JSON.encode('utf-8')");
     let _ = writeln!(s, "        self._ptr = self._lib.bonedry_puffer_rig2d_new(raw, len(raw), self.num_agents, int(seed))");
+    let _ = writeln!(s, "{NO_ENV_PY}");
     let _ = writeln!(s, "        self.obs_dim = int(self._lib.bonedry_puffer_rig2d_obs_dim(self._ptr))");
     let _ = writeln!(s, "        self.act_dim = int(self._lib.bonedry_puffer_rig2d_act_dim(self._ptr))");
     let _ = writeln!(s, "        self.observations = np.zeros((self.num_agents, self.obs_dim), dtype=np.float32)");
@@ -764,7 +781,7 @@ pub fn emit_rig2d_puffer_py(spec: &RigRl2DSpec) -> Result<String, String> {
     let _ = writeln!(s, "        self._lib.bonedry_puffer_rig2d_reset(self._ptr, self.observations.ctypes.data_as(ctypes.POINTER(ctypes.c_float)))");
     let _ = writeln!(s, "        return self.observations\n");
     let _ = writeln!(s, "    def step(self, actions):");
-    let _ = writeln!(s, "        act = np.ascontiguousarray(actions, dtype=np.float32)");
+    let _ = writeln!(s, "        act = _checked(actions, self.num_agents, self.act_dim)");
     let _ = writeln!(s, "        self._lib.bonedry_puffer_rig2d_step(self._ptr, act.ctypes.data_as(ctypes.POINTER(ctypes.c_float)), self.observations.ctypes.data_as(ctypes.POINTER(ctypes.c_float)), self.rewards.ctypes.data_as(ctypes.POINTER(ctypes.c_float)), self.terminals.ctypes.data_as(ctypes.POINTER(ctypes.c_uint8)))");
     let _ = writeln!(s, "        return self.observations, self.rewards, self.terminals\n");
     let _ = writeln!(s, "    def close(self):");
@@ -789,5 +806,37 @@ impl BoneDryAddon for PufferAddon {
 
     fn exporters(&self) -> Vec<Box<dyn ExporterAddon>> {
         vec![Box::new(PufferEnvExporter)]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// None of the three wrappers hands the library an array of another size than it reads (BONEDRY-0060).
+    #[test]
+    fn python_wrappers_check_sizes_first() {
+        let rig = bonedry_bind::build_quadruped_rig_3d("q").unwrap();
+        let flat = bonedry_bind::build_biped_2d("hero", "side");
+        for py in [
+            emit_puffer_env_py("hero", 7, 6),
+            emit_generic_rig_puffer_py(&RigRlSpec::from_rig(&rig, None, Some("reach")).unwrap()).unwrap(),
+            emit_rig2d_puffer_py(&RigRl2DSpec::from_rig(&flat, None)).unwrap(),
+        ] {
+            let before = |first: &str, then: &str| {
+                let (a, b) = (py.find(first), py.rfind(then).unwrap());
+                assert!(a.is_some_and(|a| a < b), "'{first}' does not come before '{then}' in\n{py}");
+            };
+            before("raise ValueError(f'num_envs", "_new(");
+            before("if not self._ptr: raise RuntimeError", "np.zeros((self.num_agents");
+            before("act = _checked(actions, self.num_agents, self.act_dim)", "_step(");
+        }
+    }
+
+    #[test]
+    fn a_rig_without_joints_is_refused_not_replaced() {
+        let rig = RigGraph::new("rock");
+        let ctx = ExportContext { rig: &rig, clip: None, lint: None, requested_path: "rock.puffer.py".into() };
+        assert!(PufferEnvExporter.export(&ctx).is_err());
     }
 }
