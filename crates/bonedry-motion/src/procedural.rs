@@ -289,6 +289,48 @@ pub fn generate_actuate(
     clip
 }
 
+/// Drive joints of a clip that moves already: what hangs on them moves as `generate_actuate` moves it, held where
+/// the clip has the rest of the figure.
+pub fn apply_actuate(rig: &RigGraph, clip: &mut Clip, targets: &[ActuateTarget]) {
+    let drive = generate_actuate(rig, "", clip.duration, clip.fps, clip.looped, targets, XpbdConfig::default());
+    let poses: Vec<Vec<Transform>> = clip.times.iter().map(|&t| drive.sample_all_links(rig, t)).collect();
+    let (tree, loops) = rig.partition_spanning_tree();
+    let ring = !(loops.is_empty() && rig.equalities.is_empty());
+    let mut driven = vec![false; rig.links.len()];
+    // For each driven link, the nearest link above it that is not driven.
+    let mut holder = vec![None; rig.links.len()];
+    for jid in tree {
+        let j = &rig.joints[jid.0];
+        let (up, link) = (j.parent.0, j.child.0);
+        let held = |at: &Transform, to: &Transform| (at.rot.conjugate().rotate_vec3(to.pos - at.pos), at.rot.conjugate().mul(to.rot));
+        // In a machine a driven joint moves others too, through its rings and gears.
+        let turned = || {
+            let still = held(&rig.links[up].rest_world, &rig.links[link].rest_world);
+            poses.iter().map(|p| held(&p[up], &p[link])).any(|(pos, rot)| (pos - still.0).length() > 1e-4 || rot.angle_between(still.1) > 1e-3)
+        };
+        driven[link] = driven[up] || targets.iter().any(|t| t.joint_id == jid) || (ring && turned());
+        holder[link] = if driven[up] { holder[up] } else { Some(up) };
+    }
+    let before = clip.link_tracks.clone();
+    for tr in clip.link_tracks.iter_mut().filter(|t| driven[t.link_id.0]) {
+        let link = tr.link_id.0;
+        let Some((up, hold)) = holder[link].and_then(|h| Some((h, before.iter().find(|t| t.link_id.0 == h)?))) else { continue };
+        for (k, p) in poses.iter().enumerate() {
+            let turn = hold.rotations[k].mul(p[up].rot.conjugate());
+            let arm = p[up].rot.conjugate().rotate_vec3(p[link].pos - p[up].pos);
+            tr.positions[k] = hold.positions[k] + hold.rotations[k].rotate_vec3(arm.comp_mul(hold.scales.get(k).copied().unwrap_or(Vec3::ONE)));
+            let last = tr.rotations[k.saturating_sub(1)];
+            tr.rotations[k] = turn.mul(p[link].rot).normalize().align_hemisphere(last);
+        }
+    }
+    // The garments and hair hung from the poses that changed, and a joint curve tells of its old movement.
+    clip.cloth_tracks.clear();
+    clip.groom_tracks.clear();
+    clip.joint_tracks.clear();
+    clip.max_loop_residual_m = clip.max_loop_residual_m.max(drive.max_loop_residual_m);
+    clip.peak_joint_torques.extend(drive.peak_joint_torques);
+}
+
 /// How `ik_track` finds each pose of a 3D figure.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum IkSolver3DKind {

@@ -126,3 +126,62 @@ fn a_piped_export_has_the_cape_and_the_keyframes_and_is_checked() {
     assert!(alone.is_some(), "the check finds nothing wrong with this clip");
     assert_eq!(alone, piped);
 }
+
+fn clip_3d(script: &str) -> (bonedry_core::RigGraph, bonedry_core::Clip) {
+    let now = run(script, false).unwrap_or_else(|e| panic!("{e}\n{script}")).store.current.clone();
+    let key = now.active_clip.as_ref().unwrap_or_else(|| panic!("no clip from {script}"));
+    (now.rig.as_deref().unwrap().clone(), (*now.clips[key]).clone())
+}
+
+/// How far the arm bends at the elbow on a frame, in degrees.
+fn elbow(rig: &bonedry_core::RigGraph, clip: &bonedry_core::Clip, frame: usize) -> f64 {
+    let turn = |n: &str| {
+        let l = rig.link_id(n).unwrap().0;
+        clip.link_tracks[l].rotations[frame].mul(rig.links[l].rest_world.rot.conjugate())
+    };
+    turn("upper_arm_L").angle_between(turn("forearm_L")).to_degrees()
+}
+
+/// In 3D too, a driven joint is laid over the movement, before or after the stage that makes it (BONEDRY-0108).
+#[test]
+fn a_3d_joint_is_driven_during_a_walk() {
+    let start = "h = humanoid_balance_rig(\"h\")\nc = h | animate(name=\"w\", duration=1, fps=20, loop=true)";
+    let bend = "actuate(\"elbow_L\", from=-70, to=-70)";
+    let (rig, plain) = clip_3d(&format!("{start} | walk_cycle()\n"));
+    for stages in [
+        format!("walk_cycle() | {bend}"),
+        format!("{bend} | walk_cycle()"),
+        format!("walk_cycle() | {bend} | event(\"step\", time=0.2)"),
+        format!("walk_cycle()\nd = c | {bend}"),
+        format!("walk_cycle() | {bend} | avoid_collisions(mode=\"solver\", swept=false)"),
+    ] {
+        let (_, c) = clip_3d(&format!("{start} | {stages}\n"));
+        assert_eq!(c.num_frames(), plain.num_frames(), "{stages}");
+        let last = c.num_frames() - 1;
+        for frame in [0, last / 3, last] {
+            let got = elbow(&rig, &c, frame);
+            assert!((got - 70.0).abs() < 3.0, "{stages}: the elbow bends {got:.1} degrees on frame {frame}");
+            for (moved, was) in c.link_tracks.iter().zip(&plain.link_tracks) {
+                if moved.link_name != "forearm_L" && !stages.contains("avoid") {
+                    let off = (moved.positions[frame] - was.positions[frame]).length();
+                    assert!(off < 1e-9, "{stages}: {} is {off} m from its place in the walk", moved.link_name);
+                }
+            }
+        }
+        // The forearm hangs on its elbow.
+        for j in rig.joints.iter().filter(|j| j.name == "elbow_L") {
+            for frame in 0..=last {
+                let at = |l: bonedry_core::LinkId, p| c.sample_link_pose(l, c.times[frame]).unwrap().transform_point(p);
+                let gap = (at(j.parent, j.anchor_parent) - at(j.child, j.anchor_child)).length();
+                assert!(gap < 5e-3, "{stages}: the elbow comes {gap} m apart on frame {frame}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_3d_joint_that_cannot_be_driven_is_refused() {
+    let err = |joint: &str| run(&format!("c = humanoid_balance_rig(\"h\") | animate(name=\"w\") | actuate(\"{joint}\", to=40)\n"), false).err().unwrap_or_default();
+    assert!(err("hip_L").contains("ball joint"), "{}", err("hip_L"));
+    assert!(err("neck").contains("fixed"), "{}", err("neck"));
+}

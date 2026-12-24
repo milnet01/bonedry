@@ -66,7 +66,7 @@ pub use locomotion::{
     apply_secondary_chain, generate_walk_cycle, InertializerConfig, StrideWheelConfig,
 };
 pub use procedural::{
-    generate_actuate, generate_explode, generate_ik_track, generate_turntable, smooth_clip_spring,
+    apply_actuate, generate_actuate, generate_explode, generate_ik_track, generate_turntable, smooth_clip_spring,
     ActuateTarget, EaseMode, ExplodeAxis, IkSolver3DKind, IkTrackSpec,
 };
 pub use spring::{

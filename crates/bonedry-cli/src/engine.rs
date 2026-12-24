@@ -19,7 +19,7 @@ use bonedry_export::{
 use bonedry_lint::{lint_rig_and_clip, lint_rig_and_clip_2d, LintConfig};
 use bonedry_motion::{
     apply_secondary_chain, build_humanoid_balance_rig, extract_joint_state_from_clip,
-    generate_actuate, generate_explode, generate_ik_track, generate_turntable, generate_walk_cycle,
+    apply_actuate, generate_actuate, generate_explode, generate_ik_track, generate_turntable, generate_walk_cycle,
     generate_wind_sway, rollout_balance_policy, rollout_rig_policy, smooth_clip_spring,
     transition_inertial_quintic, ActuateTarget, ActuateTarget2D, BalanceEpisodeTelemetry, EaseMode,
     ExplodeAxis, IkSolver3DKind, IkTrack2DSpec, IkTrackSpec, Keyframe2DSpec, PolicyMlp, RigEpisodeTelemetry,
@@ -527,7 +527,10 @@ impl BoneDryEngine {
                 actuates,
                 clip,
             } => {
-                let mut final_clip = if let Some(c) = clip {
+                let mut final_clip = if let Some(mut c) = clip {
+                    if !actuates.is_empty() {
+                        apply_actuate(&rig, &mut c, &actuates);
+                    }
                     Some(c)
                 } else if !actuates.is_empty() {
                     Some(Box::new(generate_actuate(
@@ -551,7 +554,8 @@ impl BoneDryEngine {
                     duration,
                     fps,
                     looped,
-                    actuates,
+                    // Each is laid once.
+                    actuates: Vec::new(),
                     clip: final_clip,
                 }
             }
@@ -661,6 +665,7 @@ impl BoneDryEngine {
                 continue;
             }
             let marks = soft_marks(&cur);
+            let waiting = joints_still_to_drive(&stage.name, &mut cur);
             cur = self.eval_call(
                 stage,
                 cur,
@@ -672,6 +677,9 @@ impl BoneDryEngine {
                 last_tel,
                 base_dir,
             )?;
+            if let RuntimeVal::ClipBuilder { actuates, .. } = &mut cur {
+                actuates.extend(waiting);
+            }
             check_cloth(&cur)?;
             drop_left_behind(&marks, &mut cur);
         }
@@ -1703,7 +1711,7 @@ impl BoneDryEngine {
                     fps,
                     looped,
                     mut actuates,
-                    ..
+                    clip,
                 } = input
                 else {
                     return Err("actuate() must follow animate()".into());
@@ -1714,6 +1722,14 @@ impl BoneDryEngine {
                 let jid = rig
                     .joint_id(jname)
                     .ok_or_else(|| format!("actuate(): unknown joint '{jname}'"))?;
+                let kind = match rig.joints[jid.0].kind {
+                    JointKind::Hinge { .. } | JointKind::Slider { .. } => None,
+                    JointKind::Ball { .. } => Some("a ball joint, which turns every way"),
+                    JointKind::Fixed => Some("fixed"),
+                };
+                if let Some(kind) = kind {
+                    return Err(format!("actuate(): joint '{jname}' is {kind}; only a hinge or a slider can be driven"));
+                }
                 let is_slider = matches!(rig.joints[jid.0].kind, JointKind::Slider { .. });
                 let from_raw = f64_kw(&call.args, "from", 0.0)?;
                 let to_raw = get_kw(&call.args, "to")
@@ -1744,7 +1760,7 @@ impl BoneDryEngine {
                     fps,
                     looped,
                     actuates,
-                    clip: None,
+                    clip,
                 })
             }
             "explode" => {
@@ -2293,7 +2309,10 @@ impl BoneDryEngine {
                     return Err("avoid_collisions() must follow animate()/actuate()/clip stage".into());
                 };
 
-                let base_clip = if let Some(c) = clip {
+                let base_clip = if let Some(mut c) = clip {
+                    if !actuates.is_empty() {
+                        apply_actuate(&rig, &mut c, &actuates);
+                    }
                     c
                 } else if !actuates.is_empty() {
                     let mut xpbd_cfg = XpbdConfig::default();
@@ -2495,6 +2514,19 @@ fn check_cloth(val: &RuntimeVal) -> Result<(), String> {
         return Ok(());
     }
     Err(format!("{points} cloth and hair points over {frames:.0} frames: the limit is {MAX_CLOTH_POINTS} in all"))
+}
+
+/// The `actuate()` moves that come before a stage which makes a whole new movement: they are laid over it.
+fn joints_still_to_drive(stage: &str, val: &mut RuntimeVal) -> Vec<ActuateTarget> {
+    let makes_a_movement = matches!(
+        stage,
+        "explode" | "turntable" | "policy_rollout" | "walk_cycle" | "wind_sway" | "ik_track" | "idle_breathe" | "run_cycle"
+            | "swing_attack" | "hit_react" | "jump_arc" | "dodge_roll" | "crouch_walk" | "strafe_pack" | "quadruped_gait"
+    );
+    match val {
+        RuntimeVal::ClipBuilder { actuates, .. } if makes_a_movement => std::mem::take(actuates),
+        _ => Vec::new(),
+    }
 }
 
 /// One number for a list of numbers, to see whether a stage changed it.

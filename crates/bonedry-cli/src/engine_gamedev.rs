@@ -13,13 +13,13 @@ use bonedry_motion::{
     apply_additive_layer_3d, apply_blink_cycle_3d, apply_foot_lock_3d, apply_hitstop_3d,
     apply_jiggle_bone_3d, apply_lip_sync_3d, apply_look_at_3d, apply_motion_polish_3d,
     apply_root_motion_3d, apply_squash_stretch_3d, apply_stepped_3d, apply_two_hand_grip_3d,
-    clean_mocap_3d, compose_pair_scene_3d, generate_actuate, generate_crouch_walk_3d,
+    clean_mocap_3d, compose_pair_scene_3d, generate_crouch_walk_3d,
     generate_dodge_roll_3d, generate_hit_react_3d, generate_idle_breathe_3d, generate_jump_arc_3d,
     generate_quadruped_gait_3d, generate_ragdoll_death_3d, generate_run_cycle_3d,
     generate_strafe_pack_3d, generate_swing_attack_3d, mirror_clip_3d, retarget_clip_3d,
     CleanMocapConfig,
 };
-use bonedry_solve::{simulate_cloth_3d, simulate_grooms_3d, ClothSim3DConfig, XpbdConfig};
+use bonedry_solve::{simulate_cloth_3d, simulate_grooms_3d, ClothSim3DConfig};
 use std::collections::HashMap;
 
 pub(crate) fn is_gamedev_3d_op(name: &str) -> bool {
@@ -257,21 +257,10 @@ impl BoneDryEngine {
                     looped,
                     actuates,
                     mut clip,
-                } = input
+                } = self.finalize_val(input)
                 else {
                     return Err("cloth_sim() must follow a 3D clip stage".into());
                 };
-                if clip.is_none() && !actuates.is_empty() {
-                    clip = Some(Box::new(generate_actuate(
-                        &rig,
-                        name.clone(),
-                        duration,
-                        fps,
-                        looped,
-                        &actuates,
-                        XpbdConfig::default(),
-                    )));
-                }
                 let mut cfg = ClothSim3DConfig::default();
                 if let Some(g) = opt_vec3(get_kw(&call.args, "gravity"))? {
                     cfg.gravity = g;
