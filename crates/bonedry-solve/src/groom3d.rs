@@ -69,26 +69,33 @@ fn solve_groom_one(
         })
         .collect();
 
-    let warm_frames = if clip.looped { (nf / 2).max(6) } else { 0 };
+    // Two whole rounds of a looping clip come first, so the hair swings with the body from the first frame kept.
+    let warm_frames = if clip.looped { 2 * (nf - 1) } else { 0 };
     let total_frames = warm_frames + nf;
     let mut guide_frames: Vec<Vec<Vec<Vec3>>> = Vec::with_capacity(nf);
 
+    // A looping clip holds a whole number of gusts.
+    let gust_omega = std::f64::consts::TAU
+        * if clip.looped && clip.duration > 0.0 {
+            (cfg.gust_hz * clip.duration).round().max(1.0) / clip.duration
+        } else {
+            cfg.gust_hz
+        };
     let damp_factor = (-groom.material.damping * h).exp();
     let bend_alpha = groom.material.bend_compliance / (h * h);
 
     for step_fi in 0..total_frames {
         let fi = if clip.looped {
-            // The warm-up ends where the clip starts.
-            (step_fi + nf * (nf - 1) - warm_frames) % (nf - 1).max(1)
+            step_fi % (nf - 1).max(1)
         } else {
-            step_fi.min(nf - 1)
+            step_fi
         };
         let t = clip.times[fi];
         let poses = clip.sample_all_links(rig, t);
         let attach_tf = poses[attach_id.0];
 
         // Gusty wind + slipstream
-        let gust = 1.0 + cfg.gust_amp * (t * std::f64::consts::TAU * cfg.gust_hz).sin();
+        let gust = 1.0 + cfg.gust_amp * (t * gust_omega).sin();
         let wind = cfg.wind * gust;
 
         for _sub in 0..substeps {
@@ -176,8 +183,19 @@ fn solve_groom_one(
     }
 
     if clip.looped && guide_frames.len() >= 2 {
+        // What the rounds have not settled is spread over the clip, so that it ends where it starts.
         let last = guide_frames.len() - 1;
-        guide_frames[last] = guide_frames[0].clone();
+        let (first, end) = (guide_frames[0].clone(), guide_frames[last].clone());
+        for (fi, frame) in guide_frames.iter_mut().enumerate() {
+            let u = fi as f64 / last as f64;
+            let share = u * u * (3.0 - 2.0 * u);
+            for (g, strand) in frame.iter_mut().enumerate() {
+                for (k, p) in strand.iter_mut().enumerate() {
+                    *p -= (end[g][k] - first[g][k]) * share;
+                }
+            }
+        }
+        guide_frames[last] = first;
     }
 
     // Guide-driven clumped interpolation -> dense render strands (deterministic Fibonacci-like spread)

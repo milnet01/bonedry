@@ -169,3 +169,23 @@ fn every_packed_clip_moves_the_exported_cape() {
         }
     }
 }
+
+/// Hair on a looping clip moves over the loop point as it moves anywhere else (BONEDRY-0074).
+#[test]
+fn looped_hair_has_no_hitch_where_the_loop_closes() {
+    for (time, wind) in [(0.6, ""), (1.0, ""), (0.7, " | cloth_sim(wind=(3,1,0))")] {
+        let (_, clip) = clip_3d(&format!(
+            "{HERO}w = hero | animate(name=\"walk\", duration={time}, fps=30, loop=true) | walk_cycle(stride=0.9, speed=1.2){wind}\n"
+        ));
+        let frames = &clip.groom_tracks[0].frames;
+        let n = frames.len() - 1;
+        // The hardest turn of any point at frame k, with the clip going round.
+        let turn = |k: usize| {
+            let (a, b, c) = (&frames[(k + n - 1) % n], &frames[k % n], &frames[(k + 1) % n]);
+            (0..b.len()).map(|i| (a[i] + c[i] - b[i] * 2.0).length()).fold(0.0, f64::max)
+        };
+        let usual = (2..n - 1).map(turn).fold(0.0, f64::max);
+        let seam = turn(0).max(turn(1)).max(turn(n - 1));
+        assert!(seam < 1.15 * usual, "{time} s{wind}: hair turns {seam:.4} m at the seam, at most {usual:.4} m elsewhere");
+    }
+}
