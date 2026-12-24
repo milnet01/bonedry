@@ -107,3 +107,52 @@ fn a_drawing_that_uses_itself_ends() {
     assert!(parse_svg_str(&bomb, &opts).is_err());
     assert!(started.elapsed().as_secs() < 20);
 }
+
+/// Left, top, width and height of each part, in the units of a view 100 high.
+fn boxes(body: &str) -> Vec<[i32; 4]> {
+    read(body).iter().map(|p| {
+        let area = p.mesh.aabb();
+        let (lo, hi) = (p.center_world + area.min, p.center_world + area.max);
+        [lo.x, 1.0 - hi.y, hi.x - lo.x, hi.y - lo.y].map(|v| (v * 100.0).round() as i32)
+    }).collect()
+}
+
+#[test]
+fn a_symbol_fills_the_frame_it_is_given() {
+    let icon = |attrs: &str| format!("<symbol id=\"i\" viewBox=\"0 0 24 24\" {attrs}><rect width=\"24\" height=\"12\"/></symbol>");
+    let used = |attrs: &str, frame: &str| boxes(&format!("{}<use href=\"#i\" {frame}/>", icon(attrs)))[0];
+    assert_eq!(used("", "width=\"48\" height=\"48\""), [0, 0, 48, 24]);
+    assert_eq!(used("", "x=\"10\" y=\"20\" width=\"48\" height=\"48\""), [10, 20, 48, 24]);
+    // Without a size it takes the whole view, and a share is a share of the view.
+    assert_eq!(used("", ""), [0, 0, 100, 50]);
+    assert_eq!(used("", "width=\"50%\" height=\"50%\""), [0, 0, 50, 25]);
+    // It keeps its shape in the middle of a wider frame, unless told not to.
+    assert_eq!(used("", "width=\"72\" height=\"24\""), [24, 0, 24, 12]);
+    assert_eq!(used("preserveAspectRatio=\"xMinYMin\"", "width=\"72\" height=\"24\""), [0, 0, 24, 12]);
+    assert_eq!(used("preserveAspectRatio=\"none\"", "width=\"72\" height=\"24\""), [0, 0, 72, 12]);
+    assert_eq!(boxes("<svg x=\"10\" y=\"20\" width=\"50\" height=\"50\" viewBox=\"5 5 10 10\"><rect x=\"5\" y=\"5\" width=\"5\" height=\"5\"/></svg>"), [[10, 20, 25, 25]]);
+    // A frame of no size shows nothing.
+    assert_eq!(boxes(&format!("{}<use href=\"#i\" width=\"0\" height=\"9\"/><rect {BOX}/>", icon(""))), [[0, 0, 10, 10]]);
+}
+
+#[test]
+fn a_style_sheet_names_shapes_by_kind_id_and_class() {
+    let sheet = "<style>#a{fill:#010000} .b{fill:#020000} rect{fill:#030000} rect.c{fill:#040000} circle.b{fill:#050000} .b.c{fill:#060000} *{fill:#070000} g .b{fill:#080000}</style>";
+    for (attrs, want) in [("id=\"a\" class=\"b\"", 1), ("class=\"b\"", 2), ("", 3), ("class=\"c\"", 4), ("class=\"b c\"", 6), ("id=\"z\"", 3)] {
+        assert_eq!((read(&format!("{sheet}<rect {BOX} {attrs}/>"))[0].mesh.style.fill[0] * 255.0).round(), f32::from(want as u8), "{attrs}");
+    }
+    assert_eq!((read(&format!("{sheet}<polygon points=\"0,0 9,0 0,9\"/>"))[0].mesh.style.fill[0] * 255.0).round(), 7.0);
+}
+
+/// Files made to keep the reader busy are refused, or read, in good time.
+#[test]
+fn a_heavy_style_sheet_or_gradient_does_not_hang() {
+    let started = std::time::Instant::now();
+    let opts = SvgImportOptions::default();
+    let stops = "<stop stop-color=\"#fff\"/>".repeat(20_000);
+    let grads = format!("<svg><linearGradient id=\"g\">{stops}</linearGradient>{}<rect {BOX}/></svg>", "<g fill=\"url(#g)\"/>".repeat(40_000));
+    let _ = parse_svg_str(&grads, &opts);
+    let rules = format!("<svg><style>{}</style>{}</svg>", "rect{x:y}".repeat(50_000), format!("<rect {BOX}/>").repeat(15_000));
+    let _ = parse_svg_str(&rules, &opts);
+    assert!(started.elapsed().as_secs() < 20, "{:?}", started.elapsed());
+}

@@ -7,6 +7,7 @@
 
 use crate::d2::math::Vec2;
 use crate::d2::shape::Mesh2D;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::f64::consts::PI;
 
@@ -286,6 +287,8 @@ fn parse_style_prop<'a>(style: &'a str, key: &str) -> Option<&'a str> {
 #[derive(Clone, Copy)]
 struct Look {
     mat: SvgMat,
+    /// Width and height of the view that a share such as `50%` is a share of, where known.
+    port: Option<[f64; 2]>,
     color: [f32; 4],
     fill: Paint,
     /// `None` while nothing names a stroke.
@@ -386,7 +389,7 @@ fn parse_path_d(d: &str, curve_steps: usize) -> Vec<Vec<Vec2>> {
     let bytes = d.as_bytes();
     let mut i = 0usize;
     let mut cmd = b'M';
-    let mut prev_cmd = 0u8;
+    let mut prev_kind = 0u8;
     let mut cur = Vec2::ZERO;
     let mut start_pt = Vec2::ZERO;
     let mut last_ctrl: Option<Vec2> = None;
@@ -458,188 +461,85 @@ fn parse_path_d(d: &str, curve_steps: usize) -> Vec<Vec<Vec2>> {
             if cmd == b'Z' || cmd == b'z' {
                 cur = start_pt;
                 last_ctrl = None;
-                prev_cmd = cmd;
                 continue;
             }
         }
-        match cmd {
-            b'M' | b'm' => {
-                let (Some(x), Some(y)) = (read_num(&mut i), read_num(&mut i)) else { break };
-                if pts.len() >= 3 {
-                    subpaths.push(std::mem::take(&mut pts));
-                } else {
-                    pts.clear();
+        let from = if cmd.is_ascii_lowercase() { cur } else { Vec2::ZERO };
+        let read = |i: &mut usize, count: usize| -> Option<[f64; 6]> {
+            let mut out = [0.0; 6];
+            for v in &mut out[..count] {
+                *v = read_num(i)?;
+            }
+            Some(out)
+        };
+        // A smooth curve leaves as the curve of its own kind before it came in.
+        let mirrored = |kinds: [u8; 2]| last_ctrl.filter(|_| kinds.contains(&prev_kind)).map_or(cur, |c| cur * 2.0 - c);
+        let kind = cmd.to_ascii_lowercase();
+        let mut ctrl = None;
+        match kind {
+            b'm' | b'l' => {
+                let Some(v) = read(&mut i, 2) else { break };
+                cur = from + Vec2::new(v[0], v[1]);
+                if kind == b'm' {
+                    if pts.len() >= 3 {
+                        subpaths.push(std::mem::take(&mut pts));
+                    } else {
+                        pts.clear();
+                    }
+                    start_pt = cur;
+                    // More points after a move are lines.
+                    cmd = if cmd == b'm' { b'l' } else { b'L' };
                 }
-                cur = if cmd == b'm' { cur + Vec2::new(x, y) } else { Vec2::new(x, y) };
-                start_pt = cur;
                 pts.push(cur);
-                last_ctrl = None;
-                prev_cmd = cmd;
-                cmd = if cmd == b'm' { b'l' } else { b'L' };
             }
-            b'L' | b'l' => {
-                let (Some(x), Some(y)) = (read_num(&mut i), read_num(&mut i)) else { break };
-                cur = if cmd == b'l' { cur + Vec2::new(x, y) } else { Vec2::new(x, y) };
-                pts.push(cur);
-                last_ctrl = None;
-                prev_cmd = cmd;
-            }
-            b'H' | b'h' => {
-                let Some(x) = read_num(&mut i) else { break };
-                cur.x = if cmd == b'h' { cur.x + x } else { x };
-                pts.push(cur);
-                last_ctrl = None;
-                prev_cmd = cmd;
-            }
-            b'V' | b'v' => {
-                let Some(y) = read_num(&mut i) else { break };
-                cur.y = if cmd == b'v' { cur.y + y } else { y };
-                pts.push(cur);
-                last_ctrl = None;
-                prev_cmd = cmd;
-            }
-            b'C' | b'c' => {
-                let (Some(x1), Some(y1), Some(x2), Some(y2), Some(x3), Some(y3)) = (
-                    read_num(&mut i),
-                    read_num(&mut i),
-                    read_num(&mut i),
-                    read_num(&mut i),
-                    read_num(&mut i),
-                    read_num(&mut i),
-                ) else {
-                    break;
-                };
-                let p0 = cur;
-                let (p1, p2, p3) = if cmd == b'c' {
-                    (p0 + Vec2::new(x1, y1), p0 + Vec2::new(x2, y2), p0 + Vec2::new(x3, y3))
+            b'h' | b'v' => {
+                let Some(v) = read(&mut i, 1) else { break };
+                if kind == b'h' {
+                    cur.x = from.x + v[0];
                 } else {
-                    (Vec2::new(x1, y1), Vec2::new(x2, y2), Vec2::new(x3, y3))
-                };
+                    cur.y = from.y + v[0];
+                }
+                pts.push(cur);
+            }
+            b'c' | b's' | b'q' | b't' => {
+                let smooth = matches!(kind, b's' | b't');
+                let cubic = matches!(kind, b'c' | b's');
+                let Some(v) = read(&mut i, 2 + 2 * usize::from(cubic) + 2 * usize::from(!smooth)) else { break };
+                let given = |k: usize| from + Vec2::new(v[2 * k], v[2 * k + 1]);
+                let p0 = cur;
+                let p1 = if !smooth { given(0) } else if cubic { mirrored([b'c', b's']) } else { mirrored([b'q', b't']) };
+                let next = usize::from(!smooth);
+                let p2 = given(next);
+                let p3 = if cubic { given(next + 1) } else { p2 };
                 for s in 1..=steps {
                     let t = (s as f64) / (steps as f64);
                     let u = 1.0 - t;
-                    let pt = p0 * (u * u * u)
-                        + p1 * (3.0 * u * u * t)
-                        + p2 * (3.0 * u * t * t)
-                        + p3 * (t * t * t);
-                    pts.push(pt);
+                    pts.push(if cubic {
+                        p0 * (u * u * u) + p1 * (3.0 * u * u * t) + p2 * (3.0 * u * t * t) + p3 * (t * t * t)
+                    } else {
+                        p0 * (u * u) + p1 * (2.0 * u * t) + p2 * (t * t)
+                    });
                 }
-                last_ctrl = Some(p2);
+                ctrl = Some(if cubic { p2 } else { p1 });
                 cur = p3;
-                prev_cmd = cmd;
             }
-            b'S' | b's' => {
-                let (Some(x2), Some(y2), Some(x3), Some(y3)) = (
-                    read_num(&mut i),
-                    read_num(&mut i),
-                    read_num(&mut i),
-                    read_num(&mut i),
-                ) else {
-                    break;
-                };
-                let p0 = cur;
-                let p1 = if matches!(prev_cmd, b'C' | b'c' | b'S' | b's') {
-                    last_ctrl.map(|c| p0 * 2.0 - c).unwrap_or(p0)
-                } else {
-                    p0
-                };
-                let (p2, p3) = if cmd == b's' {
-                    (p0 + Vec2::new(x2, y2), p0 + Vec2::new(x3, y3))
-                } else {
-                    (Vec2::new(x2, y2), Vec2::new(x3, y3))
-                };
-                for s in 1..=steps {
-                    let t = (s as f64) / (steps as f64);
-                    let u = 1.0 - t;
-                    let pt = p0 * (u * u * u)
-                        + p1 * (3.0 * u * u * t)
-                        + p2 * (3.0 * u * t * t)
-                        + p3 * (t * t * t);
-                    pts.push(pt);
-                }
-                last_ctrl = Some(p2);
-                cur = p3;
-                prev_cmd = cmd;
-            }
-            b'Q' | b'q' => {
-                let (Some(x1), Some(y1), Some(x2), Some(y2)) = (
-                    read_num(&mut i),
-                    read_num(&mut i),
-                    read_num(&mut i),
-                    read_num(&mut i),
-                ) else {
-                    break;
-                };
-                let p0 = cur;
-                let (p1, p2) = if cmd == b'q' {
-                    (p0 + Vec2::new(x1, y1), p0 + Vec2::new(x2, y2))
-                } else {
-                    (Vec2::new(x1, y1), Vec2::new(x2, y2))
-                };
-                for s in 1..=steps {
-                    let t = (s as f64) / (steps as f64);
-                    let u = 1.0 - t;
-                    let pt = p0 * (u * u) + p1 * (2.0 * u * t) + p2 * (t * t);
-                    pts.push(pt);
-                }
-                last_ctrl = Some(p1);
-                cur = p2;
-                prev_cmd = cmd;
-            }
-            b'T' | b't' => {
-                let (Some(x2), Some(y2)) = (read_num(&mut i), read_num(&mut i)) else {
-                    break;
-                };
-                let p0 = cur;
-                let p1 = if matches!(prev_cmd, b'Q' | b'q' | b'T' | b't') {
-                    last_ctrl.map(|c| p0 * 2.0 - c).unwrap_or(p0)
-                } else {
-                    p0
-                };
-                let p2 = if cmd == b't' {
-                    p0 + Vec2::new(x2, y2)
-                } else {
-                    Vec2::new(x2, y2)
-                };
-                for s in 1..=steps {
-                    let t = (s as f64) / (steps as f64);
-                    let u = 1.0 - t;
-                    let pt = p0 * (u * u) + p1 * (2.0 * u * t) + p2 * (t * t);
-                    pts.push(pt);
-                }
-                last_ctrl = Some(p1);
-                cur = p2;
-                prev_cmd = cmd;
-            }
-            b'A' | b'a' => {
-                let (Some(rx), Some(ry), Some(rot), Some(large_arc), Some(sweep), Some(x), Some(y)) = (
-                    read_num(&mut i),
-                    read_num(&mut i),
-                    read_num(&mut i),
-                    read_flag(&mut i),
-                    read_flag(&mut i),
-                    read_num(&mut i),
-                    read_num(&mut i),
-                ) else {
-                    break;
-                };
-                let p1 = if cmd == b'a' {
-                    cur + Vec2::new(x, y)
-                } else {
-                    Vec2::new(x, y)
-                };
-                sample_svg_arc(cur, p1, rx, ry, rot, large_arc, sweep, steps, &mut pts);
-                last_ctrl = None;
+            b'a' => {
+                let Some(r) = read(&mut i, 3) else { break };
+                let (Some(large_arc), Some(sweep), Some(v)) = (read_flag(&mut i), read_flag(&mut i), read(&mut i, 2)) else { break };
+                let p1 = from + Vec2::new(v[0], v[1]);
+                sample_svg_arc(cur, p1, r[0], r[1], r[2], large_arc, sweep, steps, &mut pts);
                 cur = p1;
-                prev_cmd = cmd;
             }
             _ => {
                 // Skip unknown command token safely
                 if read_num(&mut i).is_none() {
                     i += 1;
                 }
+                continue;
             }
         }
+        last_ctrl = ctrl;
+        prev_kind = kind;
     }
     if pts.len() >= 3 {
         subpaths.push(pts);
@@ -649,52 +549,26 @@ fn parse_path_d(d: &str, curve_steps: usize) -> Vec<Vec<Vec2>> {
 
 /// The outlines of a shape, in its own units; empty for any other element.
 fn outlines(tag_name: &str, tag_body: &str, curve_steps: usize) -> Vec<Vec<Vec2>> {
+    let num = |key: &str| parse_attr(tag_body, key).and_then(|s| parse_f64_list(s).first().copied()).unwrap_or(0.0);
     match tag_name {
         "rect" => {
-            let x = parse_attr(tag_body, "x").and_then(|s| parse_f64_list(s).first().copied()).unwrap_or(0.0);
-            let y = parse_attr(tag_body, "y").and_then(|s| parse_f64_list(s).first().copied()).unwrap_or(0.0);
-            let w = parse_attr(tag_body, "width").and_then(|s| parse_f64_list(s).first().copied()).unwrap_or(0.0);
-            let h = parse_attr(tag_body, "height").and_then(|s| parse_f64_list(s).first().copied()).unwrap_or(0.0);
+            let (x, y, w, h) = (num("x"), num("y"), num("width"), num("height"));
             if w > 0.0 && h > 0.0 {
-                vec![vec![
-                    Vec2::new(x, y),
-                    Vec2::new(x + w, y),
-                    Vec2::new(x + w, y + h),
-                    Vec2::new(x, y + h),
-                ]]
+                vec![vec![Vec2::new(x, y), Vec2::new(x + w, y), Vec2::new(x + w, y + h), Vec2::new(x, y + h)]]
             } else {
                 Vec::new()
             }
         }
-        "circle" => {
-            let cx = parse_attr(tag_body, "cx").and_then(|s| parse_f64_list(s).first().copied()).unwrap_or(0.0);
-            let cy = parse_attr(tag_body, "cy").and_then(|s| parse_f64_list(s).first().copied()).unwrap_or(0.0);
-            let r = parse_attr(tag_body, "r").and_then(|s| parse_f64_list(s).first().copied()).unwrap_or(0.0);
-            if r > 0.0 {
-                let segs = 24usize;
-                vec![(0..segs)
-                    .map(|k| {
-                        let a = 2.0 * PI * (k as f64) / (segs as f64);
-                        Vec2::new(cx + r * a.cos(), cy + r * a.sin())
-                    })
-                    .collect()]
-            } else {
-                Vec::new()
-            }
-        }
-        "ellipse" => {
-            let cx = parse_attr(tag_body, "cx").and_then(|s| parse_f64_list(s).first().copied()).unwrap_or(0.0);
-            let cy = parse_attr(tag_body, "cy").and_then(|s| parse_f64_list(s).first().copied()).unwrap_or(0.0);
-            let rx = parse_attr(tag_body, "rx").and_then(|s| parse_f64_list(s).first().copied()).unwrap_or(0.0);
-            let ry = parse_attr(tag_body, "ry").and_then(|s| parse_f64_list(s).first().copied()).unwrap_or(0.0);
+        "circle" | "ellipse" => {
+            let (cx, cy) = (num("cx"), num("cy"));
+            let (rx, ry) = if tag_name == "circle" { (num("r"), num("r")) } else { (num("rx"), num("ry")) };
             if rx > 0.0 && ry > 0.0 {
                 let segs = 24usize;
-                vec![(0..segs)
-                    .map(|k| {
-                        let a = 2.0 * PI * (k as f64) / (segs as f64);
-                        Vec2::new(cx + rx * a.cos(), cy + ry * a.sin())
-                    })
-                    .collect()]
+                let at = |k: usize| {
+                    let a = 2.0 * PI * (k as f64) / (segs as f64);
+                    Vec2::new(cx + rx * a.cos(), cy + ry * a.sin())
+                };
+                vec![(0..segs).map(at).collect()]
             } else {
                 Vec::new()
             }
@@ -782,11 +656,26 @@ const MAX_SVG_SHAPES: usize = 20_000;
 /// The most tags that may be read again through `<use>`: a few lines can ask for billions.
 const MAX_REUSED_TAGS: usize = 1_000_000;
 
+/// The most rules and gradient stops that may be looked at.
+const MAX_STYLE_WORK: usize = 100_000_000;
+
+/// A rule of a style sheet, by one of its selectors.
+#[derive(Clone, Copy)]
+struct Rule<'a> {
+    /// How many ids, classes and elements the selector names. The stronger rule wins, then the later one.
+    strength: [usize; 3],
+    selector: &'a str,
+    decls: &'a str,
+}
+
 struct Reader<'a> {
     src: &'a str,
     opts: &'a SvgImportOptions,
-    /// Each `.class` of the style sheets with its declarations.
-    classes: Vec<(&'a str, &'a str)>,
+    rules: Vec<Rule<'a>>,
+    /// The last tag asked about, with the rules for it.
+    matched: RefCell<(&'a str, Vec<Rule<'a>>)>,
+    /// Rules and gradient stops looked at.
+    work: Cell<usize>,
     /// Where the tag with each id starts.
     ids: HashMap<&'a str, usize>,
     /// Left, top and height of the view, once known.
@@ -803,15 +692,20 @@ struct Reader<'a> {
 }
 
 impl<'a> Reader<'a> {
-    /// A property of an element: its own style, then its classes, then its attribute.
+    /// A property of an element: its own style, then the style sheets, then its attribute.
     fn prop(&self, tag: &'a str, key: &str) -> Option<&'a str> {
         let own = parse_attr(tag, "style").and_then(|s| parse_style_prop(s, key));
-        let class = || {
-            let names = parse_attr(tag, "class")?;
-            let has = |c: &str| names.split_whitespace().any(|n| n == c);
-            self.classes.iter().rev().filter(|(c, _)| has(c)).find_map(|(_, decls)| parse_style_prop(decls, key))
+        let sheet = || {
+            let mut matched = self.matched.borrow_mut();
+            if !std::ptr::eq(matched.0, tag) {
+                *matched = (tag, self.rules.iter().filter(|r| applies(r.selector, tag)).copied().collect());
+                self.work.set(self.work.get() + self.rules.len());
+            }
+            self.work.set(self.work.get() + matched.1.len());
+            let said = matched.1.iter().filter_map(|r| Some((r.strength, parse_style_prop(r.decls, key)?)));
+            said.max_by_key(|s| s.0).map(|s| s.1)
         };
-        let v = own.or_else(class).or_else(|| parse_attr(tag, key))?;
+        let v = own.or_else(sheet).or_else(|| parse_attr(tag, key))?;
         let v = v.trim();
         Some(v.strip_suffix("!important").map_or(v, str::trim_end)).filter(|v| *v != "inherit" && !v.is_empty())
     }
@@ -855,6 +749,8 @@ impl<'a> Reader<'a> {
         let (mut at, mut sum, mut n) = (tag.end, [0.0f32; 4], 0.0f32);
         while let Some(t) = next_tag(self.src, at).filter(|t| t.end <= stop_at) {
             at = t.end;
+            // A stop takes as long to read as many rules.
+            self.work.set(self.work.get() + 20);
             if t.name == "stop" && !t.closing {
                 let mut c = self.prop(t.body, "stop-color").and_then(parse_color).unwrap_or([0.0, 0.0, 0.0, 1.0]);
                 c[3] *= self.prop(t.body, "stop-opacity").and_then(parse_share).unwrap_or(1.0) as f32;
@@ -873,6 +769,7 @@ impl<'a> Reader<'a> {
         let paint = |key: &str| self.prop(tag, key).and_then(|v| self.paint(v, color));
         let share = |key: &str| self.prop(tag, key).and_then(parse_share).map(|v| v.clamp(0.0, 1.0));
         Look {
+            port: held.port,
             mat: held.mat.mul(parse_attr(tag, "transform").map_or(SvgMat::IDENTITY, parse_svg_transform)),
             color,
             fill: paint("fill").unwrap_or(held.fill),
@@ -885,8 +782,35 @@ impl<'a> Reader<'a> {
         }
     }
 
-    /// Read what is drawn from `at` to `end`. `used` says the first element is there for a `<use>`.
-    fn walk(&mut self, mut at: usize, end: usize, held: Look, depth: usize, mut used: bool) -> Result<(), String> {
+    /// The look inside a `<svg>` or a `<symbol>`: its view is fitted into its frame, whose size a `<use>` may set.
+    /// `None` for a frame of no size, which shows nothing.
+    fn framed(&self, tag: &'a str, used: Option<&'a str>, look: Look) -> Option<Look> {
+        let whole = |k: usize| look.port.map(|p| p[k]);
+        let size = |key: &str, k: usize| length(used.and_then(|u| self.prop(u, key)).or_else(|| self.prop(tag, key)), whole(k));
+        let (w, h) = (size("width", 0), size("height", 1));
+        if [w, h].iter().flatten().any(|v| *v <= 0.0) {
+            return None;
+        }
+        let at = |key: &str, k: usize| length(self.prop(tag, key).or(Some("0")), whole(k)).unwrap_or(0.0);
+        let mut mat = look.mat.mul(SvgMat([1.0, 0.0, 0.0, 1.0, at("x", 0), at("y", 1)]));
+        let mut port = w.zip(h).map(|(w, h)| [w, h]);
+        if let (Some([w, h]), Some([left, top, vw, vh])) = (port, view_box(tag)) {
+            let fit = parse_attr(tag, "preserveAspectRatio").unwrap_or("");
+            let (sx, sy) = (w / vw, h / vh);
+            let (sx, sy) = match fit {
+                f if f.contains("none") => (sx, sy),
+                f if f.contains("slice") => (sx.max(sy), sx.max(sy)),
+                _ => (sx.min(sy), sx.min(sy)),
+            };
+            let start = |least: &str, most: &str, room: f64| room * if fit.contains(least) { 0.0 } else if fit.contains(most) { 1.0 } else { 0.5 };
+            mat = mat.mul(SvgMat([sx, 0.0, 0.0, sy, start("xMin", "xMax", w - sx * vw) - sx * left, start("YMin", "YMax", h - sy * vh) - sy * top]));
+            port = Some([vw, vh]);
+        }
+        Some(Look { mat, port, ..look })
+    }
+
+    /// Read what is drawn from `at` to `end`. `used` is the `<use>` that the first element is there for.
+    fn walk(&mut self, mut at: usize, end: usize, held: Look, depth: usize, mut used: Option<&'a str>) -> Result<(), String> {
         let mut inside: Vec<(&'a str, Look)> = Vec::new();
         while let Some(tag) = next_tag(self.src, at).filter(|t| t.end <= end) {
             at = tag.end;
@@ -894,25 +818,36 @@ impl<'a> Reader<'a> {
             if self.reused > MAX_REUSED_TAGS {
                 return Err("SVG document uses its symbols too often".into());
             }
+            if self.work.get() > MAX_STYLE_WORK {
+                return Err("SVG document has too many style rules for its shapes".into());
+            }
             if tag.closing {
                 if let Some(k) = inside.iter().rposition(|(n, _)| *n == tag.name) {
                     inside.truncate(k);
                 }
                 continue;
             }
-            let hidden = NOT_DRAWN.contains(&format!(" {} ", tag.name)) && !(used && tag.name == "symbol");
-            used = false;
+            let hidden = NOT_DRAWN.contains(&format!(" {} ", tag.name)) && !(used.is_some() && tag.name == "symbol");
+            let user = used.take();
             if hidden || self.prop(tag.body, "display") == Some("none") {
                 at = self.stop(&tag);
                 continue;
             }
-            let look = self.look(tag.body, inside.last().map_or(&held, |(_, l)| l));
+            let mut look = self.look(tag.body, inside.last().map_or(&held, |(_, l)| l));
             match tag.name {
                 "svg" | "g" | "a" | "switch" | "symbol" => {
                     if tag.name == "svg" && self.view.is_none() {
                         let nums = parse_attr(tag.body, "viewBox").map(parse_f64_list).filter(|n| n.len() >= 4);
                         let height = || parse_attr(tag.body, "height").and_then(|h| parse_f64_list(h).first().copied());
-                        self.view = nums.map(|n| (n[0], n[1], n[3])).or_else(|| height().map(|h| (0.0, 0.0, h)));
+                        self.view = nums.map(|n| (n[0], n[1], n[3])).or_else(|| Some((0.0, 0.0, height().unwrap_or(0.0))));
+                        let side = |key: &str| length(Some(parse_attr(tag.body, key)?), None);
+                        look.port = view_box(tag.body).map(|v| [v[2], v[3]]).or_else(|| Some([side("width")?, side("height")?]));
+                    } else if matches!(tag.name, "svg" | "symbol") {
+                        let Some(inner) = self.framed(tag.body, user, look) else {
+                            at = self.stop(&tag);
+                            continue;
+                        };
+                        look = inner;
                     }
                     if !tag.self_closing {
                         inside.push((tag.name, look));
@@ -926,7 +861,7 @@ impl<'a> Reader<'a> {
                     // One that uses itself stops here.
                     if depth < 16 {
                         let stop = self.stop(&target);
-                        self.walk(start, stop, Look { mat, ..look }, depth + 1, true)?;
+                        self.walk(start, stop, Look { mat, ..look }, depth + 1, Some(tag.body))?;
                     }
                 }
                 _ => self.shape(&tag, &look)?,
@@ -1011,14 +946,50 @@ impl<'a> Reader<'a> {
     }
 }
 
+/// A length such as `24`, `24px` or `50%`, or the whole where none is given.
+fn length(value: Option<&str>, whole: Option<f64>) -> Option<f64> {
+    let Some((v, n)) = value.and_then(|v| Some((v, *parse_f64_list(v).first()?))) else { return whole };
+    if v.trim_end().ends_with('%') { whole.map(|w| w * n / 100.0) } else { Some(n) }
+}
+
+/// Left, top, width and height of an element's own view.
+fn view_box(tag: &str) -> Option<[f64; 4]> {
+    let v = parse_f64_list(parse_attr(tag, "viewBox")?);
+    (v.len() >= 4 && v[2] > 0.0 && v[3] > 0.0).then(|| [v[0], v[1], v[2], v[3]])
+}
+
 /// The id a `<use>` or a gradient points to.
 fn target_id(tag: &str) -> Option<&str> {
     parse_attr(tag, "href").or_else(|| parse_attr(tag, "xlink:href"))?.trim().strip_prefix('#')
 }
 
-/// The `.class { ... }` rules of the document's style sheets.
-fn style_classes(src: &str) -> Vec<(&str, &str)> {
-    let mut classes = Vec::new();
+/// How strong a selector is: its ids, then its classes, then its element. `None` for one that is not read, such as a
+/// shape inside another.
+fn strength(selector: &str) -> Option<[usize; 3]> {
+    let read = |c: char| c.is_alphanumeric() || matches!(c, '-' | '_' | '.' | '#' | '*');
+    let count = |c: char| selector.matches(c).count();
+    (!selector.is_empty() && selector.chars().all(read))
+        .then(|| [count('#'), count('.'), usize::from(!selector.starts_with(['.', '#', '*']))])
+}
+
+/// True when a selector such as `rect`, `.a`, `#b` or `rect.a.c` names this element.
+fn applies(selector: &str, tag: &str) -> bool {
+    // What stands before a name says what it names: nothing for an element.
+    let mut mark = ' ';
+    selector.split_inclusive(['.', '#']).all(|part| {
+        let name = part.trim_end_matches(['.', '#']);
+        let before = std::mem::replace(&mut mark, if part.ends_with('#') { '#' } else { '.' });
+        match before {
+            ' ' => name.is_empty() || name == "*" || tag.split_whitespace().next() == Some(name),
+            '#' => parse_attr(tag, "id") == Some(name),
+            _ => parse_attr(tag, "class").is_some_and(|c| c.split_whitespace().any(|n| n == name)),
+        }
+    })
+}
+
+/// The rules of the document's style sheets.
+fn style_rules(src: &str) -> Vec<Rule<'_>> {
+    let mut rules = Vec::new();
     let mut at = 0;
     while let Some(tag) = next_tag(src, at) {
         at = tag.end;
@@ -1030,11 +1001,11 @@ fn style_classes(src: &str) -> Vec<(&str, &str)> {
             let Some((names, decls)) = rule.split_once('{') else { continue };
             // What stands before the last comment, CDATA opening or at-rule is no selector.
             let names = names.rsplit(['/', '[', ';']).next().unwrap_or(names);
-            classes.extend(names.split(',').filter_map(|n| n.trim().strip_prefix('.')).map(|n| (n, decls)));
+            rules.extend(names.split(',').map(str::trim).filter_map(|selector| Some(Rule { strength: strength(selector)?, selector, decls })));
         }
         at = end;
     }
-    classes
+    rules
 }
 
 /// Parse an SVG document into named BoneDry 2D `SvgPart`s in canonical Y-up meters, with what a viewer shows:
@@ -1054,7 +1025,9 @@ pub fn parse_svg_str(svg: &str, opts: &SvgImportOptions) -> Result<Vec<SvgPart>,
     let mut reader = Reader {
         src: svg,
         opts,
-        classes: style_classes(svg),
+        rules: style_rules(svg),
+        matched: RefCell::default(),
+        work: Cell::new(0),
         ids,
         view: None,
         parts: Vec::new(),
@@ -1067,6 +1040,7 @@ pub fn parse_svg_str(svg: &str, opts: &SvgImportOptions) -> Result<Vec<SvgPart>,
     let black = [0.0, 0.0, 0.0, 1.0];
     let start = Look {
         mat: SvgMat::IDENTITY,
+        port: None,
         color: black,
         fill: Some(black),
         stroke: None,
@@ -1076,7 +1050,7 @@ pub fn parse_svg_str(svg: &str, opts: &SvgImportOptions) -> Result<Vec<SvgPart>,
         opacity: 1.0,
         visible: true,
     };
-    reader.walk(0, svg.len(), start, 0, false)?;
+    reader.walk(0, svg.len(), start, 0, None)?;
     if reader.parts.is_empty() {
         return Err("SVG document contained no valid closed 2D vector shapes".into());
     }
