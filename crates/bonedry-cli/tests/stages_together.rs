@@ -430,6 +430,117 @@ fn a_loose_chain_on_a_mirrored_figure_swings_the_mirrored_way() {
     assert!(gap < 0.01, "a bone is {gap:.3} m from its mirrored place");
 }
 
+/// A pair of geared wheels, and an arm with a hand that has nothing to do with them.
+const GEARS_AND_ARM_2D: &str = r#"r = assembly_2d() | part_rect("base", size=(1,0.1)) | part_circle("w1", radius=0.1, at=(-0.4,0.2)) | part_circle("w2", radius=0.1, at=(-0.2,0.2)) | part_rect("arm", size=(0.3,0.04), at=(0.45,0.2)) | part_rect("hand", size=(0.1,0.04), at=(0.65,0.2))
+  | rig_2d(root="base") | joint("j_drive", parent="base", child="w1", at=(-0.4,0.2)) | joint("j_slave", parent="base", child="w2", at=(-0.2,0.2)) | gear_couple("g", master="j_drive", slave="j_slave", ratio=-1) | joint("j_arm", parent="base", child="arm", at=(0.3,0.2)) | joint("j_hand", parent="arm", child="hand", at=(0.6,0.2))
+"#;
+
+const GEARS_AND_ARM: &str = r#"r = assembly() | part_box("base", size=(1,0.1,0.1)) | part_box("w1", size=(0.1,0.1,0.1), at=(-0.4,0,0.2)) | part_box("w2", size=(0.1,0.1,0.1), at=(-0.2,0,0.2)) | part_box("arm", size=(0.3,0.04,0.04), at=(0.45,0,0.2)) | part_box("hand", size=(0.1,0.04,0.04), at=(0.65,0,0.2))
+  | rig_from_parts(root="base") | joint("j_drive", parent="base", child="w1", anchor=(-0.4,0,0.2), axis=(0,1,0)) | joint("j_slave", parent="base", child="w2", anchor=(-0.2,0,0.2), axis=(0,1,0)) | gear_couple("g", master="j_drive", slave="j_slave", ratio=-1) | joint("j_arm", parent="base", child="arm", anchor=(0.3,0,0.2), axis=(0,1,0)) | joint("j_hand", parent="arm", child="hand", anchor=(0.6,0,0.2), axis=(0,1,0))
+"#;
+
+#[test]
+fn a_motor_leaves_the_limbs_of_other_machines_alone() {
+    let start = "r | animate(name=\"c\", duration=1, fps=20, loop=false)";
+    let drive = "actuate(\"j_drive\", to=100)";
+    let part = |rig: &Rig2D, c: &Clip2D, name: &str| c.link_tracks[rig.link_id(name).unwrap().0].clone();
+    for stages in ["keyframe(time=1, link=\"hand\", angle=45)", "keyframe(time=1, link=\"hand\", angle=45) | event(\"x\", at=0.1)", "secondary_chain(bones=[\"hand\"], wind=(3,0))", "stepped(5)"] {
+        let of = |tail: &str| flat(&format!("{GEARS_AND_ARM_2D}c = {start} | actuate(\"j_arm\", to=90) | {stages}{tail}\n"));
+        let ((rig, before), (_, after)) = (of(""), of(&format!(" | {drive}")));
+        for name in ["arm", "hand"] {
+            let (a, b) = (part(&rig, &before, name), part(&rig, &after, name));
+            let gap = a.positions.iter().zip(&b.positions).map(|(p, q)| p.distance(*q)).chain(a.angles.iter().zip(&b.angles).map(|(p, q)| (p - q).abs())).fold(0.0, f64::max);
+            assert!(gap < 1e-6, "2D, {stages}: the {name} is {gap:.3} off its place");
+        }
+        let slave = part(&rig, &after, "w2").angles;
+        assert!((slave[20] + 100f64.to_radians()).abs() < 0.02, "2D, {stages}: the slave turns {}", slave[20].to_degrees());
+    }
+    for stages in ["secondary_chain(bones=[\"hand\"], halflife=0.2)", "stepped(5)"] {
+        let of = |tail: &str| solid(&format!("{GEARS_AND_ARM}c = {start} | actuate(\"j_arm\", to=90) | {stages}{tail}\n"));
+        let ((rig, before), (_, after)) = (of(""), of(&format!(" | {drive}")));
+        for name in ["arm", "hand"] {
+            let l = rig.link_id(name).unwrap().0;
+            let (a, b) = (&before.link_tracks[l], &after.link_tracks[l]);
+            let gap = a.positions.iter().zip(&b.positions).map(|(p, q)| (*p - *q).length()).chain(a.rotations.iter().zip(&b.rotations).map(|(p, q)| p.angle_between(*q))).fold(0.0, f64::max);
+            assert!(gap < 1e-6, "{stages}: the {name} is {gap:.3} off its place");
+        }
+    }
+}
+
+/// The drive of one motor of a machine poses the whole machine again, and what is keyed on it stays keyed.
+#[test]
+fn a_keyframe_on_a_closed_machine_outlasts_its_next_motor() {
+    let flag = FIVE_BAR_2D.replace(" | rig_2d(", " | part_rect(\"flag\", size=(0.02,0.1), at=(-0.1,0.45)) | rig_2d(").trim_end().to_string() + " | joint(\"j_flag\", parent=\"k1\", child=\"flag\", at=(-0.1,0.4))\n";
+    let start = "r | animate(name=\"c\", duration=1, fps=10, loop=false) | actuate(\"m1\", to=25)";
+    let key = "keyframe(time=1, link=\"flag\", angle=140)";
+    let (_, whole) = flat(&format!("{flag}c = {start} | actuate(\"m2\", to=15) | {key}\n"));
+    let (_, steps) = flat(&format!("{flag}c = {start} | {key}\nd = c | actuate(\"m2\", to=15)\n"));
+    let gap = apart_2d(&whole, &steps);
+    assert!(gap < 3e-3, "a part is {gap:.4} m from its place");
+}
+
+#[test]
+fn the_motors_of_a_closed_machine_stay_put_in_a_pack() {
+    let start = "r | animate(name=\"c\", duration=1, fps=10, loop=false)";
+    let clips = format!("a = {start} | actuate(\"m1\", to=25)\nb = {start} | actuate(\"m1\", to=10)\n");
+    for (pack, first, second) in [("a | pack_clips([\"b\"])", 25, 10), ("pack_clips([\"b\", \"a\"])", 10, 25), ("a | pack_clips([\"b\"]) | event(\"x\", at=0.1)", 25, 10)] {
+        let alone = |to: i32| format!("{start} | actuate(\"m1\", to={to}) | actuate(\"m2\", to=15)\n");
+        let (rig, c) = solid(&format!("{FIVE_BAR}{clips}c = {pack} | actuate(\"m2\", to=15)\n"));
+        for (clip, to) in c.all_clips().into_iter().zip([first, second]) {
+            let gap = apart(&rig, clip, &solid(&format!("{FIVE_BAR}c = {}", alone(to))).1);
+            assert!(gap < 1e-3, "{pack}: a bar is {gap:.3} m from its place");
+        }
+        let (_, c) = flat(&format!("{FIVE_BAR_2D}{clips}c = {pack} | actuate(\"m2\", to=15)\n"));
+        for (clip, to) in c.all_clips().into_iter().zip([first, second]) {
+            let gap = apart_2d(clip, &flat(&format!("{FIVE_BAR_2D}c = {}", alone(to))).1);
+            assert!(gap < 1e-3, "2D, {pack}: a bar is {gap:.3} m from its place");
+        }
+    }
+    // One clip into the next: the first motor stands where the clips have it.
+    let (rig, c) = solid(&format!("{FIVE_BAR}{clips}c = transition(\"a\", \"b\") | actuate(\"m2\", to=15)\n"));
+    let bar = rig.joints[rig.joint_id("m1").unwrap().0].child;
+    let turned = c.sample_link_pose(bar, 1.0).unwrap().rot.angle_between(rig.links[bar.0].rest_world.rot).to_degrees();
+    assert!((turned - 25.0).abs() < 1.0, "in a transition the first motor stands at {turned:.1} degrees");
+}
+
+#[test]
+fn the_motors_of_a_mirrored_machine_stay_put() {
+    let start = "r | animate(name=\"c\", duration=1, fps=10, loop=false)";
+    // The five bars in the plane of the mirror's left and right, with sides in their names.
+    let sided = r#"r = assembly() | part_box("base", size=(0.05,0.5,0.02)) | part_box("c_L", size=(0.02,0.02,0.3), at=(0,0.2,0.15)) | part_box("c_R", size=(0.02,0.02,0.3), at=(0,-0.2,0.15)) | part_box("k_L", size=(0.02,0.2,0.02), at=(0,0.1,0.4)) | part_box("k_R", size=(0.02,0.2,0.02), at=(0,-0.1,0.4))
+  | rig_from_parts(root="base") | joint("m_L", parent="base", child="c_L", anchor=(0,0.2,0), axis=(1,0,0)) | joint("m_R", parent="base", child="c_R", anchor=(0,-0.2,0), axis=(1,0,0)) | joint("e_L", parent="c_L", child="k_L", anchor=(0,0.2,0.3), axis=(1,0,0)) | joint("e_R", parent="c_R", child="k_R", anchor=(0,-0.2,0.3), axis=(1,0,0)) | loop_connect("top", a="k_L", b="k_R", at=(0,0,0.5))
+"#;
+    let (rig, whole) = solid(&format!("{sided}c = {start} | actuate(\"m_L\", to=25) | actuate(\"m_R\", to=15) | mirror_clip()\n"));
+    let (_, steps) = solid(&format!("{sided}c = {start} | actuate(\"m_L\", to=25) | mirror_clip() | actuate(\"m_L\", to=-15)\n"));
+    let gap = apart(&rig, &whole, &steps);
+    assert!(gap < 1e-3, "a bar is {gap:.3} m from its place");
+    let (_, whole) = flat(&format!("{FIVE_BAR_2D}c = {start} | actuate(\"m1\", to=25) | actuate(\"m2\", to=15) | mirror_clip()\n"));
+    let (_, steps) = flat(&format!("{FIVE_BAR_2D}c = {start} | actuate(\"m1\", to=25) | mirror_clip() | actuate(\"m2\", to=15)\n"));
+    let gap = apart_2d(&whole, &steps);
+    assert!(gap < 1e-3, "2D: a bar is {gap:.3} m from its place");
+}
+
+/// A gear counts the whole turns of a motor, also of one that a later drive holds where it is.
+#[test]
+fn a_held_motor_does_not_turn_its_gear_over() {
+    let geared = |rig: &str, crank: &str, joint: &str| rig.replacen(" | part_", &format!(" | {crank} | part_"), 1).trim_end().to_string() + " | " + joint + " | gear_couple(\"g\", master=\"m0\", slave=\"m1\", ratio=0.1)\n";
+    let solid_rig = geared(FIVE_BAR, "part_box(\"w0\", size=(0.1,0.02,0.1), at=(0,0,0.1))", "joint(\"m0\", parent=\"base\", child=\"w0\", anchor=(0,0,0.1), axis=(0,1,0))");
+    let flat_rig = geared(FIVE_BAR_2D, "part_circle(\"w0\", radius=0.05, at=(0,0.1))", "joint(\"m0\", parent=\"base\", child=\"w0\", at=(0,0.1))");
+    for turn in ["from=0, to=300", "from=90, to=400"] {
+        let start = format!("c = r | animate(name=\"c\", duration=1, fps=20, loop=false) | actuate(\"m0\", {turn})");
+        let steps = |rig: &str| format!("{rig}{start}\nd = c | actuate(\"m2\", to=15)\n");
+        let whole = |rig: &str| format!("{rig}{start} | actuate(\"m2\", to=15)\n");
+        // The torque of the motor, which a jump by a whole turn drives up.
+        let torque = |all: &[(String, f64)]| all.iter().filter(|(name, _)| name == "m0").map(|t| t.1).fold(0.0, f64::max);
+        let ((rig, a), (_, b)) = (solid(&whole(&solid_rig)), solid(&steps(&solid_rig)));
+        let (gap, effort) = (apart(&rig, &a, &b), torque(&b.peak_joint_torques) / torque(&a.peak_joint_torques));
+        assert!(gap < 1e-3 && effort < 1.1, "{turn}: a bar is {gap:.3} m from its place, at {effort:.1} times the torque");
+        let (a, b) = (flat(&whole(&flat_rig)).1, flat(&steps(&flat_rig)).1);
+        let (gap, effort) = (apart_2d(&a, &b), torque(&b.peak_joint_torques) / torque(&a.peak_joint_torques));
+        assert!(gap < 1e-3 && effort < 1.1, "2D, {turn}: a bar is {gap:.3} m from its place, at {effort:.1} times the torque");
+    }
+}
+
 #[test]
 fn a_cape_moves_again_once_the_held_poses_are_smoothed() {
     let of = |stages: &str| solid(&format!("{HERO}c = {WALK} | cloth_sim(wind=(3,0,0)) | stepped(10) | {stages}\n"));

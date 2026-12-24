@@ -336,14 +336,8 @@ impl JointLimits {
         let (a1, a2) = (parent.rot.rotate_vec3(j.axis_parent), child.rot.rotate_vec3(j.axis_child));
         let mut out = Vec::new();
         if let Some(range) = self.single {
-            let value = if matches!(j.kind, JointKind::Slider { .. }) {
-                (child.transform_point(j.anchor_child) - parent.transform_point(j.anchor_parent)).dot(a1)
-            } else {
-                let flat = |v: Vec3| (v - a1 * v.dot(a1)).normalize_or_zero();
-                let (r1, r2) = (flat(parent.rot.rotate_vec3(j.ref_parent)), flat(child.rot.rotate_vec3(j.ref_child)));
-                same_turn_near(r1.cross(r2).dot(a1).atan2(r1.dot(r2)), range)
-            };
-            out.push(("value", value, range));
+            let value = j.value_at(parent, child);
+            out.push(("value", if matches!(j.kind, JointKind::Slider { .. }) { value } else { same_turn_near(value, range) }, range));
         }
         if let Some((swing, twist)) = self.ball {
             if let Some(widest) = swing {

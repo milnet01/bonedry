@@ -404,6 +404,7 @@ pub fn mirror_clip_2d(rig: &Rig2D, clip: &Clip2D, name: impl Into<String>) -> Cl
             tr.values = src.values.clone();
         }
     }
+    out.motors.iter_mut().for_each(|id| *id = twin_joint(&rig.joints[id.0]));
     for (name, _) in &mut out.peak_joint_torques {
         if let Some(joint) = rig.joints.iter().find(|j| j.name == *name) {
             *name = rig.joints[twin_joint(joint).0].name.clone();
@@ -437,6 +438,7 @@ pub fn apply_additive_layer_2d(
 
     let mut out = base.clone();
     out.name = name.into();
+    out.motors.extend(&overlay.motors);
     let n = out.num_frames();
     let mut new_tracks = init_link_tracks_2d(rig, n);
 

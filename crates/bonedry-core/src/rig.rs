@@ -168,6 +168,18 @@ pub struct Joint {
 }
 
 impl Joint {
+    /// How far a hinge is turned from rest (radians, within half a turn) or a slider is out (metres), read from the
+    /// poses of its two links.
+    pub fn value_at(&self, parent: &Transform, child: &Transform) -> f64 {
+        let axis = parent.rot.rotate_vec3(self.axis_parent);
+        if matches!(self.kind, JointKind::Slider { .. }) {
+            return (child.transform_point(self.anchor_child) - parent.transform_point(self.anchor_parent)).dot(axis);
+        }
+        let flat = |v: Vec3| (v - axis * v.dot(axis)).normalize_or_zero();
+        let (from, to) = (flat(parent.rot.rotate_vec3(self.ref_parent)), flat(child.rot.rotate_vec3(self.ref_child)));
+        from.cross(to).dot(axis).atan2(from.dot(to))
+    }
+
     /// How far a ball joint is twisted between two turns of its parts, in radians; `None` where it swung right over.
     ///
     /// It is the turn about the child's axis that is left when the swing, the shortest turn that takes one axis to the

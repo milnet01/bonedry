@@ -1,5 +1,6 @@
 use crate::spring::{spring_follow_quat, spring_follow_vec3};
-use bonedry_core::{Axis, Clip, EqualityConstraint, JointId, JointTrack, LinkId, LinkTrack, Quat, RigGraph, Transform, Vec3};
+use bonedry_core::d2::wrap_angle_pi;
+use bonedry_core::{Axis, Clip, EqualityConstraint, JointId, JointKind, JointTrack, LinkId, LinkTrack, Quat, RigGraph, Transform, Vec3};
 use bonedry_solve::{
     fabrik_pose, piston_halves, solve_sdls_ik_with_balls, EffectorTarget, JointDrive, SdlsConfig, SecondaryTask, XpbdConfig, XpbdSolver,
 };
@@ -210,7 +211,11 @@ pub fn generate_actuate(
     targets: &[ActuateTarget],
     xpbd_config: XpbdConfig,
 ) -> Clip {
-    let mut clip = Clip::new(name, duration, fps, looped);
+    drive_joints(rig, Clip::new(name, duration, fps, looped), targets, &[], xpbd_config)
+}
+
+/// `generate_actuate` into an empty `clip`, with the joints of `held` at the values given for each frame.
+fn drive_joints(rig: &RigGraph, mut clip: Clip, targets: &[ActuateTarget], held: &[(JointId, Vec<f64>)], xpbd_config: XpbdConfig) -> Clip {
     let n = clip.num_frames();
     let mut tracks = init_link_tracks(rig, n);
     let mut joint_tracks: Vec<JointTrack> = rig
@@ -229,9 +234,9 @@ pub fn generate_actuate(
     let mut max_loop_res = 0.0f64;
     let mut peak_torques = vec![0.0f64; rig.joints.len()];
 
-    let eval_drives = |u: f64| -> HashMap<JointId, JointDrive> {
-        let mut map = HashMap::new();
-        for tgt in targets {
+    let values = |frame: usize| -> Vec<(JointId, f64)> {
+        let u = (clip.times[frame] / clip.duration).clamp(0.0, 1.0);
+        let driven = targets.iter().map(|tgt| {
             let val = if tgt.continuous {
                 tgt.from + (tgt.to - tgt.from) * u
             } else if tgt.cyclic {
@@ -242,28 +247,22 @@ pub fn generate_actuate(
                 let s = tgt.ease.eval(u);
                 tgt.from + (tgt.to - tgt.from) * s
             };
-            map.insert(
-                tgt.joint_id,
-                JointDrive::Position { target: val, compliance: 0.0 },
-            );
-        }
-        map
+            (tgt.joint_id, val)
+        });
+        held.iter().map(|(id, values)| (*id, values[frame])).chain(driven).collect()
+    };
+    let drives_at = |frame: usize| -> HashMap<JointId, JointDrive> {
+        values(frame).into_iter().map(|(id, target)| (id, JointDrive::Position { target, compliance: 0.0 })).collect()
     };
 
     // Settle initial frame cleanly before recording
-    let init_drives = eval_drives(0.0);
+    let init_drives = drives_at(0);
     for _ in 0..4 {
         solver.step(rig, dt, &init_drives);
     }
 
-    for (frame_idx, &t) in clip.times.iter().enumerate() {
-        let u = (t / clip.duration).clamp(0.0, 1.0);
-        let drives = eval_drives(u);
-        let rep = if frame_idx == 0 {
-            solver.step(rig, dt, &drives)
-        } else {
-            solver.step(rig, dt, &drives)
-        };
+    for frame in 0..n {
+        let rep = solver.step(rig, dt, &drives_at(frame));
         max_loop_res = max_loop_res.max(rep.max_loop_residual_m);
         for (jid, tau) in rep.joint_torques_nm {
             if tau > peak_torques[jid.0] {
@@ -277,6 +276,7 @@ pub fn generate_actuate(
         push_frame_poses(&mut tracks, &poses);
     }
 
+    clip.motors = targets.iter().map(|t| t.joint_id).collect();
     clip.link_tracks = tracks;
     clip.joint_tracks = joint_tracks;
     clip.max_loop_residual_m = max_loop_res;
@@ -323,24 +323,89 @@ fn outwards(rig: &RigGraph, tree: &[JointId]) -> Vec<(usize, usize, Option<Joint
     }
 }
 
+/// The link that a joint moves: its child, or its parent where the joint closes a ring back to a link above.
+/// `up` is the link that carries each link.
+pub(crate) fn moved_end(up: &[Option<usize>], parent: usize, child: usize) -> usize {
+    if line_up(up, parent).contains(&child) { parent } else { child }
+}
+
+/// `link` and all that carries it.
+fn line_up(up: &[Option<usize>], link: usize) -> Vec<usize> {
+    std::iter::successors(Some(link), |&l| up[l]).collect()
+}
+
+/// The number of the closed machine that each link is part of. The links from one end of a ring to the other move
+/// together, and so do the two that a gear joins.
+pub(crate) fn machines(up: &[Option<usize>], rings: &[(usize, usize)], gears: &[(usize, usize)]) -> Vec<usize> {
+    let mut of: Vec<usize> = (0..up.len()).collect();
+    let mut join = |a: usize, b: usize| {
+        let (old, new) = (of[a], of[b]);
+        of.iter_mut().filter(|m| **m == old).for_each(|m| *m = new);
+    };
+    for &(a, b) in rings {
+        let (a, b) = (line_up(up, a), line_up(up, b));
+        let one_side = a.iter().filter(|l| !b.contains(l)).chain(b.iter().filter(|l| !a.contains(l)));
+        // What nothing carries stands still.
+        let ring: Vec<usize> = one_side.copied().filter(|&l| up[l].is_some()).collect();
+        ring.windows(2).for_each(|w| join(w[0], w[1]));
+    }
+    gears.iter().for_each(|&(a, b)| join(a, b));
+    of
+}
+
+/// The value of each of the `motors` at each frame, read from the poses of `clip`.
+fn held_motors(rig: &RigGraph, clip: &Clip, times: &[f64], motors: impl Iterator<Item = JointId>) -> Vec<(JointId, Vec<f64>)> {
+    motors.map(|id| {
+        let j = &rig.joints[id.0];
+        let pose = |l: LinkId, t: f64| clip.sample_link_pose(l, t).unwrap_or(rig.links[l.0].rest_world);
+        let mut last = 0.0;
+        let values = times.iter().map(|&t| {
+            let value = j.value_at(&pose(j.parent, t), &pose(j.child, t));
+            // The solver counts whole turns.
+            last = if matches!(j.kind, JointKind::Slider { .. }) { value } else { last + wrap_angle_pi(value - last) };
+            last
+        });
+        (id, values.collect())
+    })
+    .collect()
+}
+
 /// Drive joints of a clip that moves already: what hangs on them moves as `generate_actuate` moves it, held where
-/// the clip has the rest of the figure.
+/// the clip has the rest of the figure. The motors that the clip has stay where they are.
 pub fn apply_actuate(rig: &RigGraph, clip: &mut Clip, targets: &[ActuateTarget]) {
-    let drive = generate_actuate(rig, "", clip.duration, clip.fps, clip.looped, targets, XpbdConfig::default());
-    let poses: Vec<Vec<Transform>> = clip.times.iter().map(|&t| drive.sample_all_links(rig, t)).collect();
     let (tree, loops) = rig.partition_spanning_tree();
-    let ring = !(loops.is_empty() && rig.equalities.is_empty());
+    let ways = outwards(rig, &tree);
+    let mut above = vec![None; rig.links.len()];
+    ways.iter().for_each(|&(up, link, _)| above[link] = Some(up));
+    let end = |j: JointId| moved_end(&above, rig.joints[j.0].parent.0, rig.joints[j.0].child.0);
+    let mut rings: Vec<(usize, usize)> = loops.iter().map(|j| (rig.joints[j.0].parent.0, rig.joints[j.0].child.0)).collect();
+    rings.extend(rig.pistons.iter().map(|p| (p.base_link.0, p.target_link.0)));
+    let mut gears = Vec::new();
+    for eq in &rig.equalities {
+        match eq {
+            EqualityConstraint::Connect { link_a, link_b, .. } | EqualityConstraint::Weld { link_a, link_b, .. } => rings.push((link_a.0, link_b.0)),
+            EqualityConstraint::GearCouple { master_joint, slave_joint, .. } => gears.push((end(*master_joint), end(*slave_joint))),
+        }
+    }
+    let machine = machines(&above, &rings, &gears);
+    let moving: Vec<usize> = targets.iter().map(|t| machine[end(t.joint_id)]).collect();
+    // The motors that share a machine with a new one stay where the clip has them.
+    let old = clip.motors.iter().copied().filter(|&m| moving.contains(&machine[end(m)]) && targets.iter().all(|t| t.joint_id != m));
+    let empty = Clip::new("", clip.duration, clip.fps, clip.looped);
+    let held = held_motors(rig, clip, &empty.times, old);
+    let drive = drive_joints(rig, empty, targets, &held, XpbdConfig::default());
+    let poses: Vec<Vec<Transform>> = clip.times.iter().map(|&t| drive.sample_all_links(rig, t)).collect();
     let mut driven = vec![false; rig.links.len()];
     // For each driven link, the nearest link above it that is not driven.
     let mut holder = vec![None; rig.links.len()];
-    for (up, link, joint) in outwards(rig, &tree) {
+    for (up, link, joint) in ways {
         let held = |at: &Transform, to: &Transform| (at.rot.conjugate().rotate_vec3(to.pos - at.pos), at.rot.conjugate().mul(to.rot));
         // In a machine a driven joint moves others too, through its rings and gears.
         let turned = || {
             let still = held(&rig.links[up].rest_world, &rig.links[link].rest_world);
             poses.iter().map(|p| held(&p[up], &p[link])).any(|(pos, rot)| (pos - still.0).length() > 1e-4 || rot.angle_between(still.1) > 1e-3)
         };
-        driven[link] = driven[up] || targets.iter().any(|t| Some(t.joint_id) == joint) || (ring && turned());
+        driven[link] = driven[up] || targets.iter().any(|t| Some(t.joint_id) == joint) || (moving.contains(&machine[link]) && turned());
         holder[link] = if driven[up] { holder[up] } else { Some(up) };
     }
     let before = clip.link_tracks.clone();
@@ -371,6 +436,7 @@ pub fn apply_actuate(rig: &RigGraph, clip: &mut Clip, targets: &[ActuateTarget])
     clip.cloth_tracks.clear();
     clip.groom_tracks.clear();
     clip.joint_tracks.clear();
+    clip.motors.extend(drive.motors);
     clip.max_loop_residual_m = clip.max_loop_residual_m.max(drive.max_loop_residual_m);
     clip.peak_joint_torques.extend(drive.peak_joint_torques);
 }

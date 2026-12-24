@@ -495,6 +495,7 @@ pub fn mirror_clip_3d(rig: &RigGraph, clip: &Clip, name: impl Into<String>) -> C
         let same_way = if matches!(joint.kind, JointKind::Slider { .. }) { along > 0.0 } else { along < 0.0 };
         tr.values = src.values.iter().map(|&v| if same_way { v } else { -v }).collect();
     }
+    out.motors.iter_mut().for_each(|id| *id = twin_joint(&rig.joints[id.0]));
     for (name, _) in &mut out.peak_joint_torques {
         if let Some(joint) = rig.joints.iter().find(|j| j.name == *name) {
             *name = rig.joints[twin_joint(joint).0].name.clone();
@@ -541,6 +542,7 @@ pub fn apply_additive_layer_3d(
 
     let mut out = base.clone();
     out.name = name.into();
+    out.motors.extend(&overlay.motors);
     let n = out.num_frames();
     let mut new_tracks = init_tracks_3d(rig, n);
 

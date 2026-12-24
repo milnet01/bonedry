@@ -252,11 +252,10 @@ impl Moving2D {
                 Box::new(c)
             }
         });
+        let mut posed_anew = vec![false; rig.links.len()];
         if laid[0] < actuates.len() {
-            // The motors of a closed machine pose it together.
-            let closed = !(rig.equalities.is_empty() && rig.partition_spanning_tree().1.is_empty());
-            let new = &actuates[if closed { 0 } else { laid[0] }..];
-            apply_actuate_2d(rig, clip, &on(new, clip.looped));
+            let new = &actuates[laid[0]..];
+            posed_anew = apply_actuate_2d(rig, clip, &on(new, clip.looped));
             for c in &mut clip.packed_clips {
                 apply_actuate_2d(rig, c, &on(new, c.looped));
                 c.cloth_tracks.clear();
@@ -266,7 +265,10 @@ impl Moving2D {
             // The garments hung from the poses that changed.
             clip.cloth_tracks.clear();
         }
-        apply_keyframes_2d(rig, clip, &keyframes[laid[1]..], &draw_orders[laid[2]..]);
+        // A keyframe laid before the joint moves counts over them all the same.
+        let keys: Vec<Keyframe2DSpec> =
+            keyframes.iter().enumerate().filter(|(k, key)| *k >= laid[1] || posed_anew[key.link.0]).map(|(_, key)| key.clone()).collect();
+        apply_keyframes_2d(rig, clip, &keys, &draw_orders[laid[2]..]);
         *laid = [actuates.len(), keyframes.len(), draw_orders.len()];
         clip
     }

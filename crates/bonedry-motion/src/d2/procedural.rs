@@ -8,10 +8,10 @@
 
 use bonedry_core::sort::sort_items;
 use crate::d2::spring::spring_follow_angle;
-use crate::procedural::EaseMode;
+use crate::procedural::{machines, moved_end, EaseMode};
 use bonedry_core::d2::{angle_diff, wrap_angle_pi};
 use bonedry_core::{
-    Clip2D, DrawOrderEvent2D, IkSolver2DKind, JointId, JointTrack2D, LinkId,
+    Clip2D, DrawOrderEvent2D, EqualityConstraint2D, IkSolver2DKind, JointId, JointTrack2D, LinkId,
     LinkTrack2D, Rig2D, Rot2, Transform2D, Vec2,
 };
 use bonedry_solve::{
@@ -177,11 +177,15 @@ pub fn generate_actuate_2d(
     fps: f64,
     looped: bool,
     targets: &[ActuateTarget2D],
-    mut xpbd_cfg: XpbdConfig2D,
+    xpbd_cfg: XpbdConfig2D,
 ) -> Clip2D {
-    let mut clip = Clip2D::new(name, duration, fps, looped);
+    drive_joints_2d(rig, Clip2D::new(name, duration, fps, looped), targets, &[], xpbd_cfg)
+}
+
+/// `generate_actuate_2d` into an empty `clip`, with the joints of `held` at the values given for each frame.
+fn drive_joints_2d(rig: &Rig2D, mut clip: Clip2D, targets: &[ActuateTarget2D], held: &[(JointId, Vec<f64>)], mut xpbd_cfg: XpbdConfig2D) -> Clip2D {
     let n = clip.num_frames();
-    let dt = duration / ((n - 1).max(1) as f64);
+    let dt = clip.duration / ((n - 1).max(1) as f64);
 
     // Kinematic mechanism actuation disables gravity & rigid contacts unless explicitly requested
     xpbd_cfg.gravity = Vec2::ZERO;
@@ -219,29 +223,23 @@ pub fn generate_actuate_2d(
         }
     };
 
+    let values = |fi: usize| -> Vec<(JointId, f64)> {
+        let u = (fi as f64) / ((n - 1).max(1) as f64);
+        held.iter().map(|(id, values)| (*id, values[fi])).chain(targets.iter().map(|t| (t.joint_id, eval_target(t, u)))).collect()
+    };
+    let drives_at = |fi: usize| -> HashMap<JointId, JointDrive2D> {
+        values(fi).into_iter().map(|(id, target)| (id, JointDrive2D::Position { target, compliance: 0.0 })).collect()
+    };
+    clip.motors = targets.iter().map(|t| t.joint_id).collect();
+
     // Settle initial frame at u=0
-    let mut drives = HashMap::new();
-    for tgt in targets {
-        drives.insert(
-            tgt.joint_id,
-            JointDrive2D::Position { target: eval_target(tgt, 0.0), compliance: 0.0 },
-        );
-    }
-    let _ = solver.step(rig, dt, &drives);
+    let _ = solver.step(rig, dt, &drives_at(0));
 
     let mut max_loop_res = 0.0f64;
     let mut peak_torques = vec![0.0f64; rig.joints.len()];
 
     for fi in 0..n {
-        let u = (fi as f64) / ((n - 1).max(1) as f64);
-        drives.clear();
-        for tgt in targets {
-            drives.insert(
-                tgt.joint_id,
-                JointDrive2D::Position { target: eval_target(tgt, u), compliance: 0.0 },
-            );
-        }
-        let rep = solver.step(rig, dt, &drives);
+        let rep = solver.step(rig, dt, &drives_at(fi));
         max_loop_res = max_loop_res.max(rep.max_loop_residual_m);
         for (jid, tau) in rep.joint_torques_nm {
             peak_torques[jid.0] = peak_torques[jid.0].max(tau);
@@ -755,13 +753,49 @@ fn pose_at(tr: &LinkTrack2D, fi: usize) -> Transform2D {
     Transform2D { pos: tr.positions[fi], rot: Rot2::from_angle(tr.angles[fi]), scale: tr.scales[fi], shear: tr.shears[fi] }
 }
 
+/// The value of each of the `motors` at each frame, read from the poses of `clip`.
+fn held_motors_2d(rig: &Rig2D, clip: &Clip2D, times: &[f64], motors: impl Iterator<Item = JointId>) -> Vec<(JointId, Vec<f64>)> {
+    motors.map(|id| {
+        let j = &rig.joints[id.0];
+        let pose = |l: LinkId, t: f64| clip.sample_link_pose(l, t).unwrap_or(rig.links[l.0].rest_world);
+        let mut last = 0.0;
+        let values = times.iter().map(|&t| {
+            let value = j.value_at(rig, &pose(j.parent, t), &pose(j.child, t));
+            // The solver counts whole turns.
+            last = if j.slides() { value } else { last + wrap_angle_pi(value - last) };
+            last
+        });
+        (id, values.collect())
+    })
+    .collect()
+}
+
 /// Drive joints of a clip that moves already: what hangs on them moves as `generate_actuate_2d` moves it, held
-/// where the clip has the rest of the figure.
-pub fn apply_actuate_2d(rig: &Rig2D, clip: &mut Clip2D, targets: &[ActuateTarget2D]) {
-    let drive = generate_actuate_2d(rig, "", clip.duration, clip.fps, clip.looped, targets, XpbdConfig2D::default());
-    let poses: Vec<Vec<Transform2D>> = clip.times.iter().map(|&t| drive.sample_all_links(rig, t)).collect();
+/// where the clip has the rest of the figure. The motors that the clip has stay where they are.
+/// Says for each link whether it was posed anew.
+pub fn apply_actuate_2d(rig: &Rig2D, clip: &mut Clip2D, targets: &[ActuateTarget2D]) -> Vec<bool> {
     let (tree, loops) = rig.partition_spanning_tree();
-    let ring = !(loops.is_empty() && rig.equalities.is_empty());
+    let mut above = vec![None; rig.links.len()];
+    tree.iter().map(|j| &rig.joints[j.0]).for_each(|j| above[j.child.0] = Some(j.parent.0));
+    let end = |j: JointId| moved_end(&above, rig.joints[j.0].parent.0, rig.joints[j.0].child.0);
+    let mut rings: Vec<(usize, usize)> = loops.iter().map(|j| (rig.joints[j.0].parent.0, rig.joints[j.0].child.0)).collect();
+    let mut gears = Vec::new();
+    for eq in &rig.equalities {
+        match eq {
+            EqualityConstraint2D::PinConnect { link_a: a, link_b: b, .. }
+            | EqualityConstraint2D::WeldConnect { link_a: a, link_b: b, .. }
+            | EqualityConstraint2D::Piston { base_link: a, target_link: b, .. } => rings.push((a.0, b.0)),
+            EqualityConstraint2D::GearCouple { master_joint, slave_joint, .. } => gears.push((end(*master_joint), end(*slave_joint))),
+        }
+    }
+    let machine = machines(&above, &rings, &gears);
+    let moving: Vec<usize> = targets.iter().map(|t| machine[end(t.joint_id)]).collect();
+    // The motors that share a machine with a new one stay where the clip has them.
+    let old = clip.motors.iter().copied().filter(|&m| moving.contains(&machine[end(m)]) && targets.iter().all(|t| t.joint_id != m));
+    let empty = Clip2D::new("", clip.duration, clip.fps, clip.looped);
+    let held = held_motors_2d(rig, clip, &empty.times, old);
+    let drive = drive_joints_2d(rig, empty, targets, &held, XpbdConfig2D::default());
+    let poses: Vec<Vec<Transform2D>> = clip.times.iter().map(|&t| drive.sample_all_links(rig, t)).collect();
     let mut driven = vec![false; rig.links.len()];
     for jid in tree {
         let j = &rig.joints[jid.0];
@@ -772,7 +806,7 @@ pub fn apply_actuate_2d(rig: &Rig2D, clip: &mut Clip2D, targets: &[ActuateTarget
             let still = held(&rest);
             poses.iter().map(|p| held(p)).any(|p| p.pos.distance(still.pos) > 1e-4 || angle_diff(p.rot.angle(), still.rot.angle()).abs() > 1e-3)
         };
-        driven[j.child.0] = driven[j.parent.0] || targets.iter().any(|t| t.joint_id == jid) || (ring && turned());
+        driven[j.child.0] = driven[j.parent.0] || targets.iter().any(|t| t.joint_id == jid) || (moving.contains(&machine[j.child.0]) && turned());
     }
     let still: Vec<bool> = driven.iter().map(|d| !d).collect();
     let holder = holders_2d(rig, &still);
@@ -787,8 +821,10 @@ pub fn apply_actuate_2d(rig: &Rig2D, clip: &mut Clip2D, targets: &[ActuateTarget
             tr.angles[fi] = last + angle_diff(last, pose.rot.angle());
         }
     }
+    clip.motors.extend(drive.motors);
     clip.max_loop_residual_m = clip.max_loop_residual_m.max(drive.max_loop_residual_m);
     clip.peak_joint_torques.extend(drive.peak_joint_torques);
+    driven
 }
 
 /// Lay pose keyframes over a [`Clip2D`], easing from one to the next, and record draw-order swaps.

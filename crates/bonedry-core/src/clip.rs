@@ -50,6 +50,9 @@ pub struct Clip {
     /// The frame whose pose each frame holds, after `stepped()` or `hitstop()`; empty when it holds none.
     #[serde(skip)]
     pub holds: Vec<usize>,
+    /// The joints that `actuate()` drives. A later drive holds them where the poses have them.
+    #[serde(skip)]
+    pub motors: Vec<JointId>,
     /// True when intentional stepped ("on-2s"/"on-3s") or hitstop holds were applied.
     #[serde(default)]
     pub is_stylized_stepped: bool,
@@ -106,6 +109,7 @@ impl Clip {
             groom_tracks: Vec::new(),
             cloth_sim: None,
             holds: Vec::new(),
+            motors: Vec::new(),
             is_stylized_stepped: false,
             shutter: None,
             events: Vec::new(),

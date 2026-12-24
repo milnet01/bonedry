@@ -536,6 +536,7 @@ fn fuzz_swept_ccd_against_dense_substep_ground_truth() {
             groom_tracks: Vec::new(),
             cloth_sim: None,
             holds: Vec::new(),
+            motors: Vec::new(),
             is_stylized_stepped: false,
             shutter: None,
             events: Vec::new(),

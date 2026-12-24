@@ -137,9 +137,7 @@ impl Moving {
         if *laid == actuates.len() {
             return;
         }
-        // The motors of a closed machine pose it together.
-        let closed = !(rig.equalities.is_empty() && rig.partition_spanning_tree().1.is_empty());
-        let new = &actuates[if closed { 0 } else { *laid }..];
+        let new = &actuates[*laid..];
         *laid = actuates.len();
         let on = |looped: bool| -> Vec<ActuateTarget> {
             let drive = |(t, swing): &(ActuateTarget, Swing)| {
@@ -2291,6 +2289,7 @@ fn slice_clip_head(clip: &Clip, duration: f64, fps: f64) -> Clip {
     let fps = fps.max(clip.fps).max(10.0);
     let mut out = Clip::new(format!("{}_head", clip.name), dur, fps, false);
     out.cloth_sim = clip.cloth_sim.clone();
+    out.motors = clip.motors.clone();
     let n = out.num_frames();
     let mut tracks = Vec::with_capacity(clip.link_tracks.len());
     for tr in &clip.link_tracks {

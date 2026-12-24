@@ -59,6 +59,9 @@ pub struct Clip2D {
     /// The frame whose pose each frame holds, after `stepped()` or `hitstop()`; empty when it holds none.
     #[serde(skip)]
     pub holds: Vec<usize>,
+    /// The joints that `actuate()` drives. A later drive holds them where the poses have them.
+    #[serde(skip)]
+    pub motors: Vec<JointId>,
     pub draw_order_events: Vec<DrawOrderEvent2D>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub events: Vec<AnimEvent>,
@@ -106,6 +109,7 @@ impl Clip2D {
             cloth_tracks: Vec::new(),
             cloth_sim: None,
             holds: Vec::new(),
+            motors: Vec::new(),
             draw_order_events: Vec::new(),
             events: Vec::new(),
             hitboxes: Vec::new(),
