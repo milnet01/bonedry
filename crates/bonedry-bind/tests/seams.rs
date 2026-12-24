@@ -1,6 +1,6 @@
 //! Skin that is cut into two vertices along a seam, as every loaded character's is, moves as one (BONEDRY-0075).
 
-use bonedry_bind::{bind_geodesic_voxel, compute_cor_centers, deform_cor, refine_skin, GvbConfig, RefineConfig, RefineMethod, SkinPoseConfig};
+use bonedry_bind::{bind_geodesic_voxel, compute_cor_centers, deform_cor, cor::weight_similarity, refine_skin, GvbConfig, RefineConfig, RefineMethod, SkinPoseConfig};
 use bonedry_core::{Axis, DeformMode, Quat, RigGraph, SkinnedMesh, Transform, TriMesh, Vec3};
 use std::sync::Arc;
 
@@ -66,37 +66,77 @@ fn a_cut_sleeve_stays_closed() {
     }
 }
 
+/// A round tube along Z from the origin, with the weights that `hold` gives for a point: bones and their shares.
+fn tube(sm: &mut SkinnedMesh, (around, along): (usize, usize), radius: f64, length: f64, hold: impl Fn(Vec3) -> ([u16; 4], [f32; 4])) {
+    let mut mesh = TriMesh::make_capsule("tube", 0.09, 0.64, 8, 3, Axis::Z);
+    mesh.normals.clear();
+    mesh.positions = (0..along * around)
+        .map(|v| {
+            let a = std::f64::consts::TAU * (v % around) as f64 / around as f64;
+            Vec3::new(radius * a.cos(), radius * a.sin(), length * (v / around) as f64 / (along - 1) as f64)
+        })
+        .collect();
+    mesh.indices = (0..(along - 1) * around)
+        .flat_map(|v| {
+            let next = v - v % around + (v + 1) % around;
+            let [a, b, c, d] = [v, next, next + around, v + around].map(|i| i as u32);
+            [[a, b, c], [a, c, d]]
+        })
+        .collect();
+    (sm.joints, sm.weights) = mesh.positions.iter().map(|&p| hold(p)).unzip();
+    sm.mesh = Arc::new(mesh);
+}
+
 /// The centre of rotation of a round sleeve is on its axis, however fine the sleeve.
 #[test]
 fn a_fine_sleeve_turns_about_its_axis() {
     let (_, mut sm, _) = cut_arm(12);
     for (around, along) in [(12, 21), (64, 41), (128, 81), (256, 401)] {
-        let mut mesh = TriMesh::make_capsule("tube", 0.09, 0.64, 8, 3, Axis::Z);
-        mesh.normals.clear();
-        mesh.positions = (0..along * around)
-            .map(|v| {
-                let a = std::f64::consts::TAU * (v % around) as f64 / around as f64;
-                Vec3::new(0.09 * a.cos(), 0.09 * a.sin(), 0.8 * (v / around) as f64 / (along - 1) as f64)
-            })
-            .collect();
-        mesh.indices = (0..(along - 1) * around)
-            .flat_map(|v| {
-                let next = v - v % around + (v + 1) % around;
-                let [a, b, c, d] = [v, next, next + around, v + around].map(|i| i as u32);
-                [[a, b, c], [a, c, d]]
-            })
-            .collect();
         // The lower bone takes over between 0.3 and 0.5.
-        let lower: Vec<f32> = mesh.positions.iter().map(|p| ((p.z - 0.3) / 0.2).clamp(0.0, 1.0) as f32).collect();
-        sm.joints = lower.iter().map(|&w| if w > 0.5 { [1, 0, 0, 0] } else { [0, 1, 0, 0] }).collect();
-        sm.weights = lower.iter().map(|&w| [w.max(1.0 - w), w.min(1.0 - w), 0.0, 0.0]).collect();
-        sm.mesh = Arc::new(mesh);
+        let lower = |p: Vec3| ((p.z - 0.3) / 0.2).clamp(0.0, 1.0) as f32;
+        tube(&mut sm, (around, along), 0.09, 0.8, |p| {
+            let w = lower(p);
+            (if w > 0.5 { [1, 0, 0, 0] } else { [0, 1, 0, 0] }, [w.max(1.0 - w), w.min(1.0 - w), 0.0, 0.0])
+        });
         let start = std::time::Instant::now();
         let centers = compute_cor_centers(&sm);
         let seconds = start.elapsed().as_secs_f64();
         assert!(seconds < 60.0, "{around} x {along} took {seconds:.1} s");
-        let blended = |v: usize| (0.05..0.95).contains(&lower[v]);
+        let blended = |v: usize| (0.05..0.95).contains(&lower(sm.mesh.positions[v]));
         let off = (0..centers.len()).filter(|&v| blended(v)).map(|v| centers[v].x.hypot(centers[v].y)).fold(0.0, f64::max);
         assert!(off < 1e-3, "{around} around: a centre is {off:.3} m off the axis of a 0.09 m sleeve");
     }
+}
+
+/// A fine skin whose every vertex blends four bones in its own way is bound in seconds, and its centres are those of the
+/// sum over every triangle.
+#[test]
+fn a_fine_skin_of_smooth_weights_is_bound_quickly_and_well() {
+    let (_, mut sm, _) = cut_arm(12);
+    // Sixteen bones wind up a trunk 1.6 m tall.
+    let bones: Vec<Vec3> = (0..16).map(|i| 2.4 * f64::from(i)).map(|a| Vec3::new(0.1 * a.cos(), 0.1 * a.sin(), a / 24.0)).collect();
+    tube(&mut sm, (200, 300), 0.15, 1.6, |p| {
+        let mut near: Vec<(f64, u16)> = bones.iter().zip(0..).map(|(&b, i)| ((-(p - b).length_sq() / 0.02).exp(), i)).collect();
+        near.sort_by(|a, b| b.0.total_cmp(&a.0));
+        let sum: f64 = near[..4].iter().map(|n| n.0 - near[4].0).sum();
+        ([0, 1, 2, 3].map(|k| near[k].1), [0, 1, 2, 3].map(|k| ((near[k].0 - near[4].0) / sum) as f32))
+    });
+    let start = std::time::Instant::now();
+    let centers = compute_cor_centers(&sm);
+    let seconds = start.elapsed().as_secs_f64();
+    println!("CORTIME {seconds:.2} s");
+    assert!(seconds < 60.0, "it took {seconds:.1} s");
+    let mut worst = 0.0f64;
+    for v in (0..centers.len()).step_by(997) {
+        let (mut sum, mut all) = (Vec3::ZERO, 0.0);
+        for t in &sm.mesh.indices {
+            let [a, b, c] = t.map(|i| sm.mesh.positions[i as usize]);
+            let like = t.iter().map(|&i| weight_similarity(&sm.joints[v], &sm.weights[v], &sm.joints[i as usize], &sm.weights[i as usize]) / 3.0).sum::<f64>();
+            let part = like * (b - a).cross(c - a).length();
+            (sum, all) = (sum + (a + b + c) * (part / 3.0), all + part);
+        }
+        worst = worst.max((centers[v] - sum / all).length());
+    }
+    println!("CORTIME worst {worst:.5} m");
+    assert!(worst < 3e-3, "a centre is {worst:.4} m from where it should be");
 }

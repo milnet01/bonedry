@@ -48,8 +48,11 @@ pub fn weight_similarity(
     sum
 }
 
-/// Meshes with more triangles than this share centres of rotation between vertices of nearly equal weights.
+/// Meshes with more triangles than this share centres of rotation between vertices of nearly equal weights, and are
+/// searched by the patch.
 const SHARE_CENTERS_ABOVE: usize = 24_000;
+/// About how many patches a large mesh is cut into. The search looks at each for every vertex.
+const PATCHES: usize = 4_000;
 
 /// For each vertex, a number that is the same all over its connected piece of the mesh.
 fn mesh_pieces(n_verts: usize, faces: &[[u32; 3]]) -> Vec<usize> {
@@ -97,6 +100,56 @@ pub fn seamless_faces(skinned: &SkinnedMesh, twins: &[usize]) -> Vec<[u32; 3]> {
     skinned.mesh.indices.iter().map(|f| f.map(|i| twins[i as usize] as u32)).collect()
 }
 
+/// The four strongest bones of a blend, each given once or more with its share, and their shares of the whole.
+fn blend(held: &[(u16, f32)]) -> ([u16; 4], [f32; 4]) {
+    let mut accum: Vec<(u16, f32)> = Vec::with_capacity(12);
+    for &(j, w) in held.iter().filter(|h| h.1 > 3e-7) {
+        if let Some(slot) = accum.iter_mut().find(|(bj, _)| *bj == j) {
+            slot.1 += w;
+        } else {
+            accum.push((j, w));
+        }
+    }
+    sort_items(&mut accum, |a, b| b.1.total_cmp(&a.1));
+    let mut tj = [0u16; 4];
+    let mut tw = [0.0f32; 4];
+    let mut s = 0.0f32;
+    for (k, &(bj, bw)) in accum.iter().take(4).enumerate() {
+        tj[k] = bj;
+        tw[k] = bw;
+        s += bw;
+    }
+    if s > 1e-6 {
+        for w in &mut tw {
+            *w /= s;
+        }
+    }
+    (tj, tw)
+}
+
+/// Connected patches of about `size` triangles each.
+fn patches(tri_adj: &[Vec<usize>], size: usize) -> Vec<Vec<usize>> {
+    let mut taken = vec![false; tri_adj.len()];
+    let mut out = Vec::new();
+    for seed in 0..tri_adj.len() {
+        if std::mem::replace(&mut taken[seed], true) {
+            continue;
+        }
+        let mut patch = vec![seed];
+        let mut at = 0;
+        while at < patch.len() && patch.len() < size {
+            for &nb in &tri_adj[patch[at]] {
+                if !std::mem::replace(&mut taken[nb], true) {
+                    patch.push(nb);
+                }
+            }
+            at += 1;
+        }
+        out.push(patch);
+    }
+    out
+}
+
 /// Precompute Le & Hodgins (SIGGRAPH 2016) area-weighted optimal Centers of Rotation `p_i*`
 /// once at bind time, accelerated via weight-pair seeding + triangle-adjacency BFS.
 pub fn compute_cor_centers(skinned: &SkinnedMesh) -> Vec<Vec3> {
@@ -128,36 +181,12 @@ pub fn compute_cor_centers(skinned: &SkinnedMesh) -> Vec<Vec3> {
         vert_tris[i1 as usize].push(ti);
         vert_tris[i2 as usize].push(ti);
 
-        // Merge & average vertex weights over triangle corners
-        let mut accum: Vec<(u16, f32)> = Vec::with_capacity(12);
-        for &vi in &[i0 as usize, i1 as usize, i2 as usize] {
-            for k in 0..4 {
-                let w = skinned.weights[vi][k];
-                if w <= 1e-6 {
-                    continue;
-                }
-                let j = skinned.joints[vi][k];
-                if let Some(slot) = accum.iter_mut().find(|(bj, _)| *bj == j) {
-                    slot.1 += w / 3.0;
-                } else {
-                    accum.push((j, w / 3.0));
-                }
-            }
+        let mut held = [(0, 0.0); 12];
+        for (k, h) in held.iter_mut().enumerate() {
+            let vi = [i0, i1, i2][k / 4] as usize;
+            *h = (skinned.joints[vi][k % 4], skinned.weights[vi][k % 4] / 3.0);
         }
-        sort_items(&mut accum, |a, b| b.1.total_cmp(&a.1));
-        let mut tj = [0u16; 4];
-        let mut tw = [0.0f32; 4];
-        let mut s = 0.0f32;
-        for (k, &(bj, bw)) in accum.iter().take(4).enumerate() {
-            tj[k] = bj;
-            tw[k] = bw;
-            s += bw;
-        }
-        if s > 1e-6 {
-            for w in &mut tw {
-                *w /= s;
-            }
-        }
+        let (tj, tw) = blend(&held);
         tri_joints.push(tj);
         tri_weights.push(tw);
     }
@@ -170,10 +199,11 @@ pub fn compute_cor_centers(skinned: &SkinnedMesh) -> Vec<Vec3> {
             edge_to_tris.entry(key).or_default().push(ti);
         }
     }
+    // By face, not in the map's own order, which changes from run to run: the patches below depend on it.
     let mut tri_adj: Vec<Vec<usize>> = vec![Vec::new(); n_tris];
-    for list in edge_to_tris.values() {
-        for &t1 in list {
-            for &t2 in list {
+    for (t1, &[a, b, c]) in faces.iter().enumerate() {
+        for (u, v) in [(a, b), (b, c), (c, a)] {
+            for &t2 in &edge_to_tris[&(u.min(v), u.max(v))] {
                 if t1 != t2 && !tri_adj[t1].contains(&t2) {
                     tri_adj[t1].push(t2);
                 }
@@ -181,9 +211,39 @@ pub fn compute_cor_centers(skinned: &SkinnedMesh) -> Vec<Vec3> {
         }
     }
 
-    // On a large mesh, vertices of one piece whose weights agree to 1/256 share a centre; it moves about a millimetre
-    // over that much weight, and searching for each would take minutes.
+    // Where the weights of every vertex differ, a search over all triangles of a large mesh for each takes minutes.
+    // A patch is small beside the reach of a blend, so it stands in for its triangles.
     let share = n_tris > SHARE_CENTERS_ABOVE;
+    if share {
+        let patches = patches(&tri_adj, n_tris.div_ceil(PATCHES));
+        let mut patch_of = vec![0; n_tris];
+        for (pi, patch) in patches.iter().enumerate() {
+            patch.iter().for_each(|&t| patch_of[t] = pi);
+        }
+        let mut near = vec![Vec::new(); patches.len()];
+        // Each patch is written over the triangle of its own number, which no later patch holds.
+        for (pi, patch) in patches.iter().enumerate() {
+            let area = patch.iter().map(|&t| tri_areas[t]).sum::<f64>().max(1e-30);
+            let (mut centre, mut held) = (Vec3::ZERO, Vec::new());
+            for &t in patch {
+                let part = tri_areas[t] / area;
+                centre += tri_centroids[t] * part;
+                held.extend((0..4).map(|k| (tri_joints[t][k], tri_weights[t][k] * part as f32)));
+                for &nb in &tri_adj[t] {
+                    if patch_of[nb] != pi && !near[pi].contains(&patch_of[nb]) {
+                        near[pi].push(patch_of[nb]);
+                    }
+                }
+            }
+            (tri_centroids[pi], tri_areas[pi]) = (centre, area);
+            (tri_joints[pi], tri_weights[pi]) = blend(&held);
+        }
+        tri_adj = near;
+        vert_tris.iter_mut().flatten().for_each(|t| *t = patch_of[*t]);
+    }
+
+    // On a large mesh, vertices of one piece whose weights agree to 1/256 share a centre; it moves about a millimetre
+    // over that much weight.
     let piece = if share { mesh_pieces(n_verts, &faces) } else { Vec::new() };
     let mut shared: HashMap<(usize, Vec<(u16, u8)>), usize> = HashMap::new();
 
