@@ -159,3 +159,46 @@ fn a_2d_joint_bent_too_far_is_reported_without_joint_curves() {
     assert_eq!(codes(3.4), [""; 0]);
     assert_eq!(codes(-0.6), ["JOINT_LIMIT_2D"]);
 }
+
+/// The same movement scores the same in 2D and in 3D, and one hard jolt is reported in both (BONEDRY-0085).
+#[test]
+fn a_movement_is_as_smooth_in_2d_as_in_3d() {
+    let solid = pair(TriMesh::make_box("a", 0.1, 0.1, 0.1), TriMesh::make_box("b", 0.1, 0.1, 0.1), Vec3::ZERO);
+    let flat = pair_2d(Mesh2D::make_rect("b", 0.1, 0.1), Shape2D::Circle { center: Vec2::ZERO, radius: 0.05 });
+    let cfg = LintConfig { check_swept_collision: false, check_hygiene: false, ..LintConfig::default() };
+    let score = |path: &dyn Fn(f64) -> f64, frames: usize| {
+        let places: Vec<f64> = (0..frames).map(|k| path(0.1 * k as f64)).collect();
+        let poses: Vec<Transform> = places.iter().map(|&x| Transform::from_pos(Vec3::new(x, 0.0, 0.3 * x))).collect();
+        let mut clip = Clip2D::new("go", 0.1 * (frames - 1) as f64, 10.0, false);
+        clip.times = (0..frames).map(|k| 0.1 * k as f64).collect();
+        clip.link_tracks = turns_2d(0.0, 0.0).link_tracks;
+        let track = &mut clip.link_tracks[0];
+        track.positions = places.iter().map(|&x| Vec2::new(x, 0.3 * x)).collect();
+        (track.angles, track.scales, track.shears) = (vec![0.0; frames], vec![Vec2::ONE; frames], vec![Vec2::ZERO; frames]);
+        let reports = [lint_rig_and_clip(&solid, Some(&moves(&poses)), &cfg, &[]), lint_rig_and_clip_2d(&flat, Some(&clip), &cfg, &[])];
+        reports.map(|r| (r.max_ldlj.unwrap(), r.issues.iter().filter(|i| i.code.starts_with("LDLJ")).count()))
+    };
+    let wave = |t: f64| (2.0 * t).sin();
+    for frames in [9, 21, 41] {
+        let [solid, flat] = score(&wave, frames);
+        assert!((solid.0 - flat.0).abs() < 1e-9, "{frames} frames: {} in 3D, {} in 2D", solid.0, flat.0);
+        assert_eq!((solid.1, flat.1), (0, 0));
+    }
+    let [solid, flat] = score(&|t| if t < 1.0 { 0.0 } else { 30.0 }, 21);
+    assert_eq!((solid.1, flat.1), (1, 1), "scores {} and {}", solid.0, flat.0);
+}
+
+/// Pins that came apart are a joint fault, so the joint check reports them in 2D and in 3D, looped or not.
+#[test]
+fn pins_apart_belong_to_the_joint_check() {
+    let solid = pair(TriMesh::make_box("a", 0.1, 0.1, 0.1), TriMesh::make_box("b", 0.1, 0.1, 0.1), Vec3::ZERO);
+    let flat = pair_2d(Mesh2D::make_rect("b", 0.1, 0.1), Shape2D::Circle { center: Vec2::ZERO, radius: 0.05 });
+    let (mut clip, mut clip_2d) = (moves(&[Transform::IDENTITY; 3]), turns_2d(0.0, 0.0));
+    (clip.max_loop_residual_m, clip_2d.max_loop_residual_m) = (0.02, 0.02);
+    for (loops, limits) in [(true, false), (false, true)] {
+        let cfg = LintConfig { check_swept_collision: false, check_loops: loops, check_joint_limits: limits, ..LintConfig::default() };
+        let found = [lint_rig_and_clip(&solid, Some(&clip), &cfg, &[]), lint_rig_and_clip_2d(&flat, Some(&clip_2d), &cfg, &[])]
+            .map(|r| r.issues.iter().filter(|i| i.code.contains("RESIDUAL")).count());
+        assert_eq!(found, [usize::from(limits); 2], "loop check {loops}, joint check {limits}");
+    }
+}

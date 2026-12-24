@@ -194,3 +194,21 @@ fn a_pinned_2d_foot_keeps_its_toe() {
         assert!((d - rest).abs() < 1e-3, "toe_L is {d:.3} m from the foot at frame {k}, at rest {rest:.3}");
     }
 }
+
+/// Rolling back, the figure curls up as it does rolling forward: played backwards, one is the other.
+#[test]
+fn a_2d_roll_back_tucks_the_same_way() {
+    let rig = build_biped_2d("hero", "side");
+    let [forth, back] = [1.0, -1.0].map(|way| generate_dodge_roll_2d(&rig, "dodge", 0.62, 30.0, way, 1.35));
+    let bend = |clip: &Clip2D, a: &str, b: &str, k: usize| {
+        let angle = |n: &str| clip.link_tracks[rig.link_id(n).unwrap().0].angles[k];
+        angle(b) - angle(a)
+    };
+    let last = forth.num_frames() - 1;
+    for (a, b) in [("pelvis", "torso"), ("pelvis", "thigh_L"), ("thigh_L", "shin_L"), ("thigh_R", "shin_R")] {
+        for k in 0..=last {
+            let (f, r) = (bend(&forth, a, b, last - k), bend(&back, a, b, k));
+            assert!((f - r).abs() < 1e-6, "{a} to {b}: {r:.2} rad at frame {k} rolling back, {f:.2} rolling forward");
+        }
+    }
+}

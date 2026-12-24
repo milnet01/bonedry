@@ -215,16 +215,17 @@ pub fn generate_dodge_roll_2d(
         // Eased at both ends, or the straight knees snap.
         let tuck = smoothstep5((PI * u).sin());
         let roll = -sgn * 2.0 * PI * smoothstep5((u - 0.05) / 0.90);
+        // The figure faces right, so it curls up the same way whichever way it rolls.
         let mut d: HashMap<LinkId, (Vec2, f64)> = HashMap::new();
         d.insert(pelvis, (Vec2::new(travel, -0.32 * tuck), roll));
         if let Some(t) = torso {
-            d.insert(t, (Vec2::ZERO, -sgn * 0.55 * tuck));
+            d.insert(t, (Vec2::ZERO, -0.55 * tuck));
         }
         for tid in [thigh_l, thigh_r].into_iter().flatten() {
-            d.insert(tid, (Vec2::ZERO, sgn * 1.1 * tuck));
+            d.insert(tid, (Vec2::ZERO, 1.1 * tuck));
         }
         for sid in [shin_l, shin_r].into_iter().flatten() {
-            d.insert(sid, (Vec2::ZERO, -sgn * 1.5 * tuck));
+            d.insert(sid, (Vec2::ZERO, -1.5 * tuck));
         }
         let mut poses = eval_tree_world_2d(rig, &d);
         ground_clamp_2d(rig, &mut poses);

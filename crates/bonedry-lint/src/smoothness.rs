@@ -63,6 +63,11 @@ pub fn compute_savitzky_golay_ldlj(times: &[f64], positions: &[Vec3]) -> Option<
     Some((ldlj, peak_jerk))
 }
 
+/// True for a movement too rough over its whole length, or with one very hard jolt.
+pub(crate) fn is_jerky(ldlj: f64, peak_jerk: f64, cfg: &LintConfig) -> bool {
+    (ldlj < cfg.ldlj_min_threshold && peak_jerk > cfg.max_peak_jerk_mps3) || peak_jerk > cfg.max_peak_jerk_mps3 * 16.0
+}
+
 pub fn check_smoothness_and_limits(rig: &RigGraph, clip: &Clip, cfg: &LintConfig) -> LintReport {
     let mut report = LintReport::default();
     let n = clip.times.len();
@@ -214,9 +219,7 @@ pub fn check_smoothness_and_limits(rig: &RigGraph, clip: &Clip, cfg: &LintConfig
             if let Some((ldlj, peak_jerk)) = compute_savitzky_golay_ldlj(&clip.times, &tr.positions)
             {
                 report.max_ldlj = Some(report.max_ldlj.map_or(ldlj, |cur| cur.min(ldlj)));
-                if (ldlj < cfg.ldlj_min_threshold && peak_jerk > cfg.max_peak_jerk_mps3)
-                    || peak_jerk > cfg.max_peak_jerk_mps3 * 16.0
-                {
+                if is_jerky(ldlj, peak_jerk, cfg) {
                     report.push(LintIssue {
                         severity: LintSeverity::Warning,
                         code: "LDLJ_JERK_SPIKE".into(),

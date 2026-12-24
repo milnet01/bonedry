@@ -1,7 +1,7 @@
 //! 0-Token-When-Clean 2D Deterministic Lint & Exact 2D Rotational Conservative Advancement (RCA)
 //! Swept Collision Detection.
 
-use crate::smoothness::same_turn_near;
+use crate::smoothness::{compute_savitzky_golay_ldlj, is_jerky, same_turn_near};
 use crate::{merge_pack_reports, LintConfig};
 use bonedry_bind::deform_skinned_mesh_2d;
 use bonedry_core::d2::angle_diff;
@@ -90,8 +90,8 @@ fn check_smoothness_and_limits_2d(rig: &Rig2D, clip: &Clip2D, cfg: &LintConfig) 
     }
     let dt = (clip.duration / ((n - 1) as f64)).max(1e-6);
 
-    // 1. Closed-loop XPBD residual
-    if cfg.check_loops && clip.max_loop_residual_m > cfg.loop_residual_tol_m {
+    // 1. How far apart a closed linkage's pins came: a joint fault, as in 3D, and no matter of the clip's looping
+    if cfg.check_joint_limits && clip.max_loop_residual_m > cfg.loop_residual_tol_m {
         rep.push(LintIssue {
             severity: LintSeverity::Error,
             code: "XPBD_LOOP_RESIDUAL_2D".into(),
@@ -170,43 +170,21 @@ fn check_smoothness_and_limits_2d(rig: &Rig2D, clip: &Clip2D, cfg: &LintConfig) 
 
     // 3. Peak jerk / LDLJ check (skip on forward-dynamics physics impacts or intentional stepped/hitstop holds)
     if cfg.check_ldlj && !clip.is_physics_sim && !clip.is_stylized_stepped && n >= 5 {
-        let mut worst_ldlj: Option<f64> = None;
         for tr in &clip.link_tracks {
-            let mut peak_v = 0.0f64;
-            let mut sum_j2 = 0.0f64;
-            let mut peak_j = 0.0f64;
-            for i in 1..(n - 2) {
-                let v = tr.positions[i].distance(tr.positions[i - 1]) / dt;
-                peak_v = peak_v.max(v);
-                let j_vec = (tr.positions[i + 2]
-                    - tr.positions[i + 1] * 3.0
-                    + tr.positions[i] * 3.0
-                    - tr.positions[i - 1])
-                    / (dt * dt * dt);
-                let jm = j_vec.length();
-                peak_j = peak_j.max(jm);
-                sum_j2 += jm * jm * dt;
-            }
-            if peak_v > 0.05 && sum_j2 > 1e-12 {
-                let d3 = clip.duration.powi(3);
-                let ldlj = -((d3 / (peak_v * peak_v)) * sum_j2).ln();
-                worst_ldlj = Some(worst_ldlj.map_or(ldlj, |cur| cur.min(ldlj)));
-                if ldlj < cfg.ldlj_min_threshold && peak_j > cfg.max_peak_jerk_mps3 {
-                    rep.push(LintIssue {
-                        severity: LintSeverity::Warning,
-                        code: "LDLJ_JERK_SPIKE_2D".into(),
-                        message: format!(
-                            "Link '{}' high jerk spike (LDLJ={:.2}, peak={:.1} m/s^3)",
-                            tr.link_name, ldlj, peak_j
-                        ),
-                        time_range: Some((0.0, clip.duration)),
-                        links: vec![tr.link_name.clone()],
-                        contact_point: None,
-                    });
-                }
+            let path: Vec<Vec3> = tr.positions.iter().map(|p| Vec3::new(p.x, 0.0, p.y)).collect();
+            let Some((ldlj, peak)) = compute_savitzky_golay_ldlj(&clip.times, &path) else { continue };
+            rep.max_ldlj = Some(rep.max_ldlj.map_or(ldlj, |cur| cur.min(ldlj)));
+            if is_jerky(ldlj, peak, cfg) {
+                rep.push(LintIssue {
+                    severity: LintSeverity::Warning,
+                    code: "LDLJ_JERK_SPIKE_2D".into(),
+                    message: format!("Link '{}' high jerk spike (LDLJ={ldlj:.2}, peak={peak:.1} m/s^3)", tr.link_name),
+                    time_range: Some((0.0, clip.duration)),
+                    links: vec![tr.link_name.clone()],
+                    contact_point: None,
+                });
             }
         }
-        rep.max_ldlj = worst_ldlj;
     }
 
     // 4. Joint limits

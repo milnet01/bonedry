@@ -8,4 +8,4 @@ rig = skeleton_2d("arm_2d_rl")
 clip = rig
   | animate(name="arm_2d_policy", duration=2.4, fps=30, loop=false)
   | policy_rollout(policy="policies/arm_2d_reach_ppo.bdpol.json", end_effector="hand", targets=[(0.38, 0.52), (0.20, -0.20), (0.34, 0.22)])
-  | lint(swept_collision=false)
+  | lint(swept_collision=false, ldlj=false)  // The arm darts to each new target, which reads as a jerk
