@@ -32,7 +32,8 @@ fn two_bone_ik_2d_exact_soft_and_stretch() {
         Vec2::new(1.0, 0.0),
         &TwoBone2DConfig { bend_dir: 1, softness: 0.05, stretch: false, max_stretch: 1.0 },
     );
-    assert!(soft.end.x < 1.0 && soft.end.x > 0.95);
+    // It covers 1 - 1/e of the last 0.05 m.
+    assert!((soft.end.x - (0.95 + 0.05 * (1.0 - (-1.0f64).exp()))).abs() < 1e-9, "soft end at {}", soft.end.x);
 
     // Stretchy IK reaches beyond l1 + l2 cleanly
     let stretched = solve_two_bone_ik_2d(
@@ -162,6 +163,7 @@ fn xpbd_2d_four_bar_closed_loop_residual_is_sub_millimeter() {
     );
 
     let mut max_res = 0.0f64;
+    let (mut worst_crank, mut worst_pin) = (0.0f64, 0.0f64);
     let steps = 60;
     for k in 0..=steps {
         let ang = 2.0 * PI * (k as f64) / (steps as f64);
@@ -169,7 +171,21 @@ fn xpbd_2d_four_bar_closed_loop_residual_is_sub_millimeter() {
         drives.insert(j_crank, JointDrive2D::Position { target: ang, compliance: 0.0 });
         let rep = solver.step(&rig, 1.0 / 30.0, &drives);
         max_res = max_res.max(rep.max_loop_residual_m);
+
+        // Where the drive puts the crank's far pin, and where two circles from there and from the
+        // rocker's foot meet, on the upper side.
+        let poses = solver.link_transforms();
+        let crank_pin = Vec2::new(-0.10 * ang.sin(), 0.04 + 0.10 * ang.cos());
+        let foot = Vec2::new(0.24, 0.04);
+        let (long, short) = (0.26f64, 0.20f64);
+        let gap = foot - crank_pin;
+        let along = (long * long - short * short + gap.length_sq()) / (2.0 * gap.length());
+        let pin = crank_pin + gap / gap.length() * along + (gap / gap.length()).perp() * (long * long - along * along).sqrt();
+        worst_crank = worst_crank.max(poses[c.0].transform_point(Vec2::new(0.0, 0.05)).distance(crank_pin));
+        worst_pin = worst_pin.max(poses[r.0].transform_point(Vec2::new(0.0, 0.10)).distance(pin));
     }
+    assert!(worst_crank < 2e-3, "the crank missed its drive by {worst_crank:.3e} m");
+    assert!(worst_pin < 2e-3, "the rocker is {worst_pin:.3e} m from where the bars put it");
     assert!(max_res < 1e-4, "2D 4-bar closed-loop residual too large: {max_res}");
 }
 
@@ -384,12 +400,14 @@ fn xpbd_2d_edge_chain_ghost_vertex_smooth_slide() {
     let sid = rig.link_id("slider").unwrap();
     solver.apply_link_impulse(sid, Vec2::new(12.0, 0.0), 0.0);
     let empty = HashMap::new();
-    let mut max_y = 0.0f64;
+    let (mut min_y, mut max_y) = (f64::MAX, 0.0f64);
     for _ in 0..45 {
         solver.step(&rig, 1.0 / 60.0, &empty);
-        max_y = max_y.max(solver.link_transforms()[sid.0].pos.y);
+        let y = solver.link_transforms()[sid.0].pos.y;
+        (min_y, max_y) = (min_y.min(y), max_y.max(y));
     }
     let end_x = solver.link_transforms()[sid.0].pos.x;
     assert!(end_x > 0.6, "slider should cross internal edge-chain vertices cleanly, end_x={end_x}");
+    assert!(min_y > 0.095, "the slider sank into the floor, min_y={min_y}");
     assert!(max_y < 0.125, "slider should not pop up over internal ghost vertices, max_y={max_y}");
 }

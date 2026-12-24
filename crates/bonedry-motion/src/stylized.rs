@@ -617,7 +617,8 @@ pub fn apply_jiggle_bone_2d(
 
         for fi in 0..nf {
             tr.positions[fi] += disp[fi];
-            tr.angles[fi] += (disp[fi].x * 5.0).clamp(-0.35, 0.35);
+            // Anticlockwise is positive, so a part that lags towards -X tips that way.
+            tr.angles[fi] -= (disp[fi].x * 5.0).clamp(-0.35, 0.35);
         }
     }
 }
@@ -708,6 +709,10 @@ mod tests {
         let (rig, mut clip) = make_dummy_clip();
         apply_jiggle_bone_3d(&rig, &mut clip, &["chest".into()], 80.0, 6.0, 0.4, 0.0);
         let tr = &clip.link_tracks[1];
-        assert!(tr.positions.iter().all(|p| p.x.is_finite() && p.z.is_finite()));
+        let (_, before) = make_dummy_clip();
+        let moved: Vec<Vec3> = tr.positions.iter().zip(&before.link_tracks[1].positions).map(|(p, q)| *p - *q).collect();
+        let most = moved.iter().map(|m| m.length()).fold(0.0, f64::max);
+        assert!(most > 1e-4 && most < 0.0181, "the most it moved is {most} m");
+        assert!((moved[0] - moved[moved.len() - 1]).length() < 1e-9, "the loop does not close");
     }
 }

@@ -89,6 +89,7 @@ fn closed_loop_four_bar_crank_rocker_residual_under_1e5() {
     let dt = 1.0 / 60.0;
     let mut worst_residual = 0.0f64;
     let mut worst_analytic_err = 0.0f64;
+    let mut worst_crank_err = 0.0f64;
 
     for f in 0..=frames {
         let theta = 2.0 * PI * (f as f64) / (frames as f64);
@@ -97,11 +98,13 @@ fn closed_loop_four_bar_crank_rocker_residual_under_1e5() {
         let rep = solver.step(&rig, dt, &drives);
         worst_residual = worst_residual.max(rep.max_loop_residual_m);
 
-        // Compare solved pin C world position against exact analytic circle-circle intersection
+        // Pin B is where the drive puts the crank, and pin C the circle-circle intersection from there.
         let poses = solver.link_world_transforms();
+        let b_exact = Vec3::new(l1 * theta.sin(), 0.0, l1 * theta.cos());
         let b_solved = poses[cr.0].transform_point(Vec3::new(0.5 * l1, 0.0, 0.0));
+        worst_crank_err = worst_crank_err.max((b_solved - b_exact).length());
         let c_solved = poses[ro.0].transform_point(Vec3::new(0.5 * l3, 0.0, 0.0));
-        let c_exact = analytic_four_bar_pin_c(b_solved, l2, d, l3);
+        let c_exact = analytic_four_bar_pin_c(b_exact, l2, d, l3);
         worst_analytic_err = worst_analytic_err.max((c_solved - c_exact).length());
     }
 
@@ -109,6 +112,7 @@ fn closed_loop_four_bar_crank_rocker_residual_under_1e5() {
         worst_residual < 1e-5,
         "4-bar closed-loop pin residual too high: {worst_residual:.3e} m"
     );
+    assert!(worst_crank_err < 1e-3, "the crank missed its drive by {worst_crank_err:.3e} m");
     assert!(
         worst_analytic_err < 1e-3,
         "4-bar pin C deviated from analytic solution: {worst_analytic_err:.3e} m"
@@ -169,6 +173,7 @@ fn gear_ratio_phase_lock_over_three_revolutions() {
     let steps = 180;
     let total_angle = 6.0 * PI; // 3 full revolutions (1080 deg)
     let mut max_phase_err = 0.0f64;
+    let mut max_drive_err = 0.0f64;
 
     for s in 1..=steps {
         let target = total_angle * (s as f64) / (steps as f64);
@@ -180,7 +185,13 @@ fn gear_ratio_phase_lock_over_three_revolutions() {
         let th2 = solver.joint_angle(j2);
         let phase_err = (th2 - ratio * th1).abs();
         max_phase_err = max_phase_err.max(phase_err);
+        max_drive_err = max_drive_err.max((th1 - target).abs());
     }
+    assert!(max_drive_err < 1e-3, "the driven gear missed its drive by {max_drive_err:.3e} rad");
+    // The parts themselves turned, not only the count: each gear is back where it began.
+    let poses = solver.link_world_transforms();
+    assert!(poses[g1.0].transform_dir(Vec3::X).dot(Vec3::X) > 0.99999);
+    assert!(poses[g2.0].transform_dir(Vec3::X).dot(Vec3::X) > 0.99999);
 
     assert!(
         max_phase_err < 1e-4,
@@ -243,17 +254,33 @@ fn hydraulic_piston_coaxial_and_stroke_bounds() {
         compliance: 0.0,
     });
 
-    let mut solver = XpbdSolver::from_rig(&rig, XpbdConfig::default());
-    let mut drives = HashMap::new();
-    drives.insert(j_boom, JointDrive::Position { target: -0.45, compliance: 0.0 });
-    let rep = solver.step(&rig, 1.0 / 60.0, &drives);
-    let stroke = rep.piston_strokes[0].1;
-    assert!(stroke >= 0.079 && stroke <= 0.351);
+    let lift = |rig: &bonedry_core::RigGraph, compliance: f64| {
+        let mut solver = XpbdSolver::from_rig(rig, XpbdConfig::default());
+        let drives = HashMap::from([(j_boom, JointDrive::Position { target: -0.45, compliance })]);
+        let mut stroke = 0.0;
+        for _ in 0..60 {
+            stroke = solver.step(rig, 1.0 / 60.0, &drives).piston_strokes[0].1;
+        }
+        (solver.joint_angle(j_boom), stroke, solver.link_world_transforms())
+    };
+    // Where the rod's mount on the boom goes when the boom has turned by `angle`.
+    let mount = |angle: f64| Vec3::new(0.25 * angle.cos(), 0.0, 0.10 - 0.25 * angle.sin());
+    let foot = Vec3::new(0.12, 0.0, 0.02);
 
-    let poses = solver.link_world_transforms();
-    let cyl_axis = poses[pc.0].transform_dir(Vec3::Z).normalize_or_zero();
-    let rod_axis = poses[pr.0].transform_dir(Vec3::Z).normalize_or_zero();
-    assert!(cyl_axis.dot(rod_axis) > 0.999999);
+    let (angle, stroke, poses) = lift(&rig, 0.0);
+    assert!((angle + 0.45).abs() < 1e-3, "the boom stopped at {angle:.4} rad");
+    let along = mount(-0.45) - foot;
+    assert!((stroke - along.length()).abs() < 1e-3, "stroke {stroke:.4}, wanted {:.4}", along.length());
+    for part in [pc, pr] {
+        let axis = poses[part.0].transform_dir(Vec3::Z).normalize_or_zero();
+        assert!(axis.dot(along.normalize_or_zero()) > 0.99999, "a piston part points along {axis:?}, the mounts along {along:?}");
+    }
+
+    // A shorter piston stops the same boom at the end of its stroke.
+    rig.pistons[0].stroke_range = (0.08, 0.18);
+    let (angle, stroke, _) = lift(&rig, 1e-2);
+    assert!((stroke - 0.18).abs() < 1e-3, "the piston stopped at {stroke:.4} m");
+    assert!(angle < -0.1 && angle > -0.40, "the boom stopped at {angle:.4} rad");
 }
 
 #[test]
