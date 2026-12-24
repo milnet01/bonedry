@@ -368,21 +368,32 @@ mod tests {
 
     #[test]
     fn gate_accepts_only_in_band_improvements() {
-        // Stiff (crisp) weights leave room for smoothing to help.
-        let (rig, sm) = twist_arm(0.95, false);
         let cfg = quick();
+        // Weights that change slowly along the arm: a round of smoothing helps.
+        let (rig, sm) = twist_arm(0.2, false);
         let (out, rep) = refine_skin(&rig, &sm, &cfg);
         assert_eq!(rep.candidates.len(), 4);
-        if rep.applied {
-            let (lo, hi) = cfg.motion_band;
-            assert!(rep.motion.global_amplitude_ratio >= lo && rep.motion.global_amplitude_ratio <= hi);
-            assert!(rep.fragility_reduction_pct > 0.0 && rep.arap_reduction_pct > 0.0 && rep.area_reduction_pct > 0.0);
-            let chosen = rep.candidates.iter().find(|c| c.iterations == rep.iterations).unwrap();
-            assert!(chosen.motion_ok && chosen.improves);
-        } else {
-            assert_eq!(out.weights, sm.weights);
-            assert!(rep.candidates.iter().all(|c| !(c.motion_ok && c.improves)));
-        }
+        assert!(rep.applied, "{}", rep.reason);
+        assert_ne!(out.weights, sm.weights);
+        assert_eq!(skin_quality(&rig, &out, &cfg.quality_poses), rep.after);
+        let (lo, hi) = cfg.motion_band;
+        assert!(rep.motion.global_amplitude_ratio >= lo && rep.motion.global_amplitude_ratio <= hi);
+        assert!(rep.fragility_reduction_pct > 0.0 && rep.arap_reduction_pct > 0.0 && rep.area_reduction_pct > 0.0);
+        let chosen = rep.candidates.iter().find(|c| c.iterations == rep.iterations).unwrap();
+        assert!(chosen.motion_ok && chosen.improves);
+
+        // The same weights with no change of motion allowed.
+        let still = RefineConfig { motion_band: (1.0, 1.0), ..cfg };
+        let (out, rep) = refine_skin(&rig, &sm, &still);
+        assert!(!rep.applied && rep.reason.contains("motion out of band"), "{}", rep.reason);
+        assert_eq!(out.weights, sm.weights);
+
+        // Weights that change sharply, where every round of smoothing makes something worse.
+        let (rig, sm) = twist_arm(0.95, false);
+        let (out, rep) = refine_skin(&rig, &sm, &quick());
+        assert!(!rep.applied && rep.reason.contains("no candidate lowered"), "{}", rep.reason);
+        assert!(rep.candidates.iter().all(|c| !c.improves));
+        assert_eq!(out.weights, sm.weights);
     }
 
     #[test]
@@ -399,21 +410,33 @@ mod tests {
 
     #[test]
     fn pis_gate_requires_beating_the_smoothing_baseline() {
-        let (rig, sm) = twist_arm(0.95, false);
-        let pis = crate::pis::PisConfig { n_pairs: 4, n_iterations: 40, warmup: 10, ..Default::default() };
-        let cfg = RefineConfig { method: RefineMethod::Pis, pis, ..quick() };
-        let (out, rep) = refine_skin(&rig, &sm, &cfg);
+        // PIS moves this small arm less than the usual band allows, so the band is opened: what is
+        // tested here is the comparison with smoothing.
+        let cfg = |rounds: usize| RefineConfig {
+            method: RefineMethod::Pis,
+            pis: crate::pis::PisConfig { n_pairs: 4, n_iterations: rounds, warmup: rounds.min(10), ..Default::default() },
+            motion_band: (0.0, 9.0),
+            ..quick()
+        };
+        // Given time it beats smoothing.
+        let (rig, sm) = twist_arm(0.2, false);
+        let (out, rep) = refine_skin(&rig, &sm, &cfg(200));
         let baseline = rep.baseline_fragility_reduction_pct.expect("PIS reports its smoothing baseline");
+        assert!(rep.applied, "{}", rep.reason);
+        assert_ne!(out.weights, sm.weights);
+        assert!(baseline > 0.0 && rep.fragility_reduction_pct > baseline);
         assert_eq!(rep.candidates.len(), 1);
-        if rep.applied {
-            assert!(rep.fragility_reduction_pct > baseline);
-            assert!(rep.candidates[0].motion_ok && rep.candidates[0].improves);
-        } else {
-            assert_eq!(out.weights, sm.weights);
-            assert!(rep.reason.starts_with("gate: PIS"), "{}", rep.reason);
-        }
+        assert!(rep.candidates[0].motion_ok && rep.candidates[0].improves);
+
+        // After one step it improves the weights, but less than smoothing does.
+        let (rig, sm) = twist_arm(0.0, false);
+        let (out, rep) = refine_skin(&rig, &sm, &cfg(1));
+        assert!(rep.candidates[0].motion_ok && rep.candidates[0].improves);
+        assert!(!rep.applied && rep.reason.contains("did not beat the smoothing baseline"), "{}", rep.reason);
+        assert_eq!(out.weights, sm.weights);
+
         // Gate off always applies, and the weights stay glTF-valid.
-        let (forced, frep) = refine_skin(&rig, &sm, &RefineConfig { gate: false, ..cfg });
+        let (forced, frep) = refine_skin(&rig, &sm, &RefineConfig { gate: false, ..cfg(1) });
         assert!(frep.applied);
         assert!(forced.weights.iter().all(|w| (w.iter().sum::<f32>() - 1.0).abs() < 1e-5));
     }

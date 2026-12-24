@@ -22,16 +22,26 @@ fn dsl_refine_skin_reports_gate_outcome() {
         .expect("refine_skin eval");
     assert_eq!(out.skin_refine.len(), 1, "{out:?}");
     let s = &out.skin_refine[0];
-    if s.applied {
-        assert!(s.iterations >= 1 && s.iterations <= 8);
-        assert!(s.fragility_reduction_pct > 0.0 && s.arap_reduction_pct > 0.0 && s.area_reduction_pct > 0.0);
-        for r in [s.global_amplitude_ratio, s.high_motion_amplitude_ratio] {
-            assert!((0.95..=1.05).contains(&r), "{s:?}");
-        }
-    } else {
-        assert_eq!(s.iterations, 0);
-        assert!(s.reason.starts_with("gate:"), "{s:?}");
+    assert!(s.applied, "{s:?}");
+    assert!(s.iterations >= 1 && s.iterations <= 8);
+    assert!(s.fragility_reduction_pct > 0.0 && s.arap_reduction_pct > 0.0 && s.area_reduction_pct > 0.0);
+    for r in [s.global_amplitude_ratio, s.high_motion_amplitude_ratio] {
+        assert!((0.95..=1.05).contains(&r), "{s:?}");
     }
+
+    // Skin already smoothed far past its best has nothing to gain, and the script is told so.
+    let twice = engine
+        .eval_script(
+            "rig = biped_rig(\"hero\", res=24, mode=\"lbs\") | refine_skin(gate=false, iters=2048) | refine_skin(iters=1)",
+            false,
+            &[],
+            None,
+        )
+        .expect("refine_skin eval");
+    let s = &twice.skin_refine[1];
+    assert!(!s.applied && s.iterations == 0, "{s:?}");
+    assert!(s.reason.starts_with("gate:"), "{s:?}");
+
     // Report is serialized for agents, and omitted when the op is not used.
     let json = serde_json::to_value(&out).unwrap();
     assert!(json["skin_refine"][0]["reason"].is_string());
@@ -85,10 +95,7 @@ fn applied_refinement_holds_up_under_the_oracle() {
     for c in &rep.candidates {
         eprintln!("  candidate {c:?}");
     }
-    if !rep.applied {
-        assert_eq!(refined.weights, before_rig.skinned_meshes[0].weights);
-        return;
-    }
+    assert!(rep.applied, "{}", rep.reason);
     let mut after_rig = before_rig.clone();
     after_rig.skinned_meshes[0] = refined;
     // The report's "after" is what an independent recomputation of the result gives.
