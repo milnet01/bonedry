@@ -1,7 +1,7 @@
 //! 2D BoneDry-Pipe DSL evaluator (`engine_2d`), cleanly decoupled from 3D `engine.rs` while
 //! sharing `RuntimeVal`, `TxStore`, `AddonRegistry`, and polymorphic operator dispatch.
 
-use crate::engine::{bool_kw, check_frames, count_kw, either, f64_kw, frames_of, get_kw, get_pos_or_kw, join_base, lint_kw, name_at, named, need, need_at, opt_f64, opt_str, opt_vec2, range_kw, spin_or_swing, str_kw, vec2_kw, BoneDryEngine, Moving, RuntimeVal};
+use crate::engine::{bool_kw, check_frames, count_kw, either, f64_kw, frames_of, get_kw, get_pos_or_kw, join_base, lint_kw, name_at, named, need, need_at, opt_f64, opt_str, opt_vec2, range_kw, swing_kw, str_kw, vec2_kw, BoneDryEngine, Moving, RuntimeVal, Swing};
 use bonedry_bind::{
     bind_rigid_2d, bind_skin_2d, build_biped_2d, build_car_2d, build_plant_2d, build_quadruped_2d,
     build_ragdoll_2d, resize_biped_2d, BIPED_2D_HEIGHT, recompute_rig2d_inertia, PartInput2D, Skin2DConfig, Skin2DMethod,
@@ -158,10 +158,13 @@ pub(crate) struct Moving2D {
     pub(crate) duration: f64,
     pub(crate) fps: f64,
     pub(crate) looped: bool,
-    pub(crate) actuates: Vec<ActuateTarget2D>,
+    /// The joint moves, kept for good like the keyframes and the draw orders: a new movement gets them all again.
+    pub(crate) actuates: Vec<(ActuateTarget2D, Swing)>,
     pub(crate) ik_tracks: Vec<IkTrack2DSpec>,
     pub(crate) keyframes: Vec<Keyframe2DSpec>,
     pub(crate) draw_orders: Vec<DrawOrderEvent2D>,
+    /// How many of the joint moves, keyframes and draw orders `clip` has.
+    pub(crate) laid: [usize; 3],
     pub(crate) clip: Option<Box<Clip2D>>,
 }
 
@@ -179,18 +182,20 @@ impl Moving2D {
             ik_tracks: Vec::new(),
             keyframes: Vec::new(),
             draw_orders: Vec::new(),
+            laid: [0; 3],
             clip: None,
         };
         Box::new(empty).with(clip)
     }
 
-    /// The same figure with a new movement, over which what still waits is laid.
+    /// The same figure with a new movement, over which the joint moves, keyframes and draw orders are laid again.
     #[inline(never)]
     pub(crate) fn with(mut self: Box<Self>, clip: Clip2D) -> RuntimeVal {
         self.name = clip.name.clone();
         self.duration = clip.duration;
         self.fps = clip.fps;
         self.looped = clip.looped;
+        self.laid = [0; 3];
         self.clip = Some(Box::new(clip));
         RuntimeVal::ClipBuilder2D(self)
     }
@@ -201,30 +206,46 @@ impl Moving2D {
         self.with(clip)
     }
 
-    /// Make the movement if there is none yet, then lay the joint moves, keyframes and draw orders over it that still
-    /// wait. Each is laid once, so the lists come back empty.
+    /// Make the movement if there is none yet, then lay the joint moves, keyframes and draw orders over it that it does
+    /// not have yet. The joint moves go to the clips packed with it too.
     #[inline(never)]
     pub(crate) fn lay(&mut self) -> &mut Clip2D {
-        let Self { rig, name, duration, fps, looped, actuates, ik_tracks, keyframes, draw_orders, clip } = self;
+        let Self { rig, name, duration, fps, looped, actuates, ik_tracks, keyframes, draw_orders, laid, clip } = self;
+        let on = |drives: &[(ActuateTarget2D, Swing)], looped: bool| -> Vec<ActuateTarget2D> {
+            let drive = |(t, swing): &(ActuateTarget2D, Swing)| {
+                let (continuous, cyclic) = swing.on(looped);
+                ActuateTarget2D { continuous, cyclic, ..t.clone() }
+            };
+            drives.iter().map(drive).collect()
+        };
         let clip = clip.get_or_insert_with(|| {
             if !ik_tracks.is_empty() {
                 Box::new(generate_ik_track_multi_2d(rig, &*name, *duration, *fps, *looped, ik_tracks))
             } else if !actuates.is_empty() {
-                Box::new(generate_actuate_2d(rig, &*name, *duration, *fps, *looped, &std::mem::take(actuates), XpbdConfig2D::default()))
+                laid[0] = actuates.len();
+                Box::new(generate_actuate_2d(rig, &*name, *duration, *fps, *looped, &on(actuates, *looped), XpbdConfig2D::default()))
             } else {
                 let mut c = Clip2D::new(&**name, *duration, *fps, *looped);
                 apply_keyframes_2d(rig, &mut c, &[], &[]);
                 Box::new(c)
             }
         });
-        if !(actuates.is_empty() && keyframes.is_empty()) {
-            // The garments hung from the poses that change now.
+        if laid[0] < actuates.len() {
+            // The motors of a closed machine pose it together.
+            let closed = !(rig.equalities.is_empty() && rig.partition_spanning_tree().1.is_empty());
+            let new = &actuates[if closed { 0 } else { laid[0] }..];
+            apply_actuate_2d(rig, clip, &on(new, clip.looped));
+            for c in &mut clip.packed_clips {
+                apply_actuate_2d(rig, c, &on(new, c.looped));
+                c.cloth_tracks.clear();
+            }
+        }
+        if laid[0] < actuates.len() || laid[1] < keyframes.len() {
+            // The garments hung from the poses that changed.
             clip.cloth_tracks.clear();
         }
-        if !actuates.is_empty() {
-            apply_actuate_2d(rig, clip, &std::mem::take(actuates));
-        }
-        apply_keyframes_2d(rig, clip, &std::mem::take(keyframes), &std::mem::take(draw_orders));
+        apply_keyframes_2d(rig, clip, &keyframes[laid[1]..], &draw_orders[laid[2]..]);
+        *laid = [actuates.len(), keyframes.len(), draw_orders.len()];
         clip
     }
 
@@ -898,6 +919,7 @@ pub(crate) fn eval_call_2d(
                 ik_tracks: Vec::new(),
                 keyframes: Vec::new(),
                 draw_orders: Vec::new(),
+                laid: [0; 3],
                 clip: None,
             })))
         }
@@ -972,15 +994,16 @@ pub(crate) fn eval_call_2d(
             let ease = opt_str(get_kw(&call.args, "ease"))?
                 .map(EaseMode::parse)
                 .unwrap_or(EaseMode::Smoothstep);
-            let (continuous, cyclic) = spin_or_swing(&call.args, m.looped, (!is_linear).then_some(raw_to - raw_from))?;
-            m.actuates.push(ActuateTarget2D {
+            let swing = swing_kw(&call.args, (!is_linear).then_some(raw_to - raw_from))?;
+            let target = ActuateTarget2D {
                 joint_id: jid,
                 from,
                 to,
                 ease,
-                cyclic,
-                continuous,
-            });
+                cyclic: false,
+                continuous: false,
+            };
+            m.actuates.push((target, swing));
             Ok(RuntimeVal::ClipBuilder2D(m))
         }
 
@@ -1188,7 +1211,8 @@ pub(crate) fn eval_call_2d(
             } else {
                 rollout_rig2d_policy(&m.rig, &policy, &m.name, m.duration, m.fps, seed, ee, &targets)
             };
-            Ok(m.with(out_clip))
+            // It has the joint moves and keyframes already.
+            Ok(if call.name == "policy_blend" { Moving2D::of(m.rig, out_clip) } else { m.with(out_clip) })
         }
 
         "avoid_collisions" | "avoid_collisions_2d" => {

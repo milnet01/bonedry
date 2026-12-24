@@ -206,7 +206,7 @@ pub fn generate_actuate_2d(
     let eval_target = |tgt: &ActuateTarget2D, u: f64| -> f64 {
         if tgt.continuous {
             tgt.from + (tgt.to - tgt.from) * u
-        } else if tgt.cyclic || looped {
+        } else if tgt.cyclic {
             let phase = if u <= 0.5 {
                 tgt.ease.eval(2.0 * u)
             } else {

@@ -78,41 +78,74 @@ pub(crate) struct Moving {
     pub(crate) duration: f64,
     pub(crate) fps: f64,
     pub(crate) looped: bool,
-    pub(crate) actuates: Vec<ActuateTarget>,
+    /// The joint moves, kept for good: a new movement gets them all again.
+    pub(crate) actuates: Vec<(ActuateTarget, Swing)>,
+    /// How many of them `clip` has.
+    pub(crate) laid: usize,
     pub(crate) clip: Option<Box<Clip>>,
+}
+
+/// What a script says about the way a driven joint goes. The clip that it is laid on settles the rest.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Swing {
+    cyclic: Option<bool>,
+    continuous: Option<bool>,
+    whole_circles: bool,
+}
+
+impl Swing {
+    /// `continuous` and `cyclic` on a clip. On one that loops, a turn through whole circles goes round at a steady
+    /// speed and any other move goes there and back.
+    pub(crate) fn on(self, looped: bool) -> (bool, bool) {
+        let continuous = self.continuous.unwrap_or(looped && self.cyclic.is_none() && self.whole_circles);
+        (continuous, self.cyclic.unwrap_or(looped && !continuous))
+    }
 }
 
 impl Moving {
     /// A finished clip and the figure it moves.
     #[inline(never)]
     pub(crate) fn of(rig: Box<RigGraph>, clip: Clip) -> RuntimeVal {
-        RuntimeVal::ClipBuilder(Box::new(Self {
-            rig,
-            name: clip.name.clone(),
-            duration: clip.duration,
-            fps: clip.fps,
-            looped: clip.looped,
-            actuates: Vec::new(),
-            clip: Some(Box::new(clip)),
-        }))
+        let empty = Self { rig, name: String::new(), duration: 0.0, fps: 0.0, looped: false, actuates: Vec::new(), laid: 0, clip: None };
+        Box::new(empty).with(clip)
     }
 
-    /// The same figure with a new movement.
-    pub(crate) fn with(self: Box<Self>, clip: Clip) -> RuntimeVal {
-        Self::of(self.rig, clip)
+    /// The same figure with a new movement, over which the joint moves are laid again.
+    #[inline(never)]
+    pub(crate) fn with(mut self: Box<Self>, clip: Clip) -> RuntimeVal {
+        self.name = clip.name.clone();
+        self.duration = clip.duration;
+        self.fps = clip.fps;
+        self.looped = clip.looped;
+        self.laid = 0;
+        self.clip = Some(Box::new(clip));
+        RuntimeVal::ClipBuilder(self)
     }
 
-    /// Lay the joint moves that still wait over the movement, or make one of them. Each is laid once.
+    /// Lay the joint moves that the movement does not have yet over it and the clips packed with it, or make a
+    /// movement of them.
     #[inline(never)]
     fn lay(&mut self, solver: XpbdConfig) {
-        let drives = std::mem::take(&mut self.actuates);
-        match &mut self.clip {
-            Some(c) if !drives.is_empty() => apply_actuate(&self.rig, c, &drives),
-            None if !drives.is_empty() => {
-                let made = generate_actuate(&self.rig, self.name.clone(), self.duration, self.fps, self.looped, &drives, solver);
-                self.clip = Some(Box::new(made));
-            }
-            _ => {}
+        let Self { rig, name, duration, fps, looped, actuates, laid, clip } = self;
+        if *laid == actuates.len() {
+            return;
+        }
+        // The motors of a closed machine pose it together.
+        let closed = !(rig.equalities.is_empty() && rig.partition_spanning_tree().1.is_empty());
+        let new = &actuates[if closed { 0 } else { *laid }..];
+        *laid = actuates.len();
+        let on = |looped: bool| -> Vec<ActuateTarget> {
+            let drive = |(t, swing): &(ActuateTarget, Swing)| {
+                let (continuous, cyclic) = swing.on(looped);
+                ActuateTarget { continuous, cyclic, ..t.clone() }
+            };
+            new.iter().map(drive).collect()
+        };
+        if let Some(c) = clip {
+            apply_actuate(rig, c, &on(c.looped));
+            c.packed_clips.iter_mut().for_each(|c| apply_actuate(rig, c, &on(c.looped)));
+        } else {
+            *clip = Some(Box::new(generate_actuate(rig, name.clone(), *duration, *fps, *looped, &on(*looped), solver)));
         }
     }
 
@@ -703,7 +736,6 @@ impl BoneDryEngine {
                 continue;
             }
             let marks = soft_marks(&cur);
-            let waiting = joints_still_to_drive(&stage.name, &mut cur);
             ASKED.take();
             cur = self.eval_call(
                 stage,
@@ -717,9 +749,6 @@ impl BoneDryEngine {
                 base_dir,
             )?;
             check_arguments(stage, &ASKED.take())?;
-            if let RuntimeVal::ClipBuilder(m) = &mut cur {
-                m.actuates.extend(waiting);
-            }
             check_cloth(&cur)?;
             drop_left_behind(&marks, &mut cur);
         }
@@ -1441,7 +1470,7 @@ impl BoneDryEngine {
                     .map(|s| s.to_string())
                     .or(pos_clip_name)
                     .unwrap_or_else(|| "clip".to_string());
-                Ok(RuntimeVal::ClipBuilder(Box::new(Moving { rig: Box::new(rig), name, duration, fps, looped, actuates: Vec::new(), clip: None })))
+                Ok(RuntimeVal::ClipBuilder(Box::new(Moving { rig: Box::new(rig), name, duration, fps, looped, actuates: Vec::new(), laid: 0, clip: None })))
             }
             "actuate" => {
                 let mut m = animated(input, "actuate")?;
@@ -1468,16 +1497,16 @@ impl BoneDryEngine {
                 let ease = opt_str(get_kw(&call.args, "ease"))?
                     .map(EaseMode::parse)
                     .unwrap_or(EaseMode::Cubic);
-                let (continuous, cyclic) = spin_or_swing(&call.args, m.looped, (!is_slider).then_some(to_raw - from_raw))?;
-
-                m.actuates.push(ActuateTarget {
+                let swing = swing_kw(&call.args, (!is_slider).then_some(to_raw - from_raw))?;
+                let target = ActuateTarget {
                     joint_id: jid,
                     from,
                     to,
                     ease,
-                    cyclic,
-                    continuous,
-                });
+                    cyclic: false,
+                    continuous: false,
+                };
+                m.actuates.push((target, swing));
                 Ok(RuntimeVal::ClipBuilder(m))
             }
             "explode" => {
@@ -1711,7 +1740,8 @@ impl BoneDryEngine {
                     };
                     resolve_clip_collisions(&m.rig, &clip, &rcfg).0
                 };
-                Ok(m.with(resolved))
+                m.clip = Some(Box::new(resolved));
+                Ok(RuntimeVal::ClipBuilder(m))
             }
             "smooth" => {
                 let mut val = input;
@@ -1834,19 +1864,6 @@ fn check_cloth(val: &RuntimeVal) -> Result<(), String> {
         return Ok(());
     }
     Err(format!("{points} cloth and hair points over {frames:.0} frames: the limit is {MAX_CLOTH_POINTS} in all"))
-}
-
-/// The `actuate()` moves that come before a stage which makes a whole new movement: they are laid over it.
-fn joints_still_to_drive(stage: &str, val: &mut RuntimeVal) -> Vec<ActuateTarget> {
-    let makes_a_movement = matches!(
-        stage,
-        "explode" | "turntable" | "policy_rollout" | "walk_cycle" | "wind_sway" | "ik_track" | "idle_breathe" | "run_cycle"
-            | "swing_attack" | "hit_react" | "jump_arc" | "dodge_roll" | "crouch_walk" | "strafe_pack" | "quadruped_gait"
-    );
-    match val {
-        RuntimeVal::ClipBuilder(m) if makes_a_movement => std::mem::take(&mut m.actuates),
-        _ => Vec::new(),
-    }
 }
 
 /// One number for a list of numbers, to see whether a stage changed it.
@@ -2102,14 +2119,14 @@ pub(crate) fn str_kw<'a>(args: &'a [Arg], key: &str, default: &'a str) -> Result
     Ok(opt_str(get_kw(args, key))?.unwrap_or(default))
 }
 
-/// The `continuous` and `cyclic` settings of `actuate()`. A looping turn through whole circles, `turn_deg` in all,
-/// goes round at a steady speed unless either is given; any other looping move goes there and back.
-pub(crate) fn spin_or_swing(args: &[Arg], looped: bool, turn_deg: Option<f64>) -> Result<(bool, bool), String> {
-    let cyclic = opt_bool(get_kw(args, "cyclic"))?;
+/// The `continuous` and `cyclic` settings of `actuate()`; `turn_deg` is how far a turning joint goes.
+pub(crate) fn swing_kw(args: &[Arg], turn_deg: Option<f64>) -> Result<Swing, String> {
     let circles = turn_deg.map_or(0.0, |t| t.abs() / 360.0);
-    let whole = circles >= 0.999 && (circles - circles.round()).abs() < 1e-3;
-    let continuous = bool_kw(args, "continuous", looped && cyclic.is_none() && whole)?;
-    Ok((continuous, cyclic.unwrap_or(looped && !continuous)))
+    Ok(Swing {
+        cyclic: opt_bool(get_kw(args, "cyclic"))?,
+        continuous: opt_bool(get_kw(args, "continuous"))?,
+        whole_circles: circles >= 0.999 && (circles - circles.round()).abs() < 1e-3,
+    })
 }
 
 /// What a stage looks for among its arguments: the names, and how many arguments without one.
