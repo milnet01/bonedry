@@ -3,7 +3,7 @@
 
 use crate::engine::{
     bool_kw, check_frames, count_kw, f64_kw, frames_of, get_kw, get_pos_or_kw, opt_bool, opt_f64,
-    opt_str, opt_vec2, range_kw, str_kw, vec2_kw, BoneDryEngine, RuntimeVal,
+    opt_str, opt_vec2, range_kw, spin_or_swing, str_kw, vec2_kw, BoneDryEngine, RuntimeVal,
 };
 use bonedry_bind::{
     bind_rigid_2d, bind_skin_2d, build_biped_2d, build_car_2d, build_plant_2d, build_quadruped_2d,
@@ -1028,9 +1028,7 @@ pub(crate) fn eval_call_2d(
             let ease = opt_str(get_kw(&call.args, "ease"))?
                 .map(EaseMode::parse)
                 .unwrap_or(EaseMode::Smoothstep);
-            let auto_cont = !is_linear && looped && ((raw_to - raw_from).abs() % 360.0).abs() < 1e-4 && (raw_to - raw_from).abs() >= 359.0;
-            let continuous = bool_kw(&call.args, "continuous", auto_cont)?;
-            let cyclic = bool_kw(&call.args, "cyclic", looped && !continuous)?;
+            let (continuous, cyclic) = spin_or_swing(&call.args, looped, (!is_linear).then_some(raw_to - raw_from))?;
             actuates.push(ActuateTarget2D {
                 joint_id: jid,
                 from,

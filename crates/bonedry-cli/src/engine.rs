@@ -1727,18 +1727,7 @@ impl BoneDryEngine {
                 let ease = opt_str(get_kw(&call.args, "ease"))?
                     .map(EaseMode::parse)
                     .unwrap_or(EaseMode::Cubic);
-                let continuous_kw = opt_bool(get_kw(&call.args, "continuous"))?;
-                let cyclic_kw = opt_bool(get_kw(&call.args, "cyclic"))?;
-                // Auto-enable continuous constant-velocity spin when looping an exact non-zero
-                // integer multiple of 360 deg (e.g. from=0, to=360) and neither flag was forced.
-                let delta_deg = (to_raw - from_raw).abs();
-                let is_full_turns = !is_slider
-                    && delta_deg >= 359.9
-                    && ((delta_deg / 360.0) - (delta_deg / 360.0).round()).abs() < 1e-3;
-                let continuous = continuous_kw.unwrap_or(
-                    looped && cyclic_kw.is_none() && is_full_turns,
-                );
-                let cyclic = cyclic_kw.unwrap_or(looped && !continuous);
+                let (continuous, cyclic) = spin_or_swing(&call.args, looped, (!is_slider).then_some(to_raw - from_raw))?;
 
                 actuates.push(ActuateTarget {
                     joint_id: jid,
@@ -2632,6 +2621,16 @@ pub(crate) fn opt_str(v: Option<&Value>) -> Result<Option<&str>, String> {
 #[inline(never)]
 pub(crate) fn str_kw<'a>(args: &'a [Arg], key: &str, default: &'a str) -> Result<&'a str, String> {
     Ok(opt_str(get_kw(args, key))?.unwrap_or(default))
+}
+
+/// The `continuous` and `cyclic` settings of `actuate()`. A looping turn through whole circles, `turn_deg` in all,
+/// goes round at a steady speed unless either is given; any other looping move goes there and back.
+pub(crate) fn spin_or_swing(args: &[Arg], looped: bool, turn_deg: Option<f64>) -> Result<(bool, bool), String> {
+    let cyclic = opt_bool(get_kw(args, "cyclic"))?;
+    let circles = turn_deg.map_or(0.0, |t| t.abs() / 360.0);
+    let whole = circles >= 0.999 && (circles - circles.round()).abs() < 1e-3;
+    let continuous = bool_kw(args, "continuous", looped && cyclic.is_none() && whole)?;
+    Ok((continuous, cyclic.unwrap_or(looped && !continuous)))
 }
 
 pub(crate) fn get_kw<'a>(args: &'a [Arg], key: &str) -> Option<&'a Value> {

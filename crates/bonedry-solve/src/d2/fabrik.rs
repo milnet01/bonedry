@@ -160,7 +160,8 @@ pub fn solve_fabrik_multi_branch_2d(
         if max_err <= tolerance_m {
             break;
         }
-        let mut base_sum = Vec2::ZERO;
+        // The anchor pulls too, so that the hip does not drift after the limbs.
+        let mut base_sum = root_anchor;
         for (bi, b) in cur.iter_mut().enumerate() {
             let n = b.len();
             if n < 2 {
@@ -174,7 +175,7 @@ pub fn solve_fabrik_multi_branch_2d(
             }
             base_sum += b[0];
         }
-        sub_base = base_sum / (cur.len() as f64);
+        sub_base = base_sum / ((cur.len() + 1) as f64);
         for (bi, b) in cur.iter_mut().enumerate() {
             if b.len() < 2 {
                 continue;

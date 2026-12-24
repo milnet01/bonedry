@@ -411,3 +411,22 @@ fn xpbd_2d_edge_chain_ghost_vertex_smooth_slide() {
     assert!(min_y > 0.095, "the slider sank into the floor, min_y={min_y}");
     assert!(max_y < 0.125, "slider should not pop up over internal ghost vertices, max_y={max_y}");
 }
+
+/// The same limbs, flat and in space, end in the same place, and the hip stays near its anchor.
+#[test]
+fn a_shared_hip_holds_its_anchor_in_2d_as_in_3d() {
+    let anchor = Vec2::new(0.0, 1.0);
+    let limbs = [vec![anchor, Vec2::new(-0.2, 0.6), Vec2::new(-0.2, 0.2)], vec![anchor, Vec2::new(0.2, 0.6), Vec2::new(0.25, 0.2)]];
+    let targets = [Vec2::new(0.4, 0.4), Vec2::new(0.5, 0.5)];
+    let up = |p: &Vec2| bonedry_core::Vec3::new(p.x, 0.0, p.y);
+    let (hip, flat) = bonedry_solve::solve_fabrik_multi_branch_2d(anchor, &limbs, &targets, 200, 1e-6);
+    let solid_limbs = limbs.each_ref().map(|l| l.iter().map(up).collect::<Vec<_>>());
+    let (hip3, solid) = bonedry_solve::solve_fabrik_multi_branch(up(&anchor), &solid_limbs, &targets.each_ref().map(up), 200, 1e-6);
+    assert!((up(&hip) - hip3).length() < 1e-9, "the hip is at {hip:?} in 2D and at {hip3:?} in 3D");
+    for (f, s) in flat.iter().flatten().zip(solid.iter().flatten()) {
+        assert!((up(f) - *s).length() < 1e-9, "{f:?} in 2D, {s:?} in 3D");
+    }
+    for (limb, target) in flat.iter().zip(&targets) {
+        assert!(limb[2].distance(*target) < 0.02, "a foot is at {:?}, wanted {target:?}", limb[2]);
+    }
+}

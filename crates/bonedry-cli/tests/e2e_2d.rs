@@ -297,3 +297,31 @@ fn e2e_2d_improvements_svg_arcs_spine_godot_anim_svg_and_multi_ik() {
     assert_eq!(&c3_arts[1].bytes[..4], b"glTF");
     assert_eq!(&c3_arts[2].bytes[..8], &[137, 80, 78, 71, 13, 10, 26, 10]);
 }
+
+/// A looping turn through a whole circle spins, unless the script asks for there and back.
+#[test]
+fn a_full_turn_spins_or_swings_alike_in_2d_and_3d() {
+    let mut engine = BoneDryEngine::new_in_memory();
+    for (settings, half_way, end) in [("", 180.0, 360.0), (", cyclic=true", 360.0, 0.0), (", continuous=true", 180.0, 360.0), (", to=90", 90.0, 0.0)] {
+        let to = if settings.contains("to=") { "" } else { ", to=360" };
+        let tail = format!("animate(name=\"turn\", duration=1.0, fps=20, loop=true) | actuate(\"hub\", from=0{to}{settings}, ease=\"linear\")");
+        let flat = format!(
+            "a = assembly_2d() | part_rect(\"base\", size=(0.4, 0.1)) | part_rect(\"arm\", size=(0.4, 0.05), at=(0.2, 0.2))\n\
+             c = a | rig_from_parts(root=\"base\") | joint(\"hub\", parent=\"base\", child=\"arm\", type=\"revolute\", anchor=(0, 0.2)) | {tail}"
+        );
+        let solid = format!(
+            "a = assembly() | part_box(\"base\", size=(0.4, 0.4, 0.1)) | part_box(\"arm\", size=(0.4, 0.05, 0.05), at=(0.2, 0, 0.2))\n\
+             c = a | rig_from_parts(root=\"base\") | joint(\"hub\", parent=\"base\", child=\"arm\", type=\"hinge\", anchor=(0, 0, 0.2), axis=(0, 0, 1)) | {tail}"
+        );
+        engine.eval_script(&flat, false, &[], None).unwrap();
+        let in_2d = engine.store.current.clips_2d.values().next().unwrap().joint_tracks[0].values.clone();
+        engine.eval_script(&solid, false, &[], None).unwrap();
+        let in_3d = engine.store.current.clips.values().next().unwrap().joint_tracks[0].values.clone();
+        for (place, values) in [("2D", in_2d), ("3D", in_3d)] {
+            for (at, want) in [(values.len() / 2, half_way), (values.len() - 1, end)] {
+                let got = values[at].to_degrees();
+                assert!((got - want).abs() < 2.0, "{place} actuate({settings}): {got:.1} degrees on frame {at}, wanted {want}");
+            }
+        }
+    }
+}
