@@ -251,11 +251,17 @@ fn track_world(track: Option<&LinkTrack>, rest: Transform, f: usize) -> Transfor
     }
 }
 
+/// True when `clip` gives a link another size than it has at rest.
+fn resizes(rig: &RigGraph, clip: &Clip) -> bool {
+    clip.link_tracks.iter().any(|tr| rig.links.get(tr.link_id.0).is_some_and(|l| tr.scales.iter().any(|s| (*s - l.rest_world.scale).length() > 1e-6)))
+}
+
 /// Each link's pose in its parent's frame, for one frame of a clip that resizes links unevenly.
 ///
 /// A squashed parent skews what hangs on it, and a glTF node cannot hold a skew. So each link keeps its place, the
-/// direction of its Z axis, which runs along a bone, and its size along that axis; only the skew across it is lost.
-fn unskewed_locals(parents: &[Option<usize>], world: &[Vec<Transform>], f: usize) -> Vec<Transform> {
+/// direction of its bone, which runs along Z where the rig does not say, and its size along it; only the skew across
+/// it is lost.
+fn unskewed_locals(rig: &RigGraph, parents: &[Option<usize>], world: &[Vec<Transform>], f: usize) -> Vec<Transform> {
     // How a viewer will turn and stretch each link, from its parents' written poses.
     let mut shown: Vec<Option<Mat3>> = vec![None; parents.len()];
     let mut locals = vec![Transform::IDENTITY; parents.len()];
@@ -277,16 +283,29 @@ fn unskewed_locals(parents: &[Option<usize>], world: &[Vec<Transform>], f: usize
             let [a, b, c] = held.cols;
             let size = held.det();
             let inside = |v: Vec3| if size.abs() > 1e-12 { Vec3::new(v.dot(b.cross(c)), v.dot(c.cross(a)), v.dot(a.cross(b))) / size } else { v };
-            let [x, y, z] = [turn.cols[0] * to.scale.x, turn.cols[1] * to.scale.y, turn.cols[2] * to.scale.z].map(inside);
-            let along = z.normalize_or_zero();
-            let side = (x - along * x.dot(along)).normalize_or_zero();
-            let third = along.cross(side);
+            let axes = [turn.cols[0] * to.scale.x, turn.cols[1] * to.scale.y, turn.cols[2] * to.scale.z].map(inside);
+            let bone = rig.links[l].bone_tail_local.map_or(Vec3::Z, Vec3::normalize_or_zero);
+            // The axis nearest to the bone keeps its direction, the next one its side, and the last is square to both.
+            let size = bone.abs();
+            let k = if size.x > size.z && size.x >= size.y { 0 } else if size.y > size.z { 1 } else { 2 };
+            let along = axes[k].normalize_or_zero();
+            let side = (axes[(k + 1) % 3] - along * axes[(k + 1) % 3].dot(along)).normalize_or_zero();
+            let mut square = [Vec3::ZERO; 3];
+            (square[k], square[(k + 1) % 3], square[(k + 2) % 3]) = (along, side, along.cross(side));
+            let [x, y, z] = square;
             let flat = along.length_sq() < 0.5 || side.length_sq() < 0.5;
             locals[l] = Transform {
                 pos: inside(to.pos - from),
-                rot: if flat { Quat::IDENTITY } else { Quat::from_mat3(&Mat3::from_cols(side, third, along)).normalize() },
-                scale: Vec3::new(x.dot(side), y.dot(third), z.dot(along)),
+                rot: if flat { Quat::IDENTITY } else { Quat::from_mat3(&Mat3::from_cols(x, y, z)).normalize() },
+                scale: Vec3::new(axes[0].dot(x), axes[1].dot(y), axes[2].dot(z)),
             };
+            // A bone that runs between the axes is turned and sized the little that is left.
+            let want = axes[0] * bone.x + axes[1] * bone.y + axes[2] * bone.z;
+            let got = locals[l].rot.rotate_vec3(locals[l].scale.comp_mul(bone));
+            if !flat && (want - got).length() > 1e-9 * want.length() {
+                locals[l].rot = Quat::from_rotation_arc(got, want).mul(locals[l].rot).normalize();
+                locals[l].scale *= want.length() / got.length();
+            }
             let now = locals[l].rot.to_mat3().cols;
             let s = locals[l].scale;
             shown[l] = Some(held.mul_mat3(&Mat3::from_cols(now[0] * s.x, now[1] * s.y, now[2] * s.z)));
@@ -659,6 +678,8 @@ pub fn export_glb_bytes(rig: &RigGraph, clip: Option<&Clip>) -> Result<Vec<u8>, 
     // Optional baked animation clip(s) — exports ALL clips in `pack_clips([...])` + gameplay events/hitboxes!
     let mut animations: Vec<Value> = Vec::new();
     if let Some(primary_clip) = clip {
+        // A player keeps the last size it was given, so when one clip resizes the figure they all say its size.
+        let sized = primary_clip.all_clips().into_iter().any(|c| resizes(rig, c));
         for (clip_idx, c) in primary_clip.all_clips().into_iter().enumerate() {
             if c.times.is_empty() || c.link_tracks.is_empty() {
                 continue;
@@ -684,9 +705,9 @@ pub fn export_glb_bytes(rig: &RigGraph, clip: Option<&Clip>) -> Result<Vec<u8>, 
                 .enumerate()
                 .map(|(li, l)| (0..nf).map(|f| track_world(track_of[li], l.rest_world, f)).collect())
                 .collect();
-            let resized = rig.links.iter().zip(&world).any(|(l, w)| w.iter().any(|t| (t.scale - l.rest_world.scale).length() > 1e-6));
+            let resized = resizes(rig, c);
             let unskewed: Vec<Vec<Transform>> =
-                if resized { (0..nf).map(|f| unskewed_locals(&parent_link, &world, f)).collect() } else { Vec::new() };
+                if resized { (0..nf).map(|f| unskewed_locals(rig, &parent_link, &world, f)).collect() } else { Vec::new() };
             for li in 0..rig.links.len() {
                 let mut moves = track_of[li].is_some();
                 let mut up = parent_link[li];
@@ -694,7 +715,7 @@ pub fn export_glb_bytes(rig: &RigGraph, clip: Option<&Clip>) -> Result<Vec<u8>, 
                     moves = track_of[a].is_some();
                     up = parent_link[a];
                 }
-                if !moves {
+                if !moves && !sized {
                     continue;
                 }
                 let node_i = link_node_idx[li];
@@ -745,7 +766,7 @@ pub fn export_glb_bytes(rig: &RigGraph, clip: Option<&Clip>) -> Result<Vec<u8>, 
                     "target": { "node": node_i, "path": "rotation" }
                 }));
 
-                if resized {
+                if sized {
                     let s_vals: Vec<[f32; 3]> =
                         locals.iter().map(|&l| z_up_to_gltf_transform(&l).scale.to_f32_array()).collect();
                     let s_acc = bin.push_vec3_f32(&s_vals, None, false);
@@ -1124,10 +1145,10 @@ mod tests {
     }
 
     /// The numbers of an animation channel, frame by frame.
-    fn channel(glb: &[u8], node: usize, path: &str) -> Option<Vec<Vec<f64>>> {
+    fn channel(glb: &[u8], anim: usize, node: usize, path: &str) -> Option<Vec<Vec<f64>>> {
         let gltf = glb_json(glb);
         let bin = 28 + u32::from_le_bytes(glb[12..16].try_into().unwrap()) as usize;
-        let anim = &gltf["animations"][0];
+        let anim = &gltf["animations"][anim];
         let ch = anim["channels"].as_array().unwrap().iter().find(|c| c["target"]["node"] == node && c["target"]["path"] == path)?;
         let acc = &gltf["accessors"][anim["samplers"][ch["sampler"].as_u64().unwrap() as usize]["output"].as_u64().unwrap() as usize];
         let view = &gltf["bufferViews"][acc["bufferView"].as_u64().unwrap() as usize];
@@ -1140,12 +1161,25 @@ mod tests {
         Some(numbers.chunks_exact(width).map(<[f64]>::to_vec).collect())
     }
 
+    /// Where a viewer draws a point given in a node's own frame, at frame `k` of an animation, node by node.
+    fn drawn(glb: &[u8], anim: usize, name: &str, k: usize, mut p: Vec3) -> Vec3 {
+        let gltf = glb_json(glb);
+        let mut node = Some(node_index(&gltf, name));
+        while let Some(n) = node.filter(|&n| n != 0) {
+            let at = |path: &str| channel(glb, anim, n, path).unwrap()[k].clone();
+            let (t, r, s) = (at("translation"), at("rotation"), at("scale"));
+            p = Quat { x: r[0], y: r[1], z: r[2], w: r[3] }.rotate_vec3(p.comp_mul(Vec3::new(s[0], s[1], s[2]))) + Vec3::new(t[0], t[1], t[2]);
+            node = parent_of(&gltf, n);
+        }
+        p
+    }
+
     /// Multiplied out as a viewer does it, a bent and squashed chain keeps every bone's place, direction and length.
     #[test]
     fn a_squashed_figure_keeps_its_size_and_its_joints() {
         let (rig, mut clip) = leg_rig_and_clip();
         let glb = export_glb_bytes(&rig, Some(&clip)).unwrap();
-        assert!(channel(&glb, node_index(&glb_json(&glb), "thigh"), "scale").is_none(), "no bone changes size here");
+        assert!(channel(&glb, 0, node_index(&glb_json(&glb), "thigh"), "scale").is_none(), "no bone changes size here");
         for (i, tr) in clip.link_tracks.iter_mut().enumerate() {
             for (k, s) in tr.scales.iter_mut().enumerate() {
                 let long = 1.0 + 0.2 * (k * (i + 1)) as f64;
@@ -1153,27 +1187,76 @@ mod tests {
             }
         }
         let glb = export_glb_bytes(&rig, Some(&clip)).unwrap();
-        let gltf = glb_json(&glb);
         for tr in &clip.link_tracks {
             for k in 0..clip.num_frames() {
-                // Take the bone's head and a point one unit up its length (glTF Y) out to the world, node by node.
-                let (mut head, mut tip) = (Vec3::ZERO, Vec3::Y);
-                let mut node = Some(node_index(&gltf, &tr.link_name));
-                while let Some(n) = node.filter(|&n| n != 0) {
-                    let at = |path: &str| channel(&glb, n, path).unwrap()[k].clone();
-                    let (t, r, s) = (at("translation"), at("rotation"), at("scale"));
-                    let out = |p: Vec3| {
-                        Quat { x: r[0], y: r[1], z: r[2], w: r[3] }.rotate_vec3(p.comp_mul(Vec3::new(s[0], s[1], s[2]))) + Vec3::new(t[0], t[1], t[2])
-                    };
-                    (head, tip) = (out(head), out(tip));
-                    node = parent_of(&gltf, n);
-                }
+                // The bone's head, and a point one unit up its length (glTF Y).
+                let [head, tip] = [Vec3::ZERO, Vec3::Y].map(|p| drawn(&glb, 0, &tr.link_name, k, p));
                 let up = tr.rotations[k].rotate_vec3(Vec3::Z * tr.scales[k].z);
                 let want = [tr.positions[k], tr.positions[k] + up].map(crate::coords::z_up_to_gltf_vec3);
                 for (what, got, want) in [("head", head, want[0]), ("tip", tip, want[1])] {
                     assert!((got - want).length() < 1e-4, "{} at frame {k}: its {what} is at {got:?}, wanted {want:?}", tr.link_name);
                 }
             }
+        }
+    }
+
+    /// A chain whose bones run along `ways` of their own frames, squashed and bent, and what it looks like at rest.
+    fn bent_chain(ways: [Option<Vec3>; 3]) -> (RigGraph, Clip) {
+        let mut rig = RigGraph::new("chain");
+        let mut up = None;
+        for (i, way) in ways.into_iter().enumerate() {
+            let head = Vec3::new(0.3 * i as f64, 0.0, 1.0);
+            up = Some(rig.add_bone_world(format!("b{i}"), up, head, head + Vec3::Z * 0.3, None));
+            rig.links[i].bone_tail_local = way.map(|w| w * 0.3);
+        }
+        let mut clip = Clip::new("bend", 0.1, 30.0, false);
+        let nf = clip.num_frames();
+        clip.link_tracks = (0..3)
+            .map(|i| LinkTrack {
+                link_id: rig.links[i].id,
+                link_name: rig.links[i].name.clone(),
+                positions: (0..nf).map(|k| Vec3::new(0.3 * i as f64, 0.02 * k as f64, 1.0)).collect(),
+                rotations: vec![Quat::from_axis_angle(Vec3::new(0.2, 1.0, 0.1).normalize_or_zero(), -0.785 * i as f64); nf],
+                scales: vec![[Vec3::new(2.0, 1.0, 1.0), Vec3::ONE, Vec3::new(0.8, 1.0, 1.3)][i]; nf],
+            })
+            .collect();
+        (rig, clip)
+    }
+
+    /// A figure drawn in 2D has its bones along X, and a recorded one along any line.
+    #[test]
+    fn a_squashed_bone_keeps_its_direction_whichever_way_it_runs() {
+        let slant = Some(Vec3::new(0.6, 0.0, 0.8));
+        for ways in [[Some(Vec3::X); 3], [Some(Vec3::Y); 3], [slant; 3], [None; 3], [Some(Vec3::X), slant, None]] {
+            let (rig, clip) = bent_chain(ways);
+            let glb = export_glb_bytes(&rig, Some(&clip)).unwrap();
+            for (tr, way) in clip.link_tracks.iter().zip(ways) {
+                let tail = way.unwrap_or(Vec3::Z);
+                for (what, p) in [("head", Vec3::ZERO), ("tail", tail)] {
+                    let got = drawn(&glb, 0, &tr.link_name, 1, crate::coords::z_up_to_gltf_vec3(p));
+                    let want = crate::coords::z_up_to_gltf_vec3(tr.positions[1] + tr.rotations[1].rotate_vec3(p.comp_mul(tr.scales[1])));
+                    assert!((got - want).length() < 1e-4, "bones along {ways:?}: the {what} of {} is at {got:?}, wanted {want:?}", tr.link_name);
+                }
+            }
+        }
+    }
+
+    /// A player keeps the last size it was given, so a clip that follows a squash says its sizes too.
+    #[test]
+    fn every_packed_clip_writes_sizes_when_one_resizes() {
+        let (rig, mut clip) = bent_chain([Some(Vec3::X); 3]);
+        let squash = clip.clone();
+        clip.link_tracks.iter_mut().for_each(|t| t.scales.fill(Vec3::ONE));
+        let plain = export_glb_bytes(&rig, Some(&clip)).unwrap();
+        // This link stands still in the plain clip.
+        clip.link_tracks.remove(0);
+        clip.packed_clips.push(squash);
+        let glb = export_glb_bytes(&rig, Some(&clip)).unwrap();
+        for name in ["b0", "b1", "b2"] {
+            let node = node_index(&glb_json(&glb), name);
+            let sizes = channel(&glb, 0, node, "scale").unwrap_or_else(|| panic!("the plain clip leaves the size of {name} as it was"));
+            assert!(sizes.iter().flatten().all(|s| (s - 1.0).abs() < 1e-6), "{name}: {sizes:?}");
+            assert!(channel(&plain, 0, node, "scale").is_none(), "no clip resizes {name} here");
         }
     }
 }
