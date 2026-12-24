@@ -22,7 +22,7 @@ pub use balance_rl::{
     BALANCE_ACT_DIM, BALANCE_OBS_DIM,
 };
 pub use d2::{
-    apply_additive_layer_2d, apply_keyframes_2d, apply_look_at_2d, apply_root_motion_2d,
+    apply_actuate_2d, apply_additive_layer_2d, apply_keyframes_2d, apply_look_at_2d, apply_root_motion_2d,
     apply_secondary_chain_2d, apply_squash_stretch_2d, apply_two_hand_grip_2d, blend_rig2d_policy,
     generate_actuate_2d, generate_crouch_walk_2d, generate_dodge_roll_2d, generate_hit_react_2d,
     generate_idle_breathe_2d, generate_ik_track_2d, generate_ik_track_multi_2d,

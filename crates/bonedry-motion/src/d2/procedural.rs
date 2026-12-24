@@ -10,7 +10,7 @@ use crate::d2::spring::spring_follow_angle;
 use crate::procedural::EaseMode;
 use bonedry_core::d2::angle_diff;
 use bonedry_core::{
-    Clip2D, DrawOrderEvent2D, IkSolver2DKind, JointId, JointKind2D, JointTrack2D, LinkId,
+    Clip2D, DrawOrderEvent2D, IkSolver2DKind, JointId, JointTrack2D, LinkId,
     LinkTrack2D, Rig2D, Rot2, Transform2D, Vec2,
 };
 use bonedry_solve::{
@@ -316,6 +316,17 @@ pub fn generate_ik_track_2d(
     let mut tracks = init_link_tracks_2d(rig, n);
 
     let dofs = active_chain_dofs_2d(rig, spec.link);
+    let mut in_chain = vec![false; rig.links.len()];
+    dofs.iter().for_each(|d| in_chain[d.child.0] = true);
+    let holder = holders_2d(rig, &in_chain);
+    // Two-bone and FABRIK pose the chain alone; what hangs on it goes with it.
+    let bring_the_rest = |base: &[Transform2D], out: &mut [Transform2D]| {
+        for (l, h) in holder.iter().enumerate() {
+            if let (Some(h), false) = (*h, in_chain[l]) {
+                out[l] = carried_2d(&base[h], &out[h], &base[l]);
+            }
+        }
+    };
     let mut q_map: HashMap<JointId, f64> = HashMap::new();
 
     for fi in 0..n {
@@ -349,7 +360,7 @@ pub fn generate_ik_track_2d(
                     },
                 );
 
-                let mut out_poses = base_poses;
+                let mut out_poses = base_poses.clone();
                 // Align link d0.child from root_p -> sol.mid and link d1.child from sol.mid -> sol.end
                 let c0 = d0.child;
                 let c1 = d1.child;
@@ -376,6 +387,7 @@ pub fn generate_ik_track_2d(
                     scale: new_scale1,
                     shear: Vec2::ZERO,
                 };
+                bring_the_rest(&base_poses, &mut out_poses);
                 out_poses
             }
             IkSolver2DKind::Fabrik if !dofs.is_empty() => {
@@ -403,7 +415,7 @@ pub fn generate_ik_track_2d(
                         angle_limits_rad: if any_limit { Some(limits) } else { None },
                     },
                 );
-                let mut out_poses = base_poses;
+                let mut out_poses = base_poses.clone();
                 for (k, d) in dofs.iter().enumerate() {
                     let j = &rig.joints[d.joint_id.0];
                     let old_dir = (pts[k + 1] - pts[k]).angle();
@@ -418,6 +430,7 @@ pub fn generate_ik_track_2d(
                         shear: Vec2::ZERO,
                     };
                 }
+                bring_the_rest(&base_poses, &mut out_poses);
                 out_poses
             }
             _ => {
@@ -712,8 +725,70 @@ pub fn apply_secondary_chain_2d(
     }
 }
 
-/// Apply explicit pose keyframes onto a [`Clip2D`] (smoothly interpolating between keyframes)
-/// and record optional draw-order swap events.
+/// For each link, the nearest link above it that `moved` says has moved.
+fn holders_2d(rig: &Rig2D, moved: &[bool]) -> Vec<Option<usize>> {
+    let mut holder = vec![None; rig.links.len()];
+    // The tree lists a parent's joint before its children's.
+    for jid in rig.partition_spanning_tree().0 {
+        let j = &rig.joints[jid.0];
+        holder[j.child.0] = if moved[j.parent.0] { Some(j.parent.0) } else { holder[j.parent.0] };
+    }
+    holder
+}
+
+/// Where `pose` goes when what holds it moves from `was` to `now`.
+fn carried_2d(was: &Transform2D, now: &Transform2D, pose: &Transform2D) -> Transform2D {
+    let turn = now.rot.mul(was.rot.inverse());
+    Transform2D {
+        pos: now.transform_point(was.inverse().transform_point(pose.pos)),
+        rot: turn.mul(pose.rot).normalize(),
+        ..*pose
+    }
+}
+
+fn pose_at(tr: &LinkTrack2D, fi: usize) -> Transform2D {
+    Transform2D { pos: tr.positions[fi], rot: Rot2::from_angle(tr.angles[fi]), scale: tr.scales[fi], shear: tr.shears[fi] }
+}
+
+/// Drive joints of a clip that moves already: what hangs on them moves as `generate_actuate_2d` moves it, held
+/// where the clip has the rest of the figure.
+pub fn apply_actuate_2d(rig: &Rig2D, clip: &mut Clip2D, targets: &[ActuateTarget2D]) {
+    let drive = generate_actuate_2d(rig, "", clip.duration, clip.fps, clip.looped, targets, XpbdConfig2D::default());
+    let poses: Vec<Vec<Transform2D>> = clip.times.iter().map(|&t| drive.sample_all_links(rig, t)).collect();
+    let (tree, loops) = rig.partition_spanning_tree();
+    let ring = !(loops.is_empty() && rig.equalities.is_empty());
+    let mut driven = vec![false; rig.links.len()];
+    for jid in tree {
+        let j = &rig.joints[jid.0];
+        // In a machine a driven joint moves others too, through its rings and gears.
+        let turned = || {
+            let held = |p: &[Transform2D]| p[j.parent.0].inverse().compose(&p[j.child.0]);
+            let rest: Vec<Transform2D> = rig.links.iter().map(|l| l.rest_world).collect();
+            let still = held(&rest);
+            poses.iter().map(|p| held(p)).any(|p| p.pos.distance(still.pos) > 1e-4 || angle_diff(p.rot.angle(), still.rot.angle()).abs() > 1e-3)
+        };
+        driven[j.child.0] = driven[j.parent.0] || targets.iter().any(|t| t.joint_id == jid) || (ring && turned());
+    }
+    let still: Vec<bool> = driven.iter().map(|d| !d).collect();
+    let holder = holders_2d(rig, &still);
+    let before = clip.link_tracks.clone();
+    for tr in clip.link_tracks.iter_mut().filter(|t| driven[t.link_id.0]) {
+        let l = tr.link_id.0;
+        let from = holder[l].and_then(|h| Some((h, before.iter().find(|t| t.link_id.0 == h)?)));
+        for (fi, p) in poses.iter().enumerate() {
+            let pose = from.map_or(p[l], |(h, hold)| carried_2d(&p[h], &pose_at(hold, fi), &p[l]));
+            let last = if fi == 0 { tr.angles[0] } else { tr.angles[fi - 1] };
+            tr.positions[fi] = pose.pos;
+            tr.angles[fi] = last + angle_diff(last, pose.rot.angle());
+        }
+    }
+    clip.max_loop_residual_m = clip.max_loop_residual_m.max(drive.max_loop_residual_m);
+    clip.peak_joint_torques.extend(drive.peak_joint_torques);
+}
+
+/// Lay pose keyframes over a [`Clip2D`], easing from one to the next, and record draw-order swaps.
+/// What a keyframe leaves out stays as the clip has it, and what hangs on a keyed link goes with it.
+/// A clip with no movement yet starts from the rest pose.
 pub fn apply_keyframes_2d(
     rig: &Rig2D,
     clip: &mut Clip2D,
@@ -729,74 +804,68 @@ pub fn apply_keyframes_2d(
         }
         clip.link_tracks = tracks;
     }
-
-    // Group keyframes by link and sort by time
-    let mut by_link: HashMap<LinkId, Vec<&Keyframe2DSpec>> = HashMap::new();
-    for kf in keyframes {
-        by_link.entry(kf.link).or_default().push(kf);
+    if !keyframes.is_empty() {
+        lay_keyframes_2d(rig, clip, keyframes);
     }
-    for list in by_link.values_mut() {
-        list.sort_by(|a, b| a.time.total_cmp(&b.time));
-    }
+    clip.draw_order_events.extend(draw_orders.iter().cloned());
+    clip.draw_order_events.sort_by(|a, b| a.time.total_cmp(&b.time));
+}
 
-    for (lid, kfs) in by_link {
-        let Some(tr) = clip.link_tracks.iter_mut().find(|t| t.link_id == lid) else {
+fn lay_keyframes_2d(rig: &Rig2D, clip: &mut Clip2D, keyframes: &[Keyframe2DSpec]) {
+    let mut keys: Vec<&Keyframe2DSpec> = keyframes.iter().collect();
+    keys.sort_by(|a, b| a.time.total_cmp(&b.time));
+    let mut parent = vec![None; rig.links.len()];
+    let mut order = Vec::new();
+    for jid in rig.partition_spanning_tree().0 {
+        let j = &rig.joints[jid.0];
+        parent[j.child.0] = Some(j.parent.0);
+        order.push(j.child.0);
+    }
+    // Parents first, so a link is moved after what holds it.
+    let order: Vec<usize> = (0..rig.links.len()).filter(|&l| parent[l].is_none()).chain(order).collect();
+    let track_of: Vec<Option<usize>> = (0..rig.links.len()).map(|l| clip.link_tracks.iter().position(|t| t.link_id.0 == l)).collect();
+    let before = clip.link_tracks.clone();
+    let mut moved = vec![false; rig.links.len()];
+    for l in order {
+        let Some(ti) = track_of[l] else { continue };
+        if let Some(pt) = parent[l].filter(|&p| moved[p]).and_then(|p| track_of[p]) {
+            moved[l] = true;
+            for fi in 0..clip.times.len() {
+                let (was, now) = (&before[pt], &clip.link_tracks[pt]);
+                let turn = if rig.links[l].inherit_rotation { now.angles[fi] - was.angles[fi] } else { 0.0 };
+                let grow = |now: f64, was: f64| if rig.links[l].inherit_scale && was.abs() > 1e-9 { now / was } else { 1.0 };
+                let (s, w) = (now.scales[fi], was.scales[fi]);
+                let grown = Vec2::new(grow(s.x, w.x), grow(s.y, w.y));
+                let pos = carried_2d(&pose_at(was, fi), &pose_at(now, fi), &pose_at(&before[ti], fi)).pos;
+                let tr = &mut clip.link_tracks[ti];
+                tr.positions[fi] = pos;
+                tr.angles[fi] += turn;
+                tr.scales[fi] = tr.scales[fi].comp_mul(grown);
+            }
+        }
+        let own: Vec<&Keyframe2DSpec> = keys.iter().copied().filter(|k| k.link.0 == l).collect();
+        if own.is_empty() {
             continue;
-        };
-        let rest = rig.links[lid.0].rest_world;
-        let rest_a = rest.rot.angle();
+        }
+        moved[l] = true;
+        let tr = &mut clip.link_tracks[ti];
         for (fi, &t) in clip.times.iter().enumerate() {
-            // Find bracketing keyframes (or rest at t=0)
-            let mut prev_t = 0.0;
-            let mut prev_p = rest.pos;
-            let mut prev_a = rest_a;
-            let mut prev_s = rest.scale;
-            let mut prev_sh = rest.shear;
-
-            let mut next_t = clip.duration;
-            let mut next_p = prev_p;
-            let mut next_a = prev_a;
-            let mut next_s = prev_s;
-            let mut next_sh = prev_sh;
-            let mut ease = EaseMode::Smoothstep;
-            let mut found_next = false;
-
-            for kf in &kfs {
-                if kf.time <= t + 1e-9 {
-                    prev_t = kf.time;
-                    if let Some(p) = kf.pos { prev_p = p; }
-                    if let Some(a) = kf.angle { prev_a = a; }
-                    if let Some(s) = kf.scale { prev_s = s; }
-                    if let Some(sh) = kf.shear { prev_sh = sh; }
-                } else if !found_next {
-                    next_t = kf.time;
-                    next_p = kf.pos.unwrap_or(prev_p);
-                    next_a = kf.angle.unwrap_or(prev_a);
-                    next_s = kf.scale.unwrap_or(prev_s);
-                    next_sh = kf.shear.unwrap_or(prev_sh);
-                    ease = kf.ease;
-                    found_next = true;
-                }
+            // Before its first keyframe, a value comes from the clip itself.
+            let mut prev = (tr.positions[fi], tr.angles[fi], tr.scales[fi], tr.shears[fi]);
+            let past = own.partition_point(|k| k.time <= t + 1e-9);
+            for k in &own[..past] {
+                prev = (k.pos.unwrap_or(prev.0), k.angle.unwrap_or(prev.1), k.scale.unwrap_or(prev.2), k.shear.unwrap_or(prev.3));
             }
-            if !found_next {
-                next_p = prev_p;
-                next_a = prev_a;
-                next_s = prev_s;
-                next_sh = prev_sh;
+            let (mut next, mut alpha) = (prev, 0.0);
+            if let Some(k) = own.get(past) {
+                let from = if past == 0 { 0.0 } else { own[past - 1].time };
+                next = (k.pos.unwrap_or(prev.0), k.angle.unwrap_or(prev.1), k.scale.unwrap_or(prev.2), k.shear.unwrap_or(prev.3));
+                alpha = k.ease.eval(((t - from) / (k.time - from).max(1e-9)).clamp(0.0, 1.0));
             }
-            let span = (next_t - prev_t).max(1e-9);
-            let alpha = ease.eval(((t - prev_t) / span).clamp(0.0, 1.0));
-            tr.positions[fi] = prev_p.lerp(next_p, alpha);
-            tr.angles[fi] = prev_a + (next_a - prev_a) * alpha;
-            tr.scales[fi] = prev_s.lerp(next_s, alpha);
-            tr.shears[fi] = prev_sh.lerp(next_sh, alpha);
+            tr.positions[fi] = prev.0.lerp(next.0, alpha);
+            tr.angles[fi] = prev.1 + (next.1 - prev.1) * alpha;
+            tr.scales[fi] = prev.2.lerp(next.2, alpha);
+            tr.shears[fi] = prev.3.lerp(next.3, alpha);
         }
     }
-
-    for ev in draw_orders {
-        clip.draw_order_events.push(ev.clone());
-    }
-    clip.draw_order_events
-        .sort_by(|a, b| a.time.total_cmp(&b.time));
-    let _ = JointKind2D::Fixed;
 }

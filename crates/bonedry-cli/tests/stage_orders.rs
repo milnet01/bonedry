@@ -1,0 +1,128 @@
+//! A 2D script keeps its keyframes, its cape and its strict check whatever the order of its stages (BONEDRY-0055).
+
+use bonedry_cli::BoneDryEngine;
+use bonedry_core::{Clip2D, Rig2D};
+use std::path::PathBuf;
+
+fn run(script: &str, strict: bool) -> Result<BoneDryEngine, String> {
+    let mut engine = BoneDryEngine::new_in_memory();
+    engine.memory_only = true;
+    engine.eval_script(script, strict, &[], None).map(|_| engine)
+}
+
+fn clip(script: &str) -> (Rig2D, Clip2D) {
+    let now = run(script, false).unwrap_or_else(|e| panic!("{e}\n{script}")).store.current.clone();
+    let key = now.active_clip_2d.as_ref().unwrap_or_else(|| panic!("no clip from {script}"));
+    (now.rig_2d.as_deref().unwrap().clone(), (*now.clips_2d[key]).clone())
+}
+
+/// The most any joint of the figure comes apart, in metres.
+fn worst_joint(rig: &Rig2D, clip: &Clip2D) -> f64 {
+    let mut worst = 0.0f64;
+    for &t in &clip.times {
+        let poses = clip.sample_all_links(rig, t);
+        for j in &rig.joints {
+            let gap = poses[j.parent.0].transform_point(j.anchor_parent) - poses[j.child.0].transform_point(j.anchor_child);
+            worst = worst.max(gap.length());
+        }
+    }
+    worst
+}
+
+fn angle(rig: &Rig2D, clip: &Clip2D, link: &str, frame: usize) -> f64 {
+    clip.link_tracks[rig.link_id(link).unwrap().0].angles[frame].to_degrees()
+}
+
+const HERO: &str = "h = biped_2d(\"h\", height=1.7)\n";
+const WALK: &str = "h | animate(name=\"w\", duration=1, fps=10, loop=true)";
+
+#[test]
+fn a_keyframe_counts_before_and_after_a_generated_clip() {
+    let key = "keyframe(time=0.5, link=\"head\", angle=140)";
+    let (rig, plain) = clip(&format!("{HERO}c = {WALK} | walk_cycle()\n"));
+    for stages in [
+        format!("{key} | walk_cycle()"),
+        format!("walk_cycle() | {key}"),
+        format!("walk_cycle() | {key} | smooth(halflife=0.0001)"),
+        format!("walk_cycle()\nd = c | {key}"),
+    ] {
+        let (_, c) = clip(&format!("{HERO}c = {WALK} | {stages}\n"));
+        let got = angle(&rig, &c, "head", 5);
+        assert!((got - 140.0).abs() < 1.0, "{stages}: the head is at {got}");
+        // The head goes on riding the walk, and the rest of the figure is as it was.
+        let head = rig.link_id("head").unwrap().0;
+        for k in 0..11 {
+            assert!(c.link_tracks[head].positions[k].distance(plain.link_tracks[head].positions[k]) < 0.01, "{stages}: frame {k}");
+        }
+    }
+}
+
+#[test]
+fn what_hangs_on_a_keyed_bone_goes_with_it() {
+    let (rig, c) = clip(&format!("{HERO}c = {WALK} | walk_cycle() | keyframe(time=0.5, link=\"torso\", angle=60)\n"));
+    assert!((angle(&rig, &c, "torso", 5) - 60.0).abs() < 1e-6);
+    let gap = worst_joint(&rig, &c);
+    let (_, plain) = clip(&format!("{HERO}c = {WALK} | walk_cycle()\n"));
+    let before = worst_joint(&rig, &plain);
+    assert!(gap < before + 1e-6, "a joint comes {gap} m apart, {before} m without the keyframe");
+}
+
+#[test]
+fn a_draw_order_counts_after_a_generated_clip() {
+    let order = "draw_order(time=0.4, order=[\"head\", \"torso\"])";
+    for stages in [format!("walk_cycle() | {order}"), format!("{order} | walk_cycle()"), format!("walk_cycle() | {order} | smooth()")] {
+        let (_, c) = clip(&format!("{HERO}c = {WALK} | {stages}\n"));
+        assert_eq!(c.draw_order_events.len(), 1, "{stages}");
+    }
+}
+
+const ARM: &str = r#"r = skeleton_2d("arm") | bone("base", head=(0, -0.2), tail=(0, 0)) | bone("a", parent="base", head=(0, 0), tail=(1, 0))
+  | bone("b", parent="a", head=(1, 0), tail=(2, 0)) | bone("grip", parent="b", head=(2, 0), tail=(2.2, 0))
+"#;
+
+#[test]
+fn a_joint_is_driven_while_the_arm_reaches() {
+    let reach = "ik_track(\"b\", path=[(1.2, 0.8), (0.8, 1.2)])";
+    let turn = "actuate(\"j_grip\", from=0, to=60)";
+    let start = "r | animate(name=\"c\", duration=1, fps=10, loop=false)";
+    for stages in [format!("{reach} | {turn}"), format!("{turn} | {reach}")] {
+        let (rig, c) = clip(&format!("{ARM}c = {start} | {stages}\n"));
+        let b = rig.link_id("b").unwrap().0;
+        let tip = c.sample_all_links(&rig, 1.0)[b].transform_point(bonedry_core::Vec2::new(1.0, 0.0));
+        assert!(tip.distance(bonedry_core::Vec2::new(0.8, 1.2)) < 0.01, "{stages}: the arm ends at {tip:?}");
+        let turned = angle(&rig, &c, "grip", 10) - angle(&rig, &c, "b", 10);
+        assert!((turned - 60.0).abs() < 1.0, "{stages}: the grip turned {turned}");
+        assert!(worst_joint(&rig, &c) < 0.01, "{stages}: {}", worst_joint(&rig, &c));
+    }
+}
+
+/// The hand goes with an arm that two-bone IK moves.
+#[test]
+fn what_hangs_on_an_arm_moved_by_ik_goes_with_it() {
+    for solver in ["two_bone", "fabrik", "sdls"] {
+        let (rig, c) = clip(&format!("{ARM}c = r | animate(name=\"c\", duration=1, fps=10) | ik_track(\"b\", path=[(1.2, 0.8), (0.8, 1.2)], solver=\"{solver}\")\n"));
+        let gap = worst_joint(&rig, &c);
+        assert!(gap < 0.01, "{solver}: a joint comes {gap} m apart");
+    }
+}
+
+#[test]
+fn a_piped_export_has_the_cape_and_the_keyframes_and_is_checked() {
+    let cape = "h = biped_2d(\"h\", height=1.7) | cloth_cape()\n";
+    let mut engine = BoneDryEngine::new_in_memory();
+    engine.memory_only = true;
+    let script = format!("{cape}{WALK} | walk_cycle() | draw_order(time=0.4, order=[\"head\"]) | export(out=[\"c.bd2d.json\"])\n");
+    engine.eval_script(&script, false, &[], None).unwrap();
+    let now = engine.store.current.clone();
+    let c = &now.clips_2d[now.active_clip_2d.as_ref().expect("the clip is gone after export()")];
+    assert_eq!((c.cloth_tracks.len(), c.draw_order_events.len()), (1, 1));
+    let made = engine.take_captured_outputs();
+    assert_eq!(made[0].path, PathBuf::from("c.bd2d.json"));
+    assert!(String::from_utf8_lossy(&made[0].bytes).contains("draw_order_events"));
+    // The strict check sees what is wrong with a clip that ends in export().
+    let bad = "h | animate(name=\"w\", duration=1, fps=30, loop=true) | keyframe(time=0.5, link=\"pelvis\", at=(0, -3))";
+    let alone = run(&format!("{HERO}c = {bad}\n"), true).err();
+    let piped = run(&format!("{HERO}{bad} | export(out=[\"c.svg\"])\n"), true).err();
+    assert!(alone.is_some(), "the check finds nothing wrong with this clip");
+    assert_eq!(alone, piped);
+}

@@ -24,7 +24,7 @@ pub use locomotion::{
     generate_jump_cycle_2d, generate_walk_cycle_2d, generate_wind_sway_2d, WalkCycle2DConfig,
 };
 pub use procedural::{
-    apply_keyframes_2d, apply_secondary_chain_2d, apply_squash_stretch_2d, generate_actuate_2d,
+    apply_actuate_2d, apply_keyframes_2d, apply_secondary_chain_2d, apply_squash_stretch_2d, generate_actuate_2d,
     generate_ik_track_2d, generate_ik_track_multi_2d, generate_simulate_2d, ActuateTarget2D,
     IkTrack2DSpec, Keyframe2DSpec,
 };

@@ -268,17 +268,17 @@ pub(crate) fn eval_gamedev_call_2d(
                 duration,
                 fps,
                 looped,
-                actuates,
+                mut actuates,
                 ik_tracks,
-                keyframes,
-                draw_orders,
+                mut keyframes,
+                mut draw_orders,
                 mut clip,
                 lint_cfg: lc,
             } = input
             else {
                 return Err("cloth_sim() requires a 2D animate() pipeline".into());
             };
-            ensure_clip_2d(&rig, &name, duration, fps, looped, &actuates, &ik_tracks, &keyframes, &draw_orders, &mut clip);
+            ensure_clip_2d(&rig, &name, duration, fps, looped, &mut actuates, &ik_tracks, &mut keyframes, &mut draw_orders, &mut clip);
             let mut cfg = ClothSim2DConfig {
                 gravity: rig.gravity,
                 ..ClothSim2DConfig::default()
@@ -580,6 +580,9 @@ pub(crate) fn eval_gamedev_call_2d(
                 duration,
                 fps,
                 lint_cfg: lc,
+                actuates,
+                keyframes,
+                draw_orders,
                 ..
             } = input
             else {
@@ -596,10 +599,10 @@ pub(crate) fn eval_gamedev_call_2d(
                 duration: c.duration,
                 fps,
                 looped: c.looped,
-                actuates: Vec::new(),
+                actuates,
                 ik_tracks: Vec::new(),
-                keyframes: Vec::new(),
-                draw_orders: Vec::new(),
+                keyframes,
+                draw_orders,
                 clip: Some(c),
                 lint_cfg: lc,
             })
@@ -612,6 +615,9 @@ pub(crate) fn eval_gamedev_call_2d(
                 duration,
                 fps,
                 lint_cfg: lc,
+                actuates,
+                keyframes,
+                draw_orders,
                 ..
             } = input
             else {
@@ -633,10 +639,10 @@ pub(crate) fn eval_gamedev_call_2d(
                 duration: c.duration,
                 fps,
                 looped: c.looped,
-                actuates: Vec::new(),
+                actuates,
                 ik_tracks: Vec::new(),
-                keyframes: Vec::new(),
-                draw_orders: Vec::new(),
+                keyframes,
+                draw_orders,
                 clip: Some(c),
                 lint_cfg: lc,
             })
@@ -649,6 +655,9 @@ pub(crate) fn eval_gamedev_call_2d(
                 duration,
                 fps,
                 lint_cfg: lc,
+                actuates,
+                keyframes,
+                draw_orders,
                 ..
             } = input
             else {
@@ -674,10 +683,10 @@ pub(crate) fn eval_gamedev_call_2d(
                 duration: c.duration,
                 fps,
                 looped: c.looped,
-                actuates: Vec::new(),
+                actuates,
                 ik_tracks: Vec::new(),
-                keyframes: Vec::new(),
-                draw_orders: Vec::new(),
+                keyframes,
+                draw_orders,
                 clip: Some(c),
                 lint_cfg: lc,
             })
@@ -690,6 +699,9 @@ pub(crate) fn eval_gamedev_call_2d(
                 duration,
                 fps,
                 lint_cfg: lc,
+                actuates,
+                keyframes,
+                draw_orders,
                 ..
             } = input
             else {
@@ -711,10 +723,10 @@ pub(crate) fn eval_gamedev_call_2d(
                 duration: c.duration,
                 fps,
                 looped: c.looped,
-                actuates: Vec::new(),
+                actuates,
                 ik_tracks: Vec::new(),
-                keyframes: Vec::new(),
-                draw_orders: Vec::new(),
+                keyframes,
+                draw_orders,
                 clip: Some(c),
                 lint_cfg: lc,
             })
@@ -854,17 +866,17 @@ pub(crate) fn eval_gamedev_call_2d(
                 duration,
                 fps,
                 looped,
-                actuates,
+                mut actuates,
                 ik_tracks,
-                keyframes,
-                draw_orders,
+                mut keyframes,
+                mut draw_orders,
                 mut clip,
                 lint_cfg: lc,
             } = input
             else {
                 return Err("root_motion() requires a 2D animate() pipeline".into());
             };
-            ensure_clip_2d(&rig, &name, duration, fps, looped, &actuates, &ik_tracks, &keyframes, &draw_orders, &mut clip);
+            ensure_clip_2d(&rig, &name, duration, fps, looped, &mut actuates, &ik_tracks, &mut keyframes, &mut draw_orders, &mut clip);
             let mode = match get_pos_or_kw(&call.args, 0, "mode")
                 .map(|v| v.as_str())
                 .transpose()?
@@ -900,17 +912,17 @@ pub(crate) fn eval_gamedev_call_2d(
                 duration,
                 fps,
                 looped,
-                actuates,
+                mut actuates,
                 ik_tracks,
-                keyframes,
-                draw_orders,
+                mut keyframes,
+                mut draw_orders,
                 mut clip,
                 lint_cfg: lc,
             } = input
             else {
                 return Err("event() requires a 2D animate() pipeline".into());
             };
-            ensure_clip_2d(&rig, &name, duration, fps, looped, &actuates, &ik_tracks, &keyframes, &draw_orders, &mut clip);
+            ensure_clip_2d(&rig, &name, duration, fps, looped, &mut actuates, &ik_tracks, &mut keyframes, &mut draw_orders, &mut clip);
             let time = get_kw(&call.args, "at")
                 .or_else(|| get_kw(&call.args, "time"))
                 .ok_or("event() requires at=<seconds>")?
@@ -951,17 +963,17 @@ pub(crate) fn eval_gamedev_call_2d(
                 duration,
                 fps,
                 looped,
-                actuates,
+                mut actuates,
                 ik_tracks,
-                keyframes,
-                draw_orders,
+                mut keyframes,
+                mut draw_orders,
                 mut clip,
                 lint_cfg: lc,
             } = input
             else {
                 return Err("hitbox() requires a 2D animate() pipeline".into());
             };
-            ensure_clip_2d(&rig, &name, duration, fps, looped, &actuates, &ik_tracks, &keyframes, &draw_orders, &mut clip);
+            ensure_clip_2d(&rig, &name, duration, fps, looped, &mut actuates, &ik_tracks, &mut keyframes, &mut draw_orders, &mut clip);
             let hb_name = get_pos_or_kw(&call.args, 0, "name")
                 .map(|v| v.as_str())
                 .transpose()?
@@ -1041,17 +1053,17 @@ pub(crate) fn eval_gamedev_call_2d(
                 duration,
                 fps,
                 looped,
-                actuates,
+                mut actuates,
                 ik_tracks,
-                keyframes,
-                draw_orders,
+                mut keyframes,
+                mut draw_orders,
                 mut clip,
                 lint_cfg: lc,
             } = input
             else {
                 return Err("swap_slot() requires a 2D animate() pipeline".into());
             };
-            ensure_clip_2d(&rig, &name, duration, fps, looped, &actuates, &ik_tracks, &keyframes, &draw_orders, &mut clip);
+            ensure_clip_2d(&rig, &name, duration, fps, looped, &mut actuates, &ik_tracks, &mut keyframes, &mut draw_orders, &mut clip);
             let time = get_kw(&call.args, "at")
                 .or_else(|| get_kw(&call.args, "time"))
                 .ok_or("swap_slot() requires at=<seconds>")?
@@ -1150,17 +1162,17 @@ pub(crate) fn eval_gamedev_call_2d(
                 duration,
                 fps,
                 looped,
-                actuates,
+                mut actuates,
                 ik_tracks,
-                keyframes,
-                draw_orders,
+                mut keyframes,
+                mut draw_orders,
                 mut clip,
                 lint_cfg: lc,
             } = input
             else {
                 return Err("look_at() requires a 2D animate() pipeline".into());
             };
-            ensure_clip_2d(&rig, &name, duration, fps, looped, &actuates, &ik_tracks, &keyframes, &draw_orders, &mut clip);
+            ensure_clip_2d(&rig, &name, duration, fps, looped, &mut actuates, &ik_tracks, &mut keyframes, &mut draw_orders, &mut clip);
             let target = get_pos_or_kw(&call.args, 0, "target")
                 .ok_or("look_at() requires target=(x,y)")?
                 .as_vec2()?
@@ -1194,17 +1206,17 @@ pub(crate) fn eval_gamedev_call_2d(
                 duration,
                 fps,
                 looped,
-                actuates,
+                mut actuates,
                 ik_tracks,
-                keyframes,
-                draw_orders,
+                mut keyframes,
+                mut draw_orders,
                 mut clip,
                 lint_cfg: lc,
             } = input
             else {
                 return Err("two_hand_grip() requires a 2D animate() pipeline".into());
             };
-            ensure_clip_2d(&rig, &name, duration, fps, looped, &actuates, &ik_tracks, &keyframes, &draw_orders, &mut clip);
+            ensure_clip_2d(&rig, &name, duration, fps, looped, &mut actuates, &ik_tracks, &mut keyframes, &mut draw_orders, &mut clip);
             let prop = get_pos_or_kw(&call.args, 0, "prop")
                 .map(|v| v.as_str())
                 .transpose()?;
@@ -1237,6 +1249,9 @@ pub(crate) fn eval_gamedev_call_2d(
                 duration,
                 fps,
                 lint_cfg: lc,
+                actuates,
+                keyframes,
+                draw_orders,
                 ..
             } = input
             else {
@@ -1259,10 +1274,10 @@ pub(crate) fn eval_gamedev_call_2d(
                 duration: c.duration,
                 fps,
                 looped: c.looped,
-                actuates: Vec::new(),
+                actuates,
                 ik_tracks: Vec::new(),
-                keyframes: Vec::new(),
-                draw_orders: Vec::new(),
+                keyframes,
+                draw_orders,
                 clip: Some(c),
                 lint_cfg: lc,
             })
@@ -1275,6 +1290,9 @@ pub(crate) fn eval_gamedev_call_2d(
                 duration,
                 fps,
                 lint_cfg: lc,
+                actuates,
+                keyframes,
+                draw_orders,
                 ..
             } = input
             else {
@@ -1297,10 +1315,10 @@ pub(crate) fn eval_gamedev_call_2d(
                 duration: c.duration,
                 fps,
                 looped: c.looped,
-                actuates: Vec::new(),
+                actuates,
                 ik_tracks: Vec::new(),
-                keyframes: Vec::new(),
-                draw_orders: Vec::new(),
+                keyframes,
+                draw_orders,
                 clip: Some(c),
                 lint_cfg: lc,
             })
@@ -1313,6 +1331,9 @@ pub(crate) fn eval_gamedev_call_2d(
                 duration,
                 fps,
                 lint_cfg: lc,
+                actuates,
+                keyframes,
+                draw_orders,
                 ..
             } = input
             else {
@@ -1334,10 +1355,10 @@ pub(crate) fn eval_gamedev_call_2d(
                 duration: c.duration,
                 fps,
                 looped: c.looped,
-                actuates: Vec::new(),
+                actuates,
                 ik_tracks: Vec::new(),
-                keyframes: Vec::new(),
-                draw_orders: Vec::new(),
+                keyframes,
+                draw_orders,
                 clip: Some(c),
                 lint_cfg: lc,
             })
@@ -1350,6 +1371,9 @@ pub(crate) fn eval_gamedev_call_2d(
                 duration,
                 fps,
                 lint_cfg: lc,
+                actuates,
+                keyframes,
+                draw_orders,
                 ..
             } = input
             else {
@@ -1374,10 +1398,10 @@ pub(crate) fn eval_gamedev_call_2d(
                 duration: pdur,
                 fps,
                 looped: ploop,
-                actuates: Vec::new(),
+                actuates,
                 ik_tracks: Vec::new(),
-                keyframes: Vec::new(),
-                draw_orders: Vec::new(),
+                keyframes,
+                draw_orders,
                 clip: Some(c),
                 lint_cfg: lc,
             })
@@ -1390,6 +1414,9 @@ pub(crate) fn eval_gamedev_call_2d(
                 duration,
                 fps,
                 lint_cfg: lc,
+                actuates,
+                keyframes,
+                draw_orders,
                 ..
             } = input
             else {
@@ -1410,10 +1437,10 @@ pub(crate) fn eval_gamedev_call_2d(
                 duration: c.duration,
                 fps,
                 looped: c.looped,
-                actuates: Vec::new(),
+                actuates,
                 ik_tracks: Vec::new(),
-                keyframes: Vec::new(),
-                draw_orders: Vec::new(),
+                keyframes,
+                draw_orders,
                 clip: Some(c),
                 lint_cfg: lc,
             })
@@ -1518,17 +1545,17 @@ pub(crate) fn eval_gamedev_call_2d(
                 duration,
                 fps,
                 looped,
-                actuates,
+                mut actuates,
                 ik_tracks,
-                keyframes,
-                draw_orders,
+                mut keyframes,
+                mut draw_orders,
                 mut clip,
                 lint_cfg: lc,
             } = input
             else {
                 return Err("foot_lock() requires a 2D animate() pipeline".into());
             };
-            ensure_clip_2d(&rig, &name, duration, fps, looped, &actuates, &ik_tracks, &keyframes, &draw_orders, &mut clip);
+            ensure_clip_2d(&rig, &name, duration, fps, looped, &mut actuates, &ik_tracks, &mut keyframes, &mut draw_orders, &mut clip);
             let thresh = get_kw(&call.args, "thresh")
                 .map(|v| v.as_f64())
                 .transpose()?
@@ -1559,17 +1586,17 @@ pub(crate) fn eval_gamedev_call_2d(
                 duration,
                 fps,
                 looped,
-                actuates,
+                mut actuates,
                 ik_tracks,
-                keyframes,
-                draw_orders,
+                mut keyframes,
+                mut draw_orders,
                 mut clip,
                 lint_cfg: lc,
             } = input
             else {
                 return Err("polish_motion() requires a 2D animate() pipeline".into());
             };
-            ensure_clip_2d(&rig, &name, duration, fps, looped, &actuates, &ik_tracks, &keyframes, &draw_orders, &mut clip);
+            ensure_clip_2d(&rig, &name, duration, fps, looped, &mut actuates, &ik_tracks, &mut keyframes, &mut draw_orders, &mut clip);
             let passes = get_pos_or_kw(&call.args, 0, "passes")
                 .map(|v| v.as_f64())
                 .transpose()?
@@ -1705,17 +1732,17 @@ pub(crate) fn eval_gamedev_call_2d(
                 duration,
                 fps,
                 looped,
-                actuates,
+                mut actuates,
                 ik_tracks,
-                keyframes,
-                draw_orders,
+                mut keyframes,
+                mut draw_orders,
                 mut clip,
                 lint_cfg: lc,
             } = input
             else {
                 return Err("blink_cycle() requires a 2D animate() pipeline".into());
             };
-            ensure_clip_2d(&rig, &name, duration, fps, looped, &actuates, &ik_tracks, &keyframes, &draw_orders, &mut clip);
+            ensure_clip_2d(&rig, &name, duration, fps, looped, &mut actuates, &ik_tracks, &mut keyframes, &mut draw_orders, &mut clip);
             let interval = get_kw(&call.args, "interval")
                 .map(|v| v.as_f64())
                 .transpose()?
@@ -1753,17 +1780,17 @@ pub(crate) fn eval_gamedev_call_2d(
                 duration,
                 fps,
                 looped,
-                actuates,
+                mut actuates,
                 ik_tracks,
-                keyframes,
-                draw_orders,
+                mut keyframes,
+                mut draw_orders,
                 mut clip,
                 lint_cfg: lc,
             } = input
             else {
                 return Err("lip_sync() requires a 2D animate() pipeline".into());
             };
-            ensure_clip_2d(&rig, &name, duration, fps, looped, &actuates, &ik_tracks, &keyframes, &draw_orders, &mut clip);
+            ensure_clip_2d(&rig, &name, duration, fps, looped, &mut actuates, &ik_tracks, &mut keyframes, &mut draw_orders, &mut clip);
             let text = get_pos_or_kw(&call.args, 0, "text")
                 .ok_or("lip_sync() requires text=\"...\"")?
                 .as_str()?;
@@ -1800,17 +1827,17 @@ pub(crate) fn eval_gamedev_call_2d(
                 duration,
                 fps,
                 looped,
-                actuates,
+                mut actuates,
                 ik_tracks,
-                keyframes,
-                draw_orders,
+                mut keyframes,
+                mut draw_orders,
                 mut clip,
                 lint_cfg: lc,
             } = input
             else {
                 return Err("stepped() requires a 2D animate() pipeline".into());
             };
-            ensure_clip_2d(&rig, &name, duration, fps, looped, &actuates, &ik_tracks, &keyframes, &draw_orders, &mut clip);
+            ensure_clip_2d(&rig, &name, duration, fps, looped, &mut actuates, &ik_tracks, &mut keyframes, &mut draw_orders, &mut clip);
             let target_fps = get_pos_or_kw(&call.args, 0, "fps")
                 .map(|v| v.as_f64())
                 .transpose()?
@@ -1845,17 +1872,17 @@ pub(crate) fn eval_gamedev_call_2d(
                 duration,
                 fps,
                 looped,
-                actuates,
+                mut actuates,
                 ik_tracks,
-                keyframes,
-                draw_orders,
+                mut keyframes,
+                mut draw_orders,
                 mut clip,
                 lint_cfg: lc,
             } = input
             else {
                 return Err("hitstop() requires a 2D animate() pipeline".into());
             };
-            ensure_clip_2d(&rig, &name, duration, fps, looped, &actuates, &ik_tracks, &keyframes, &draw_orders, &mut clip);
+            ensure_clip_2d(&rig, &name, duration, fps, looped, &mut actuates, &ik_tracks, &mut keyframes, &mut draw_orders, &mut clip);
             let at = get_pos_or_kw(&call.args, 0, "at")
                 .map(|v| v.as_f64())
                 .transpose()?
@@ -1896,17 +1923,17 @@ pub(crate) fn eval_gamedev_call_2d(
                 duration,
                 fps,
                 looped,
-                actuates,
+                mut actuates,
                 ik_tracks,
-                keyframes,
-                draw_orders,
+                mut keyframes,
+                mut draw_orders,
                 mut clip,
                 lint_cfg: lc,
             } = input
             else {
                 return Err("jiggle_bone() requires a 2D animate() pipeline".into());
             };
-            ensure_clip_2d(&rig, &name, duration, fps, looped, &actuates, &ik_tracks, &keyframes, &draw_orders, &mut clip);
+            ensure_clip_2d(&rig, &name, duration, fps, looped, &mut actuates, &ik_tracks, &mut keyframes, &mut draw_orders, &mut clip);
             let mut bones: Vec<String> = Vec::new();
             if let Some(b) = get_pos_or_kw(&call.args, 0, "bone") {
                 if let Ok(s) = b.as_str() {

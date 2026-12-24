@@ -16,7 +16,7 @@ use bonedry_core::{
 use bonedry_export::{extrude_clip_2d_to_3d, extrude_rig_2d_to_3d, project_rig_3d_to_2d};
 use bonedry_lint::{lint_rig_and_clip_2d, LintConfig};
 use bonedry_motion::{
-    apply_keyframes_2d, apply_secondary_chain_2d, apply_squash_stretch_2d, blend_rig2d_policy,
+    apply_actuate_2d, apply_keyframes_2d, apply_secondary_chain_2d, apply_squash_stretch_2d, blend_rig2d_policy,
     generate_actuate_2d, generate_ik_track_multi_2d, generate_jump_cycle_2d, generate_simulate_2d,
     generate_walk_cycle_2d, generate_wind_sway_2d, rollout_rig2d_policy, smooth_clip_spring_2d,
     transition_inertial_quintic_2d, ActuateTarget2D, EaseMode, IkTrack2DSpec, Keyframe2DSpec,
@@ -150,75 +150,20 @@ pub(crate) fn hang_cloth_2d(rig: &Rig2D, clip: &mut Clip2D) {
     clip.packed_clips.iter_mut().for_each(|c| hang_cloth_2d(rig, c));
 }
 
-pub(crate) fn finalize_clip_builder_2d(val: RuntimeVal) -> RuntimeVal {
-    match val {
-        RuntimeVal::ClipBuilder2D {
-            rig,
-            name,
-            duration,
-            fps,
-            looped,
-            actuates,
-            ik_tracks,
-            keyframes,
-            draw_orders,
-            clip,
-            lint_cfg,
-        } => {
-            let mut final_clip = if let Some(c) = clip {
-                Some(c)
-            } else if !ik_tracks.is_empty() {
-                Some(generate_ik_track_multi_2d(
-                    &rig,
-                    name.clone(),
-                    duration,
-                    fps,
-                    looped,
-                    &ik_tracks,
-                ))
-            } else if !actuates.is_empty() {
-                Some(generate_actuate_2d(
-                    &rig,
-                    name.clone(),
-                    duration,
-                    fps,
-                    looped,
-                    &actuates,
-                    XpbdConfig2D::default(),
-                ))
-            } else if !keyframes.is_empty() || !draw_orders.is_empty() {
-                let mut c = Clip2D::new(name.clone(), duration, fps, looped);
-                apply_keyframes_2d(&rig, &mut c, &keyframes, &draw_orders);
-                Some(c)
-            } else {
-                None
-            };
-            if let Some(ref mut c) = final_clip {
-                if (!keyframes.is_empty() || !draw_orders.is_empty())
-                    && (!actuates.is_empty() || !ik_tracks.is_empty())
-                {
-                    apply_keyframes_2d(&rig, c, &keyframes, &draw_orders);
-                }
-                hang_cloth_2d(&rig, c);
-            }
-            RuntimeVal::ClipBuilder2D {
-                rig,
-                name,
-                duration,
-                fps,
-                looped,
-                actuates,
-                ik_tracks,
-                keyframes,
-                draw_orders,
-                clip: final_clip,
-                lint_cfg,
-            }
+pub(crate) fn finalize_clip_builder_2d(mut val: RuntimeVal) -> RuntimeVal {
+    if let RuntimeVal::ClipBuilder2D { rig, name, duration, fps, looped, actuates, ik_tracks, keyframes, draw_orders, clip, .. } = &mut val {
+        if clip.is_some() || !(actuates.is_empty() && ik_tracks.is_empty() && keyframes.is_empty() && draw_orders.is_empty()) {
+            ensure_clip_2d(rig, name, *duration, *fps, *looped, actuates, ik_tracks, keyframes, draw_orders, clip);
         }
-        other => other,
+        if let Some(c) = clip {
+            hang_cloth_2d(rig, c);
+        }
     }
+    val
 }
 
+/// Make the movement if there is none yet, then lay the joint moves, keyframes and draw orders over it that still
+/// wait. Each is laid once, so the lists come back empty.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn ensure_clip_2d(
     rig: &Rig2D,
@@ -226,33 +171,31 @@ pub(crate) fn ensure_clip_2d(
     duration: f64,
     fps: f64,
     looped: bool,
-    actuates: &[ActuateTarget2D],
+    actuates: &mut Vec<ActuateTarget2D>,
     ik_tracks: &[IkTrack2DSpec],
-    keyframes: &[Keyframe2DSpec],
-    draw_orders: &[DrawOrderEvent2D],
+    keyframes: &mut Vec<Keyframe2DSpec>,
+    draw_orders: &mut Vec<DrawOrderEvent2D>,
     clip: &mut Option<Clip2D>,
 ) {
-    if clip.is_none() {
+    let clip = clip.get_or_insert_with(|| {
         if !ik_tracks.is_empty() {
-            *clip = Some(generate_ik_track_multi_2d(
-                rig, name, duration, fps, looped, ik_tracks,
-            ));
+            generate_ik_track_multi_2d(rig, name, duration, fps, looped, ik_tracks)
         } else if !actuates.is_empty() {
-            *clip = Some(generate_actuate_2d(
-                rig,
-                name,
-                duration,
-                fps,
-                looped,
-                actuates,
-                XpbdConfig2D::default(),
-            ));
+            generate_actuate_2d(rig, name, duration, fps, looped, &std::mem::take(actuates), XpbdConfig2D::default())
         } else {
             let mut c = Clip2D::new(name, duration, fps, looped);
-            apply_keyframes_2d(rig, &mut c, keyframes, draw_orders);
-            *clip = Some(c);
+            apply_keyframes_2d(rig, &mut c, &[], &[]);
+            c
         }
+    });
+    if !(actuates.is_empty() && keyframes.is_empty()) {
+        // The garments hung from the poses that change now.
+        clip.cloth_tracks.clear();
     }
+    if !actuates.is_empty() {
+        apply_actuate_2d(rig, clip, &std::mem::take(actuates));
+    }
+    apply_keyframes_2d(rig, clip, &std::mem::take(keyframes), &std::mem::take(draw_orders));
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1099,25 +1042,14 @@ pub(crate) fn eval_call_2d(
                     duration,
                     fps,
                     looped,
-                    actuates,
+                    mut actuates,
                     ik_tracks,
-                    keyframes,
-                    draw_orders,
+                    mut keyframes,
+                    mut draw_orders,
                     mut clip,
                     lint_cfg: lc,
                 } => {
-                    ensure_clip_2d(
-                        &rig,
-                        &name,
-                        duration,
-                        fps,
-                        looped,
-                        &actuates,
-                        &ik_tracks,
-                        &keyframes,
-                        &draw_orders,
-                        &mut clip,
-                    );
+                    ensure_clip_2d(&rig, &name, duration, fps, looped, &mut actuates, &ik_tracks, &mut keyframes, &mut draw_orders, &mut clip);
                     let rig3 = extrude_rig_2d_to_3d(&rig, depth);
                     let clip3 = clip.map(|c| extrude_clip_2d_to_3d(&rig, &c, depth));
                     Ok(RuntimeVal::ClipBuilder {
@@ -1286,7 +1218,7 @@ pub(crate) fn eval_call_2d(
                 ik_tracks,
                 keyframes,
                 draw_orders,
-                clip: _,
+                clip,
                 lint_cfg: lc,
             } = input
             else {
@@ -1347,7 +1279,7 @@ pub(crate) fn eval_call_2d(
                 ik_tracks,
                 keyframes,
                 draw_orders,
-                clip: None,
+                clip,
                 lint_cfg: lc,
             })
         }
@@ -1592,17 +1524,17 @@ pub(crate) fn eval_call_2d(
                 duration,
                 fps,
                 looped,
-                actuates,
+                mut actuates,
                 ik_tracks,
-                keyframes,
-                draw_orders,
+                mut keyframes,
+                mut draw_orders,
                 mut clip,
                 lint_cfg: lc,
             } = input
             else {
                 return Err("secondary_chain() requires a 2D animate() pipeline".into());
             };
-            ensure_clip_2d(&rig, &name, duration, fps, looped, &actuates, &ik_tracks, &keyframes, &draw_orders, &mut clip);
+            ensure_clip_2d(&rig, &name, duration, fps, looped, &mut actuates, &ik_tracks, &mut keyframes, &mut draw_orders, &mut clip);
             let bnames = parse_str_list(
                 get_kw(&call.args, "bones").or_else(|| get_kw(&call.args, "links")),
             )?;
@@ -1665,17 +1597,17 @@ pub(crate) fn eval_call_2d(
                 duration,
                 fps,
                 looped,
-                actuates,
+                mut actuates,
                 ik_tracks,
-                keyframes,
-                draw_orders,
+                mut keyframes,
+                mut draw_orders,
                 mut clip,
                 lint_cfg: lc,
             } = input
             else {
                 return Err("squash_stretch() requires a 2D animate() pipeline".into());
             };
-            ensure_clip_2d(&rig, &name, duration, fps, looped, &actuates, &ik_tracks, &keyframes, &draw_orders, &mut clip);
+            ensure_clip_2d(&rig, &name, duration, fps, looped, &mut actuates, &ik_tracks, &mut keyframes, &mut draw_orders, &mut clip);
             let bnames = parse_str_list(get_kw(&call.args, "bones"))?;
             let mut ids = Vec::with_capacity(bnames.len());
             for bn in bnames {
@@ -1821,17 +1753,17 @@ pub(crate) fn eval_call_2d(
                 duration,
                 fps,
                 looped,
-                actuates,
+                mut actuates,
                 ik_tracks,
-                keyframes,
-                draw_orders,
+                mut keyframes,
+                mut draw_orders,
                 mut clip,
                 lint_cfg: lc,
             } = input
             else {
                 return Err("smooth() requires a 2D animate() pipeline".into());
             };
-            ensure_clip_2d(&rig, &name, duration, fps, looped, &actuates, &ik_tracks, &keyframes, &draw_orders, &mut clip);
+            ensure_clip_2d(&rig, &name, duration, fps, looped, &mut actuates, &ik_tracks, &mut keyframes, &mut draw_orders, &mut clip);
             let halflife = get_kw(&call.args, "halflife")
                 .map(|v| v.as_f64())
                 .transpose()?
@@ -1896,10 +1828,10 @@ pub(crate) fn eval_call_2d(
                 duration,
                 fps,
                 looped,
-                actuates,
+                mut actuates,
                 ik_tracks,
-                keyframes,
-                draw_orders,
+                mut keyframes,
+                mut draw_orders,
                 mut clip,
                 lint_cfg: lc,
             } = input
@@ -1923,7 +1855,7 @@ pub(crate) fn eval_call_2d(
             let targets = parse_vec2_list(get_kw(&call.args, "targets"), sc)?;
 
             let out_clip = if call.name == "policy_blend" {
-                ensure_clip_2d(&rig, &name, duration, fps, looped, &actuates, &ik_tracks, &keyframes, &draw_orders, &mut clip);
+                ensure_clip_2d(&rig, &name, duration, fps, looped, &mut actuates, &ik_tracks, &mut keyframes, &mut draw_orders, &mut clip);
                 let rl_dur = get_kw(&call.args, "duration")
                     .map(|v| v.as_f64())
                     .transpose()?
@@ -1960,17 +1892,17 @@ pub(crate) fn eval_call_2d(
                 duration,
                 fps,
                 looped,
-                actuates,
+                mut actuates,
                 ik_tracks,
-                keyframes,
-                draw_orders,
+                mut keyframes,
+                mut draw_orders,
                 mut clip,
                 lint_cfg: lc,
             } = input
             else {
                 return Err("avoid_collisions requires a 2D animate() pipeline".into());
             };
-            ensure_clip_2d(&rig, &name, duration, fps, looped, &actuates, &ik_tracks, &keyframes, &draw_orders, &mut clip);
+            ensure_clip_2d(&rig, &name, duration, fps, looped, &mut actuates, &ik_tracks, &mut keyframes, &mut draw_orders, &mut clip);
             let margin = get_kw(&call.args, "margin")
                 .map(|v| v.as_f64())
                 .transpose()?
@@ -2025,28 +1957,15 @@ pub(crate) fn eval_call_2d(
         }
 
         "export" => {
-            let (rig, clip_opt) = match input {
+            // Handed on as it was exported, so the strict check and any later stage see the same clip.
+            let done = finalize_clip_builder_2d(input);
+            let (rig, clip_opt) = match &done {
                 RuntimeVal::Rig2D(r) => (r, None),
-                RuntimeVal::ClipBuilder2D {
-                    rig,
-                    name,
-                    duration,
-                    fps,
-                    looped,
-                    actuates,
-                    ik_tracks,
-                    keyframes,
-                    draw_orders,
-                    mut clip,
-                    ..
-                } => {
-                    ensure_clip_2d(&rig, &name, duration, fps, looped, &actuates, &ik_tracks, &keyframes, &draw_orders, &mut clip);
-                    (rig, clip)
-                }
+                RuntimeVal::ClipBuilder2D { rig, clip, .. } => (rig, clip.as_ref()),
                 _ => return Err("export() requires a 2D rig or clip".into()),
             };
             let out_list = parse_str_list(get_kw(&call.args, "out"))?;
-            let lint_rep = lint_rig_and_clip_2d(&rig, clip_opt.as_ref(), lint_cfg, engine.registry.lint_rules());
+            let lint_rep = lint_rig_and_clip_2d(rig, clip_opt, lint_cfg, engine.registry.lint_rules());
             for raw in out_list {
                 let p = PathBuf::from(&raw);
                 let full = match base_dir {
@@ -2054,14 +1973,14 @@ pub(crate) fn eval_call_2d(
                     _ => p,
                 };
                 let ctx = ExportContext2D {
-                    rig: &rig,
-                    clip: clip_opt.as_ref(),
+                    rig,
+                    clip: clip_opt,
                     lint: Some(&lint_rep),
                     requested_path: full,
                 };
                 pending_artifacts.extend(engine.registry.export_2d(&ctx)?);
             }
-            Ok(RuntimeVal::Rig2D(rig))
+            Ok(done)
         }
 
         other => Err(format!("unsupported 2D operator '{other}'")),
