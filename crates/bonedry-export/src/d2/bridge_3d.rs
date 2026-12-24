@@ -4,7 +4,8 @@
 //! - `project_rig_3d_to_2d`: projects an existing 3D `RigGraph` onto the `"xz"` or `"xy"` plane as a `Rig2D`.
 
 use bonedry_core::{
-    d2::math::angle_diff, Clip, Clip2D, EqualityConstraint, EqualityConstraint2D, JointKind, JointKind2D, Link, Link2D, LinkId, LinkTrack, MassProperties,
+    d2::math::angle_diff, Clip, Clip2D, ClothGarment3D, ClothPin3D, ClothTrack3D, DeformMode, DeformMode2D, EqualityConstraint,
+    EqualityConstraint2D, EquippedProp3D, HitboxWindow3D, JointKind, JointTrack, PistonSpec, SkinnedMesh, SmearArc3D, Socket3D, JointKind2D, Link, Link2D, LinkId, LinkTrack, MassProperties,
     MassProps2D, MaterialPbr, Mesh2D, Quat, Rig2D, RigGraph, Rot2, Shape2D, SkinBinding,
     Transform, Transform2D, TriMesh, Vec2, Vec3,
 };
@@ -90,6 +91,7 @@ pub fn tf2d_to_3d_xz(tf: &Transform2D, y_layer: f64) -> Transform {
 pub fn extrude_rig_2d_to_3d(rig_2d: &Rig2D, depth: f64) -> RigGraph {
     let depth = depth.abs().max(0.01);
     let layer_step = depth * 0.25;
+    let lift = Lift { rig: rig_2d, layer_step };
     let mut rig = RigGraph::new(&rig_2d.name);
     rig.root = rig_2d.root;
 
@@ -142,13 +144,143 @@ pub fn extrude_rig_2d_to_3d(rig_2d: &Rig2D, depth: f64) -> RigGraph {
         rig.add_joint_world(&j.name, j.parent, j.child, kind3, anchor_w3, axis3, j.damping);
     }
 
+    for e in &rig_2d.equalities {
+        // Both ends of a pin lie in the layer of its first link.
+        let pin = |l: LinkId, p: Vec2, of: LinkId| lift.on_link(l, p, lift.link_layer(of));
+        match e.clone() {
+            EqualityConstraint2D::PinConnect { name, link_a, anchor_a, link_b, anchor_b, compliance } => {
+                rig.equalities.push(EqualityConstraint::Connect {
+                    name, link_a, anchor_a: pin(link_a, anchor_a, link_a), link_b, anchor_b: pin(link_b, anchor_b, link_a), compliance,
+                });
+            }
+            EqualityConstraint2D::WeldConnect { name, link_a, anchor_a, link_b, anchor_b, compliance, .. } => {
+                rig.equalities.push(EqualityConstraint::Weld {
+                    name,
+                    link_a,
+                    anchor_a: pin(link_a, anchor_a, link_a),
+                    link_b,
+                    anchor_b: pin(link_b, anchor_b, link_a),
+                    rel_rot: rig.links[link_a.0].rest_world.rot.conjugate().mul(rig.links[link_b.0].rest_world.rot).normalize(),
+                    compliance,
+                });
+            }
+            EqualityConstraint2D::GearCouple { name, master_joint, slave_joint, ratio, phase_offset, compliance } => {
+                rig.equalities.push(EqualityConstraint::GearCouple { name, master_joint, slave_joint, ratio, phase_offset, compliance });
+            }
+            EqualityConstraint2D::Piston { name, base_link, base_anchor, target_link, target_anchor, cylinder_link, rod_link, stroke_range, compliance } => {
+                rig.pistons.push(PistonSpec {
+                    name,
+                    base_link,
+                    base_anchor: pin(base_link, base_anchor, base_link),
+                    target_link,
+                    target_anchor: pin(target_link, target_anchor, base_link),
+                    cylinder_link,
+                    rod_link,
+                    stroke_range,
+                    compliance,
+                });
+            }
+        }
+    }
+    rig.contact_excludes = rig_2d.contact_excludes.clone();
+
+    for sm in &rig_2d.skinned_meshes {
+        let rest_world = tf2d_to_3d_xz(&sm.rest_world, lift.layer(sm.z_order));
+        let half_d = 0.5 * depth;
+        rig.skinned_meshes.push(SkinnedMesh {
+            name: sm.name.clone(),
+            mesh: Arc::new(extrude_mesh2d_to_3d(&sm.mesh, depth)),
+            rest_world,
+            joint_links: sm.joint_links.clone(),
+            inverse_bind_transforms: sm.joint_links.iter().map(|l| rig.links[l.0].rest_world.inverse_rigid().compose(&rest_world)).collect(),
+            // The front face, then the back one.
+            joints: sm.joints.repeat(2),
+            weights: sm.weights.repeat(2),
+            cor_centers: sm.cor_centers.as_ref().map(|c| {
+                [-half_d, half_d].iter().flat_map(|&y| c.iter().map(move |p| Vec3::new(p.x, y, p.y))).collect()
+            }),
+            deform_mode: match sm.deform_mode {
+                DeformMode2D::Lbs => DeformMode::Lbs,
+                DeformMode2D::DualComplex => DeformMode::Dqs,
+                DeformMode2D::Cor => DeformMode::Cor,
+            },
+        });
+    }
+
+    for c in &rig_2d.cloths {
+        let y = lift.layer(c.z_order);
+        rig.cloths.push(ClothGarment3D {
+            name: c.name.clone(),
+            rest_positions: c.rest_positions.iter().map(|p| Vec3::new(p.x, y, p.y)).collect(),
+            triangles: c.triangles.clone(),
+            uvs: c.uvs.clone(),
+            color: c.color,
+            pins: c.pins.iter().map(|p| ClothPin3D { vertex: p.vertex, link: p.link, local_offset: lift.on_link(p.link, p.local_offset, y) }).collect(),
+            material: c.material.clone(),
+        });
+    }
+
+    for s in &rig_2d.sockets {
+        rig.sockets.push(Socket3D {
+            name: s.name.clone(),
+            parent: s.parent,
+            local_offset: lift.on_link(s.parent, s.local_offset, lift.link_layer(s.parent)),
+            local_rot: Quat::from_axis_angle(-Vec3::Y, s.local_angle),
+            scale: Vec3::new(s.scale.x, 1.0, s.scale.y),
+        });
+    }
+
+    for p in &rig_2d.equipped_props {
+        let flat = |v: Vec2| Vec3::new(v.x, 0.0, v.y);
+        rig.equipped_props.push(EquippedProp3D {
+            name: p.name.clone(),
+            socket_name: p.socket_name.clone(),
+            parent: p.parent,
+            local_offset: lift.on_link(p.parent, p.local_offset, lift.layer(p.z_order)),
+            local_rot: Quat::from_axis_angle(-Vec3::Y, p.local_angle),
+            mesh: Arc::new(extrude_mesh2d_to_3d(&p.mesh, depth)),
+            base_local: flat(p.base_local),
+            tip_local: flat(p.tip_local),
+            offhand_grip_local: p.offhand_grip_local.map(flat),
+        });
+    }
+
     rig
 }
 
-/// Lift a [`Clip2D`] into a 3D Z-up [`Clip`] matching [`extrude_rig_2d_to_3d`].
+/// Puts what stands in the 2D picture into the layers of its 3D copy.
+struct Lift<'a> {
+    rig: &'a Rig2D,
+    layer_step: f64,
+}
+
+impl Lift<'_> {
+    /// A higher `z_order` stands nearer the viewer, at -Y.
+    fn layer(&self, z_order: i32) -> f64 {
+        -f64::from(z_order) * self.layer_step
+    }
+
+    fn link_layer(&self, link: LinkId) -> f64 {
+        self.layer(self.rig.links[link.0].z_order)
+    }
+
+    /// The point `p` of a 2D link, in the layer at `y`, as the 3D link sees it.
+    fn on_link(&self, link: LinkId, p: Vec2, y: f64) -> Vec3 {
+        let flat = &self.rig.links[link.0].rest_world;
+        let at = flat.transform_point(p);
+        let solid = tf2d_to_3d_xz(flat, self.link_layer(link));
+        let back = solid.rot.conjugate().rotate_vec3(Vec3::new(at.x, y, at.y) - solid.pos);
+        let part = |v: f64, s: f64| if s.abs() > 1e-12 { v / s } else { v };
+        Vec3::new(part(back.x, solid.scale.x), part(back.y, solid.scale.y), part(back.z, solid.scale.z))
+    }
+}
+
+/// Lift a [`Clip2D`], and the clips packed in it, into a 3D Z-up [`Clip`] matching [`extrude_rig_2d_to_3d`].
+/// Slot swaps and changes of drawing order have no 3D counterpart and stay behind.
 #[must_use]
 pub fn extrude_clip_2d_to_3d(rig_2d: &Rig2D, clip_2d: &Clip2D, depth: f64) -> Clip {
     let layer_step = depth.abs().max(0.01) * 0.25;
+    let lift = Lift { rig: rig_2d, layer_step };
     let mut clip = Clip::new(&clip_2d.name, clip_2d.duration, clip_2d.fps, clip_2d.looped);
     clip.times = clip_2d.times.clone();
     clip.declared_speed_mps = clip_2d.declared_speed_mps;
@@ -182,6 +314,54 @@ pub fn extrude_clip_2d_to_3d(rig_2d: &Rig2D, clip_2d: &Clip2D, depth: f64) -> Cl
             scales,
         });
     }
+
+    let on_bone = |bone: LinkId, p: Vec2| lift.on_link(bone, p, lift.link_layer(bone));
+    clip.cloth_tracks = clip_2d
+        .cloth_tracks
+        .iter()
+        .map(|t| {
+            let y = rig_2d.cloths.iter().find(|c| c.name == t.garment_name).map_or(0.0, |c| lift.layer(c.z_order));
+            let frames = t.frames.iter().map(|f| f.iter().map(|p| Vec3::new(p.x, y, p.y)).collect()).collect();
+            ClothTrack3D { garment_name: t.garment_name.clone(), frames }
+        })
+        .collect();
+    clip.joint_tracks = clip_2d
+        .joint_tracks
+        .iter()
+        .map(|t| JointTrack { joint_id: t.joint_id, joint_name: t.joint_name.clone(), values: t.values.clone() })
+        .collect();
+    clip.hitboxes = clip_2d
+        .hitboxes
+        .iter()
+        .map(|h| HitboxWindow3D {
+            name: h.name.clone(),
+            bone: h.bone,
+            start_time: h.start_time,
+            end_time: h.end_time,
+            local_offset: on_bone(h.bone, h.local_offset),
+            radius: h.radius,
+            damage: h.damage,
+            kind: h.kind,
+        })
+        .collect();
+    clip.smear_arcs = clip_2d
+        .smear_arcs
+        .iter()
+        .map(|s| SmearArc3D {
+            name: s.name.clone(),
+            bone: s.bone,
+            start_time: s.start_time,
+            end_time: s.end_time,
+            base_local: on_bone(s.bone, s.base_local),
+            tip_local: on_bone(s.bone, s.tip_local),
+            color: s.color,
+        })
+        .collect();
+    clip.events = clip_2d.events.clone();
+    clip.state_machine = clip_2d.state_machine.clone();
+    clip.facial = clip_2d.facial.clone();
+    clip.is_stylized_stepped = clip_2d.is_stylized_stepped;
+    clip.packed_clips = clip_2d.packed_clips.iter().map(|c| extrude_clip_2d_to_3d(rig_2d, c, depth)).collect();
 
     clip
 }
