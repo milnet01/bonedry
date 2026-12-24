@@ -207,7 +207,7 @@ Mirrors `forma-mcp` (< 1,000 tokens total tool schema) over stdio JSON-RPC 2.0:
 
 ## 7. Lossy URDF Contract (`export_loss_report.json`)
 
-When `bonedry-robotics` exports `foo.urdf`, it spans the `RigGraph` with a breadth-first tree rooted at `rig.root` and emits `foo.export_loss_report.json` alongside it:
+When `bonedry-robotics` exports `foo.urdf`, it spans the `RigGraph` with a breadth-first tree rooted at `rig.root` (a link that no joint holds is tied to the root by a `floating` or `fixed` joint) and emits `foo.export_loss_report.json` alongside it:
 
 ```json
 {

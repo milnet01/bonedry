@@ -1,6 +1,6 @@
 use bonedry_core::{
-    EqualityConstraint, ExportArtifact, ExportContext, ExporterAddon, JointKind, LinkId, Quat,
-    RigGraph, Transform, Vec3,
+    EqualityConstraint, ExportArtifact, ExportContext, ExporterAddon, JointId, JointKind, LinkId, Quat,
+    RigGraph, Transform, TriMesh, Vec3,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -59,6 +59,56 @@ fn fmt_vec3(v: Vec3) -> String {
     format!("{} {} {}", fmt_f(v.x), fmt_f(v.y), fmt_f(v.z))
 }
 
+/// True for a mesh that is exactly the box around it.
+fn is_box(mesh: &TriMesh) -> bool {
+    let b = mesh.aabb();
+    let size = b.extents();
+    let near = |v: f64, end: f64| (v - end).abs() <= 1e-6 * size.length();
+    let at_corner = |p: &Vec3| {
+        (near(p.x, b.min.x) || near(p.x, b.max.x)) && (near(p.y, b.min.y) || near(p.y, b.max.y)) && (near(p.z, b.min.z) || near(p.z, b.max.z))
+    };
+    let volume: f64 = mesh
+        .indices
+        .iter()
+        .map(|t| t.map(|i| mesh.positions[i as usize] - b.min))
+        .map(|[a, b, c]| a.dot(b.cross(c)) / 6.0)
+        .sum();
+    let full = size.x * size.y * size.z;
+    mesh.positions.iter().all(at_corner) && (volume - full).abs() <= 1e-6 * full
+}
+
+/// A joint of the file that the rig does not have, so that every link hangs from the one root.
+struct Tie {
+    parent: LinkId,
+    child: LinkId,
+    urdf_type: &'static str,
+}
+
+/// Ties each link that no joint of the tree holds: a half of a piston to what it is mounted on, still; any other
+/// link to the root, still when it is static and free to move when it is not.
+fn ties(rig: &RigGraph, tree_joints: &[JointId]) -> Vec<Tie> {
+    let mut parent: HashMap<LinkId, LinkId> = tree_joints.iter().map(|j| (rig.joints[j.0].child, rig.joints[j.0].parent)).collect();
+    let mounts: HashMap<LinkId, LinkId> =
+        rig.pistons.iter().flat_map(|p| [(p.cylinder_link, p.base_link), (p.rod_link, p.target_link)]).collect();
+    let mut out = Vec::new();
+    for link in rig.links.iter().filter(|l| l.id != rig.root) {
+        if parent.contains_key(&link.id) {
+            continue;
+        }
+        let hangs_from_itself = |from: LinkId| {
+            let up = std::iter::successors(Some(from), |l| parent.get(l).copied());
+            up.take(rig.links.len() + 1).any(|l| l == link.id)
+        };
+        let tie = match mounts.get(&link.id) {
+            Some(&mount) if !hangs_from_itself(mount) => Tie { parent: mount, child: link.id, urdf_type: "fixed" },
+            _ => Tie { parent: rig.root, child: link.id, urdf_type: if link.is_static { "fixed" } else { "floating" } },
+        };
+        parent.insert(tie.child, tie.parent);
+        out.push(tie);
+    }
+    out
+}
+
 /// URDF link frame for `link`.
 ///
 /// URDF rotates a joint about the origin of its child link frame, so every
@@ -114,6 +164,14 @@ pub fn emit_urdf_with_loss_report(rig: &RigGraph) -> (String, UrdfLossReport) {
             i.get(2, 2)
         );
         let _ = writeln!(xml, "    </inertial>");
+        if link.mesh.iter().chain(&link.collision_hulls).any(|m| !is_box(m)) {
+            approximated.push(LossEntry {
+                kind: "shape_as_box".into(),
+                name: link.name.clone(),
+                links: vec![link.name.clone()],
+                reason: "The shape is written as the box around it; mass, centre and inertia are exact.".into(),
+            });
+        }
         if let Some(ref mesh) = link.mesh {
             let ext = mesh.aabb().extents().max(Vec3::splat(1e-4));
             let ctr = mesh.aabb().center() + shift;
@@ -175,7 +233,7 @@ pub fn emit_urdf_with_loss_report(rig: &RigGraph) -> (String, UrdfLossReport) {
                 ratio,
                 phase_offset,
                 ..
-            } => {
+            } if tree_joints.contains(master_joint) && tree_joints.contains(slave_joint) => {
                 let mname = rig.joints[master_joint.0].name.clone();
                 mimic_map.insert(slave_joint.0, (mname, *ratio, *phase_offset, name.clone()));
                 approximated.push(LossEntry {
@@ -186,6 +244,14 @@ pub fn emit_urdf_with_loss_report(rig: &RigGraph) -> (String, UrdfLossReport) {
                         rig.links[rig.joints[slave_joint.0].child.0].name.clone(),
                     ],
                     reason: "Exported as URDF <mimic> tag (kinematic coupling only; MuJoCo compliance/dynamics omitted).".into(),
+                });
+            }
+            EqualityConstraint::GearCouple { name, master_joint, slave_joint, .. } => {
+                dropped.push(LossEntry {
+                    kind: "gear_couple".into(),
+                    name: name.clone(),
+                    links: [master_joint, slave_joint].map(|j| rig.links[rig.joints[j.0].child.0].name.clone()).into(),
+                    reason: "One of its joints closes a loop and is not in the URDF.".into(),
                 });
             }
             EqualityConstraint::Connect { name, link_a, link_b, .. }
@@ -204,6 +270,7 @@ pub fn emit_urdf_with_loss_report(rig: &RigGraph) -> (String, UrdfLossReport) {
     }
 
     // 2. Spanning-tree joints
+    let ties = ties(rig, &tree_joints);
     for jid in tree_joints {
         let j = &rig.joints[jid.0];
         let p = &rig.links[j.parent.0];
@@ -257,6 +324,16 @@ pub fn emit_urdf_with_loss_report(rig: &RigGraph) -> (String, UrdfLossReport) {
                     fmt_f(lo), fmt_f(hi), eff
                 );
             }
+            JointKind::Slider { range: None, .. } => {
+                // A reader refuses a slide without limits.
+                let _ = writeln!(xml, "    <limit lower=\"-1000\" upper=\"1000\" effort=\"{:.3}\" velocity=\"10.0\"/>", j.max_torque.unwrap_or(100.0));
+                approximated.push(LossEntry {
+                    kind: "slider_without_limits".into(),
+                    name: j.name.clone(),
+                    links: vec![p.name.clone(), c.name.clone()],
+                    reason: "URDF asks for limits on a slide; written as 1000 m either way.".into(),
+                });
+            }
             _ => {}
         }
         if j.damping > 0.0 {
@@ -282,7 +359,53 @@ pub fn emit_urdf_with_loss_report(rig: &RigGraph) -> (String, UrdfLossReport) {
         let _ = writeln!(xml, "  </joint>");
     }
 
-    // 3. Report dropped loop-closure joints, tendons, pistons
+    // 3. Links that no joint holds
+    for tie in &ties {
+        let (p, c) = (&rig.links[tie.parent.0], &rig.links[tie.child.0]);
+        let rel = urdf_link_frame(rig, tie.parent, &incoming_anchor).inverse_rigid().compose(&urdf_link_frame(rig, tie.child, &incoming_anchor));
+        let (rr, rp, ry) = quat_to_rpy(rel.rot);
+        let mut name = format!("tie_{}", c.name);
+        while rig.joints.iter().any(|j| j.name == name) {
+            name.push('_');
+        }
+        let _ = writeln!(xml, "  <joint name=\"{}\" type=\"{}\">", xml_escape(&name), tie.urdf_type);
+        let _ = writeln!(xml, "    <parent link=\"{}\"/>", xml_escape(&p.name));
+        let _ = writeln!(xml, "    <child link=\"{}\"/>", xml_escape(&c.name));
+        let _ = writeln!(xml, "    <origin xyz=\"{}\" rpy=\"{} {} {}\"/>", fmt_vec3(rel.pos), fmt_f(rr), fmt_f(rp), fmt_f(ry));
+        let _ = writeln!(xml, "  </joint>");
+        // A half of a piston is in the entry of its piston.
+        if !rig.pistons.iter().any(|ps| [ps.cylinder_link, ps.rod_link].contains(&tie.child)) {
+            approximated.push(LossEntry {
+                kind: "loose_link".into(),
+                name,
+                links: vec![c.name.clone()],
+                reason: format!("A URDF has one root, so this link hangs from '{}' by a {} joint; some programs hold a floating joint still.", p.name, tie.urdf_type),
+            });
+        }
+    }
+
+    // 4. Report what a URDF cannot hold
+    let mut lost = |kind: &str, name: &str, link: Option<LinkId>, reason: &str| {
+        dropped.push(LossEntry {
+            kind: kind.into(),
+            name: name.into(),
+            links: link.map(|l| rig.links[l.0].name.clone()).into_iter().collect(),
+            reason: reason.into(),
+        });
+    };
+    rig.skinned_meshes.iter().for_each(|m| lost("skinned_mesh", &m.name, None, "URDF has no skin that bends with the links."));
+    rig.cloths.iter().for_each(|c| lost("cloth", &c.name, None, "URDF has no cloth."));
+    rig.grooms.iter().for_each(|g| lost("groom", &g.name, Some(g.attach_link), "URDF has no hair."));
+    rig.sockets.iter().for_each(|s| lost("socket", &s.name, Some(s.parent), "Not written to a URDF."));
+    rig.equipped_props.iter().for_each(|p| lost("held_item", &p.name, Some(p.parent), "Not written to a URDF."));
+    let joined = |a: LinkId, b: LinkId| {
+        rig.joints.iter().any(|j| (j.parent, j.child) == (a, b)) || ties.iter().any(|t| (t.parent, t.child) == (a, b))
+    };
+    // Programs let two links that share a joint touch without being told.
+    for &(a, b) in rig.contact_excludes.iter().filter(|&&(a, b)| !joined(a, b) && !joined(b, a)) {
+        let name = format!("{}/{}", rig.links[a.0].name, rig.links[b.0].name);
+        lost("contact_exclude", &name, None, "URDF has no pairs that may touch; MoveIt keeps them in an SRDF file.");
+    }
     for jid in loop_joints {
         let j = &rig.joints[jid.0];
         dropped.push(LossEntry {
@@ -315,7 +438,7 @@ pub fn emit_urdf_with_loss_report(rig: &RigGraph) -> (String, UrdfLossReport) {
                 rig.links[ps.base_link.0].name.clone(),
                 rig.links[ps.target_link.0].name.clone(),
             ],
-            reason: "Hydraulic piston forms a closed loop; URDF cannot enforce dual-mount telescoping loop constraints.".into(),
+            reason: "A piston closes a loop, which URDF cannot hold; its cylinder and rod stay fixed to what they are mounted on.".into(),
         });
     }
 

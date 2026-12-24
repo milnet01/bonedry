@@ -692,7 +692,8 @@ fn fuzz_glb_corrupted_bytes_and_random_roundtrips() {
         assert!(mjcf.contains("<mujoco") && mjcf.contains("</mujoco>"));
         let (urdf, loss) = emit_urdf_with_loss_report(&rig);
         assert!(urdf.contains("<robot") && urdf.contains("</robot>"));
-        assert!(loss.lossless); // Pure open tree with hinges -> lossless URDF!
+        // An open tree with hinges loses nothing but the exact shape of its cylinders and gears.
+        assert!(loss.dropped_features.is_empty() && loss.approximated_features.iter().all(|e| e.kind == "shape_as_box"), "{loss:?}");
     }
 }
 
