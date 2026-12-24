@@ -1,6 +1,6 @@
 //! 2D Cloth, Props, Combat, Traversal, Quadruped, Ragdoll, Synced Duel, Facial, Retarget & State-Machine DSL Dispatch.
 
-use crate::engine::{bool_kw, clip_named, count_kw, either, f64_kw, get_kw, get_pos_or_kw, name_at, named, need_at, opt_f64, opt_str, opt_vec2, str_kw, vec2_kw, BoneDryEngine, RuntimeVal, MAX_CLOTH_SIDE};
+use crate::engine::{bool_kw, clip_named, count_kw, either, f64_kw, get_kw, get_pos_or_kw, name_at, named, names_of, need_at, opt_f64, opt_str, opt_vec2, str_kw, vec2_kw, BoneDryEngine, RuntimeVal, MAX_CLOTH_SIDE};
 use crate::engine_gamedev::{event_of, hitbox_kind, material_kw, new_name, rgba_kw, root_motion_mode, sim_kw, state_machine_of, time_of};
 use crate::engine_2d::{animated_2d, blow_2d, bone_2d, bones_2d, clip_named_2d, expect_rig_2d, hang_cloth_2d, moving_2d, parse_color_rgb, rig_with_bones_2d, Moving2D};
 use bonedry_bind::{
@@ -487,8 +487,8 @@ pub(crate) fn eval_gamedev_call_2d(
                 }
                 _ => None,
             };
-            for item in need_at(call, 0, "clips=[idle, walk, run]")?.as_list()? {
-                let (rig, c) = clip_named_2d(env, item.as_str()?, "pack_clips")?;
+            for name in names_of(Some(need_at(call, 0, "clips=[idle, walk, run]")?))? {
+                let (rig, c) = clip_named_2d(env, name, "pack_clips")?;
                 let mut c = c.clone();
                 match &mut pack {
                     Some((_, first)) => {
@@ -659,25 +659,9 @@ pub(crate) fn eval_gamedev_call_2d(
         "jiggle_bone" => {
             let mut val = input;
             let (rig, c) = moving_2d(&mut val, "jiggle_bone()")?;
-            let mut bones: Vec<String> = Vec::new();
-            if let Some(b) = get_pos_or_kw(&call.args, 0, "bone") {
-                if let Ok(s) = b.as_str() {
-                    bones.push(s.to_string());
-                } else if let Value::List(items) = b {
-                    for it in items {
-                        if let Ok(s) = it.as_str() {
-                            bones.push(s.to_string());
-                        }
-                    }
-                }
-            }
-            if let Some(Value::List(items)) = get_kw(&call.args, "bones") {
-                for it in items {
-                    if let Ok(s) = it.as_str() {
-                        bones.push(s.to_string());
-                    }
-                }
-            }
+            let mut ids = bones_2d(rig, call, get_pos_or_kw(&call.args, 0, "bone"))?;
+            ids.extend(bones_2d(rig, call, get_kw(&call.args, "bones"))?);
+            let bones: Vec<String> = ids.iter().map(|b| rig.links[b.0].name.clone()).collect();
             let stiffness = f64_kw(&call.args, "stiffness", 75.0)?;
             let damping = f64_kw(&call.args, "damping", 5.5)?;
             let amp = f64_kw(&call.args, "amp", 0.45)?;

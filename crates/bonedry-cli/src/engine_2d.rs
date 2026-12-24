@@ -1,7 +1,7 @@
 //! 2D BoneDry-Pipe DSL evaluator (`engine_2d`), cleanly decoupled from 3D `engine.rs` while
 //! sharing `RuntimeVal`, `TxStore`, `AddonRegistry`, and polymorphic operator dispatch.
 
-use crate::engine::{bool_kw, check_frames, count_kw, either, f64_kw, frames_of, get_kw, get_pos_or_kw, join_base, lint_kw, name_at, named, need, need_at, opt_f64, opt_str, opt_vec2, range_kw, swing_kw, str_kw, vec2_kw, BoneDryEngine, Moving, RuntimeVal, Swing};
+use crate::engine::{bool_kw, check_frames, count_kw, either, f64_kw, frames_of, get_kw, get_pos_or_kw, join_base, lint_kw, name_at, named, names_of, need, need_at, opt_f64, opt_str, opt_vec2, range_kw, swing_kw, str_kw, unknown_bone, vec2_kw, BoneDryEngine, Moving, RuntimeVal, Swing};
 use bonedry_bind::{
     bind_rigid_2d, bind_skin_2d, build_biped_2d, build_car_2d, build_plant_2d, build_quadruped_2d,
     build_ragdoll_2d, resize_biped_2d, BIPED_2D_HEIGHT, recompute_rig2d_inertia, PartInput2D, Skin2DConfig, Skin2DMethod,
@@ -38,18 +38,6 @@ fn parse_vec2_list(v: Option<&Value>, scale: f64) -> Result<Vec<Vec2>, String> {
     let mut out = Vec::with_capacity(items.len());
     for item in items {
         out.push(item.as_vec2()? * scale);
-    }
-    Ok(out)
-}
-
-pub(crate) fn parse_str_list(v: Option<&Value>) -> Result<Vec<String>, String> {
-    let Some(val) = v else {
-        return Ok(Vec::new());
-    };
-    let items = val.as_list()?;
-    let mut out = Vec::with_capacity(items.len());
-    for item in items {
-        out.push(item.as_str()?.to_string());
     }
     Ok(out)
 }
@@ -307,13 +295,13 @@ pub(crate) fn clip_named_2d<'a>(env: &'a HashMap<String, RuntimeVal>, name: &str
 #[inline(never)]
 pub(crate) fn bone_2d(rig: &Rig2D, call: &CallExpr, name: &Value) -> Result<LinkId, String> {
     let name = name.as_str()?;
-    rig.link_id(name).ok_or_else(|| format!("{}(): unknown bone '{name}'", call.name))
+    rig.link_id(name).ok_or_else(|| unknown_bone(call, name))
 }
 
 /// The bones that a list names; none if it is not given.
 #[inline(never)]
 pub(crate) fn bones_2d(rig: &Rig2D, call: &CallExpr, names: Option<&Value>) -> Result<Vec<LinkId>, String> {
-    names.map_or(Ok(&[][..]), Value::as_list)?.iter().map(|n| bone_2d(rig, call, n)).collect()
+    names_of(names)?.into_iter().map(|n| rig.link_id(n).ok_or_else(|| unknown_bone(call, n))).collect()
 }
 
 /// Give a two-legged figure the `height` its script asks for.
@@ -1118,7 +1106,7 @@ pub(crate) fn eval_call_2d(
         "secondary_chain" | "secondary_chain_2d" => {
             let mut val = input;
             let (rig, c) = moving_2d(&mut val, "secondary_chain()")?;
-            let bnames = parse_str_list(either(&call.args, "bones", "links"))?;
+            let bnames = names_of(either(&call.args, "bones", "links"))?;
             let mut chain = Vec::with_capacity(bnames.len());
             let mut legacy_cape_only = !bnames.is_empty();
             for bn in &bnames {
@@ -1144,7 +1132,7 @@ pub(crate) fn eval_call_2d(
             let mut val = input;
             let (rig, c) = moving_2d(&mut val, "squash_stretch()")?;
             let ids = bones_2d(rig, call, get_kw(&call.args, "bones"))?;
-            let amount = f64_kw(&call.args, "amount", 0.15)?;
+            let amount = opt_f64(get_pos_or_kw(&call.args, 0, "amount"))?.unwrap_or(0.15);
             apply_squash_stretch_2d(rig, c, &ids, amount);
             Ok(val)
         }
@@ -1246,10 +1234,10 @@ pub(crate) fn eval_call_2d(
                 RuntimeVal::ClipBuilder2D(m) => (&*m.rig, m.clip.as_deref()),
                 _ => return Err("export() requires a 2D rig or clip".into()),
             };
-            let out_list = parse_str_list(get_kw(&call.args, "out"))?;
+            let out_list = names_of(get_kw(&call.args, "out"))?;
             let lint_rep = lint_rig_and_clip_2d(rig, clip_opt, lint_cfg, engine.registry.lint_rules());
             for raw in out_list {
-                let full = join_base(Path::new(&raw), base_dir);
+                let full = join_base(Path::new(raw), base_dir);
                 let ctx = ExportContext2D {
                     rig,
                     clip: clip_opt,

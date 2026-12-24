@@ -791,7 +791,10 @@ impl BoneDryEngine {
         base_dir: Option<&Path>,
     ) -> Result<RuntimeVal, String> {
         // Route polymorphic 2D pipeline calls cleanly into `engine_2d`
-        if call.name != "units" && is_2d_call(call, &input, env) {
+        let flat = call.name != "units" && is_2d_call(call, &input, env);
+        // What that looked at is not used yet.
+        ASKED.take();
+        if flat {
             return eval_call_2d(
                 self,
                 call,
@@ -949,17 +952,17 @@ impl BoneDryEngine {
             }
             "load_anim" => {
                 let path_s = name_at(call, 0, "path=\"file.glb\"")?;
-                let clip_idx = f64_kw(&call.args, "clip", 0.0)? as usize;
+                let clip_idx = opt_f64(get_kw(&call.args, "clip"))?;
                 let bytes = self.read_input_bytes(path_s, base_dir)?;
                 let (rig, mut clips) = import_glb_animated_bytes(&bytes)?;
-                if clips.is_empty() {
+                if clips.is_empty() && clip_idx.is_none() {
                     return Ok(RuntimeVal::Rig(rig));
                 }
-                let chosen = if clip_idx < clips.len() {
-                    clips.remove(clip_idx)
-                } else {
-                    clips.remove(0)
-                };
+                let clip = clip_idx.unwrap_or(0.0);
+                if !(clip >= 0.0 && clip < clips.len() as f64) {
+                    return Err(format!("load_anim(): clip={clip}, but '{path_s}' has {} clips, counted from 0", clips.len()));
+                }
+                let chosen = clips.remove(clip as usize);
                 Ok(Moving::of(Box::new(rig), chosen))
             }
             "load_bvh" => {
@@ -1428,19 +1431,14 @@ impl BoneDryEngine {
                 let stiffness = f64_kw(&call.args, "stiffness", 500.0)?;
                 let damping = f64_kw(&call.args, "damping", 1.0)?;
                 let mut via_sites = Vec::new();
-                if let Some(list) = get_kw(&call.args, "via").map(|v| v.as_list()).transpose()? {
-                    for item in list {
-                        if let Value::Tuple(tup) = item {
-                            if tup.len() == 2 {
-                                let lname = tup[0].as_str()?;
-                                let lid = rig
-                                    .link_id(lname)
-                                    .ok_or_else(|| format!("tendon unknown link '{lname}'"))?;
-                                let pt = tup[1].as_vec3()? * sc;
-                                via_sites.push((lid, pt));
-                            }
-                        }
-                    }
+                for site in get_kw(&call.args, "via").map_or(Ok(&[][..]), Value::as_list)? {
+                    let Value::Tuple(site) = site else {
+                        return Err(format!("tendon(): via=[(\"link\", (x,y,z)), ...], got {site:?}"));
+                    };
+                    let [link, at] = &site[..] else {
+                        return Err(format!("tendon(): via takes a link and a point each, got {site:?}"));
+                    };
+                    via_sites.push((bone(&rig, call, link)?, at.as_vec3()? * sc));
                 }
                 rig.tendons.push(TendonSpec { name: tname, via_sites, stiffness, damping });
                 Ok(RuntimeVal::Rig(rig))
@@ -1683,7 +1681,7 @@ impl BoneDryEngine {
                 let mut val = input;
                 let (rig, c) = moving_3d(&mut val, "secondary_chain")?;
                 let halflife = f64_kw(&call.args, "halflife", 0.08)?;
-                let ids = need(call, "bones=[...]")?.as_list()?.iter().map(|b| bone(rig, call, b)).collect::<Result<Vec<_>, _>>()?;
+                let ids = bones(rig, call, Some(need(call, "bones=[...]")?))?;
                 apply_secondary_chain(rig, c, &ids, halflife);
                 Ok(val)
             }
@@ -1733,11 +1731,17 @@ impl BoneDryEngine {
                 // - mode="auto" (default): XPBD unilateral contacts (for actuate) + swept project guard
                 let margin = f64_kw(&call.args, "margin", 0.004)? * sc;
                 let mode = str_kw(&call.args, "mode", "auto")?;
+                if !["auto", "solver", "project"].contains(&mode) {
+                    return Err(format!("avoid_collisions(): unknown mode '{mode}' (expected auto, solver or project)"));
+                }
                 let swept_guard = bool_kw(&call.args, "swept", true)?;
                 let smooth_passes = f64_kw(&call.args, "smooth", 2.0)?
                     .clamp(0.0, 8.0) as usize;
 
                 let mut m = animated(input, "avoid_collisions")?;
+                if mode == "solver" && m.clip.is_some() {
+                    return Err("avoid_collisions(): mode=\"solver\" works only on joints driven right after animate(), and there is a movement already; use mode=\"project\"".into());
+                }
                 let mut solver = XpbdConfig::default();
                 if mode == "solver" || mode == "auto" {
                     solver.avoid_collisions = true;
@@ -1794,9 +1798,7 @@ impl BoneDryEngine {
                 let lint_rep =
                     lint_rig_and_clip(rig, clip_opt, lint_cfg, self.registry.lint_rules());
 
-                let out_list = need(call, "out=[...]")?.as_list()?;
-                for ov in out_list {
-                    let rel = ov.as_str()?;
+                for rel in names_of(Some(need(call, "out=[...]")?))? {
                     let full = join_base(Path::new(rel), base_dir);
                     if full.to_string_lossy().ends_with(".telemetry.png") {
                         if let (Some(c), Some(tel)) = (clip_opt, last_tel.as_ref().or(self.last_telemetry.as_ref())) {
@@ -2117,11 +2119,31 @@ pub(crate) fn either<'a>(args: &'a [Arg], key: &str, other: &str) -> Option<&'a 
     get_kw(args, key).or_else(|| get_kw(args, other))
 }
 
+/// The names in a list; a single name is a list of one.
+#[inline(never)]
+pub(crate) fn names_of(v: Option<&Value>) -> Result<Vec<&str>, String> {
+    match v {
+        None => Ok(Vec::new()),
+        Some(Value::List(names)) => names.iter().map(Value::as_str).collect(),
+        Some(name) => Ok(vec![name.as_str()?]),
+    }
+}
+
+/// The bones that a list names; none if it is not given.
+#[inline(never)]
+pub(crate) fn bones(rig: &RigGraph, call: &CallExpr, names: Option<&Value>) -> Result<Vec<LinkId>, String> {
+    names_of(names)?.into_iter().map(|n| rig.link_id(n).ok_or_else(|| unknown_bone(call, n))).collect()
+}
+
+pub(crate) fn unknown_bone(call: &CallExpr, name: &str) -> String {
+    format!("{}(): unknown bone '{name}'", call.name)
+}
+
 /// The bone or part that an argument names.
 #[inline(never)]
 pub(crate) fn bone(rig: &RigGraph, call: &CallExpr, name: &Value) -> Result<LinkId, String> {
     let name = name.as_str()?;
-    rig.link_id(name).ok_or_else(|| format!("{}(): unknown bone '{name}'", call.name))
+    rig.link_id(name).ok_or_else(|| unknown_bone(call, name))
 }
 
 /// A turn given in degrees round X, Y and Z.

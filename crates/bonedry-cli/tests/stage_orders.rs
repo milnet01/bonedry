@@ -153,7 +153,7 @@ fn a_3d_joint_is_driven_during_a_walk() {
         format!("{bend} | walk_cycle()"),
         format!("walk_cycle() | {bend} | event(\"step\", time=0.2)"),
         format!("walk_cycle()\nd = c | {bend}"),
-        format!("walk_cycle() | {bend} | avoid_collisions(mode=\"solver\", swept=false)"),
+        format!("walk_cycle() | {bend} | avoid_collisions(mode=\"project\", swept=false)"),
     ] {
         let (_, c) = clip_3d(&format!("{start} | {stages}\n"));
         assert_eq!(c.num_frames(), plain.num_frames(), "{stages}");

@@ -1,6 +1,6 @@
 //! 3D Cloth, Combat, Traversal, Quadruped, Ragdoll, Synced Duel, Facial, Retarget & State-Machine DSL Dispatch.
 
-use crate::engine::{animated, bone, bool_kw, clip_named, count_kw, either, f64_kw, forward_kw, get_kw, get_pos_or_kw, hang_cloth, moving, moving_3d, name_at, named, need, need_at, opt_bool, opt_f64, opt_str, opt_vec3, rig_with_bones, str_kw, vec3_kw, BoneDryEngine, Moving, RuntimeVal, MAX_CLOTH_SIDE};
+use crate::engine::{animated, bone, bones, bool_kw, clip_named, count_kw, either, f64_kw, forward_kw, get_kw, get_pos_or_kw, hang_cloth, moving, moving_3d, name_at, named, names_of, need, need_at, opt_bool, opt_f64, opt_str, opt_vec3, rig_with_bones, str_kw, vec3_kw, BoneDryEngine, Moving, RuntimeVal, MAX_CLOTH_SIDE};
 use bonedry_core::dsl::{Arg, CallExpr, Value};
 use bonedry_core::{
     AnimEvent, Clip, ClothGarment3D, ClothMaterial, GroomCurves3D, HitboxKind, HitboxWindow3D,
@@ -275,10 +275,7 @@ impl BoneDryEngine {
                     _ => (clip_named(env, name_at(call, 0, "base")?, "additive_layer")?, name_at(call, 1, "overlay")?),
                 };
                 let (_, over) = clip_named(env, over, "additive_layer")?;
-                let mask = match get_kw(&call.args, "mask") {
-                    Some(v) => v.as_list()?.iter().map(|b| bone(rig, call, b)).collect::<Result<Vec<_>, _>>()?,
-                    None => Vec::new(),
-                };
+                let mask = bones(rig, call, get_kw(&call.args, "mask"))?;
                 let weight = f64_kw(&call.args, "weight", 1.0)?;
                 let name = new_name(call, || format!("{}_{}", base.name, over.name))?;
                 Ok(Moving::of(rig.clone(), apply_additive_layer_3d(rig, base, over, &mask, weight, name)))
@@ -360,8 +357,8 @@ impl BoneDryEngine {
                     }
                     _ => None,
                 };
-                for item in need_at(call, 0, "clips=[idle, walk, run]")?.as_list()? {
-                    let (rig, c) = clip_named(env, item.as_str()?, "pack_clips")?;
+                for name in names_of(Some(need_at(call, 0, "clips=[idle, walk, run]")?))? {
+                    let (rig, c) = clip_named(env, name, "pack_clips")?;
                     let mut c = c.clone();
                     match &mut pack {
                         Some((_, first)) => {
@@ -563,19 +560,11 @@ impl BoneDryEngine {
             "squash_stretch" => {
                 let mut val = input;
                 let (rig, c) = moving_3d(&mut val, "squash_stretch")?;
-                let amount = get_kw(&call.args, "amount")
-                    .or_else(|| get_pos_or_kw(&call.args, 0, "amount"))
-                    .and_then(|v| v.as_f64().ok())
-                    .unwrap_or(0.22);
+                let amount = opt_f64(get_pos_or_kw(&call.args, 0, "amount"))?.unwrap_or(0.22);
                 let at = opt_f64(get_kw(&call.args, "at"))?;
                 let window = f64_kw(&call.args, "window", 0.22)?;
-                let bones: Vec<String> = match get_kw(&call.args, "bones") {
-                    Some(Value::List(items)) => items
-                        .iter()
-                        .filter_map(|v| v.as_str().ok().map(|s| s.to_string()))
-                        .collect(),
-                    _ => Vec::new(),
-                };
+                let ids = bones(rig, call, get_kw(&call.args, "bones"))?;
+                let bones: Vec<String> = ids.iter().map(|b| rig.links[b.0].name.clone()).collect();
                 apply_squash_stretch_3d(rig, c, &bones, amount, at, window);
                 Ok(val)
             }
@@ -595,25 +584,9 @@ impl BoneDryEngine {
             "jiggle_bone" => {
                 let mut val = input;
                 let (rig, c) = moving_3d(&mut val, "jiggle_bone")?;
-                let mut bones: Vec<String> = Vec::new();
-                if let Some(b) = get_pos_or_kw(&call.args, 0, "bone") {
-                    if let Ok(s) = b.as_str() {
-                        bones.push(s.to_string());
-                    } else if let Value::List(items) = b {
-                        for it in items {
-                            if let Ok(s) = it.as_str() {
-                                bones.push(s.to_string());
-                            }
-                        }
-                    }
-                }
-                if let Some(Value::List(items)) = get_kw(&call.args, "bones") {
-                    for it in items {
-                        if let Ok(s) = it.as_str() {
-                            bones.push(s.to_string());
-                        }
-                    }
-                }
+                let mut ids = bones(rig, call, get_pos_or_kw(&call.args, 0, "bone"))?;
+                ids.extend(bones(rig, call, get_kw(&call.args, "bones"))?);
+                let bones: Vec<String> = ids.iter().map(|b| rig.links[b.0].name.clone()).collect();
                 let stiffness = f64_kw(&call.args, "stiffness", 75.0)?;
                 let damping = f64_kw(&call.args, "damping", 5.5)?;
                 let amp = f64_kw(&call.args, "amp", 0.45)?;
@@ -779,17 +752,17 @@ pub(crate) fn state_machine_of(call: &CallExpr, default_name: &str, clips: Vec<(
     let mut transitions = Vec::new();
     if let Some(list) = get_kw(&call.args, "transitions") {
         for item in list.as_list()? {
-            if let Value::Tuple(tup) = item {
-                if tup.len() >= 2 {
-                    transitions.push(StateTransitionSpec {
-                        from: tup[0].as_str()?.to_string(),
-                        to: tup[1].as_str()?.to_string(),
-                        blend_s: tup.get(2).and_then(|v| v.as_f64().ok()).unwrap_or(0.15),
-                        condition: tup.get(3).and_then(|v| v.as_str().ok()).unwrap_or("").to_string(),
-                        exit_time: tup.get(4).and_then(|v| v.as_f64().ok()),
-                    });
-                }
-            }
+            let tup = match item {
+                Value::Tuple(t) if (2..=5).contains(&t.len()) => t,
+                _ => return Err(format!("state_machine(): transitions=[(\"from\", \"to\", blend, \"condition\", exit_time), ...], got {item:?}")),
+            };
+            transitions.push(StateTransitionSpec {
+                from: tup[0].as_str()?.to_string(),
+                to: tup[1].as_str()?.to_string(),
+                blend_s: opt_f64(tup.get(2))?.unwrap_or(0.15),
+                condition: opt_str(tup.get(3))?.unwrap_or("").to_string(),
+                exit_time: opt_f64(tup.get(4))?,
+            });
         }
     }
     Ok(StateMachineSpec {

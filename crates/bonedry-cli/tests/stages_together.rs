@@ -245,6 +245,58 @@ fn a_joint_move_fits_the_clip_it_is_laid_on() {
 }
 
 #[test]
+fn a_setting_that_can_do_nothing_is_refused() {
+    let walk = "r | animate(name=\"w\", duration=0.6, fps=10) | walk_cycle()";
+    for (stages, want) in [
+        ("avoid_collisions(mode=\"solver\")", "mode=\"project\""),
+        ("avoid_collisions(mode=\"slover\")", "slover"),
+        ("mirror_clip(\"walk_left\")", "mirror_clip(): too many arguments without a name"),
+        ("mirror_clip(clip=\"walk_left\")", "'clip'"),
+        ("squash_stretch(bones=3)", "expected"),
+        ("squash_stretch(bones=[\"hed\"])", "'hed'"),
+        ("squash_stretch(amount=\"big\")", "expected number"),
+        ("squash_stretch(\"big\")", "expected number"),
+        ("jiggle_bone(3)", "expected"),
+        ("jiggle_bone([\"fan\", 3])", "expected"),
+        ("jiggle_bone(\"hed\")", "'hed'"),
+        ("state_machine(transitions=[\"w\"])", "transitions"),
+        ("state_machine(transitions=[(\"w\", \"w\", \"soon\")])", "expected number"),
+    ] {
+        let script = format!("{FAN}c = {walk} | {stages}\n");
+        assert!(refusal(&script).contains(want), "{stages}: {}", refusal(&script));
+        if !stages.contains("mirror") && !stages.contains("avoid") {
+            let script = format!("r = biped_2d(\"fan\")\nc = {walk} | {stages}\n");
+            assert!(refusal(&script).contains(want), "2D, {stages}: {}", refusal(&script));
+        }
+    }
+    for (via, want) in [("[\"base:(0,0,0.1)\"]", "via"), ("[(\"base\",)]", ""), ("[(\"base\", (0,0,0), 1)]", "via")] {
+        assert!(refusal(&format!("{FAN}t = r | tendon(\"t\", via={via})\n")).contains(want));
+    }
+    let glb = run(&format!("{FAN}c = {walk}\nd = c | pack_clips([\"c\"])\nexport(r, d, out=[\"two.glb\"])\n")).unwrap().take_captured_outputs().remove(0).bytes;
+    let load = |clip: usize| {
+        let mut engine = BoneDryEngine::new_in_memory();
+        engine.mount_file("two.glb", glb.clone());
+        engine.eval_script(&format!("c = load_anim(\"two.glb\", clip={clip})\n"), false, &[], None).map(|_| ())
+    };
+    assert_eq!(load(1), Ok(()));
+    assert!(load(7).unwrap_err().contains("2 clips"), "{:?}", load(7));
+}
+
+#[test]
+fn one_name_is_a_list_of_one() {
+    let walk = "hero | animate(name=\"w\", duration=0.6, fps=10) | walk_cycle()";
+    for stage in ["squash_stretch(bones=B, amount=0.3)", "secondary_chain(bones=B)", "jiggle_bone(bones=B)"] {
+        let of = |bones: &str| {
+            let (rig, c) = solid(&format!("hero = biped_rig(\"hero\", res=16, cor=false)\nc = {walk} | {}\n", stage.replace('B', bones)));
+            serde_json::to_string(&(c.link_tracks, rig.name)).unwrap()
+        };
+        assert!(of("\"head\"") == of("[\"head\"]"), "{stage}");
+        assert!(of("\"head\"") != of("[\"chest\"]"), "{stage}");
+    }
+    run(&format!("hero = biped_2d(\"hero\")\na = {walk}\nb = a | pack_clips(\"a\") | additive_layer(\"a\", mask=\"head\") | squash_stretch(bones=\"head\") | export(out=\"x.bd2d.json\")\n")).unwrap();
+}
+
+#[test]
 fn the_wind_reaches_every_clip_of_a_pack() {
     let pack = solid(&format!("{HERO}a = {WALK}\nc = {WALK} | pack_clips([\"a\"]) | cloth_sim(wind=(0,5,0))\n")).1;
     assert!(soft_gap(&pack, &pack.packed_clips[0]) < 1e-9);
