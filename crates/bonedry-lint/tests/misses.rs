@@ -239,3 +239,37 @@ fn a_twist_at_its_limit_passes_however_far_the_joint_swings() {
         }
     }
 }
+
+#[test]
+fn a_mirrored_2d_joint_is_measured_the_mirrored_way() {
+    let cfg = LintConfig { check_swept_collision: false, check_ldlj: false, ..LintConfig::default() };
+    let codes = |kind: &JointKind2D, end: Transform2D| -> Vec<String> {
+        let mut rig = pair_2d(Mesh2D::make_rect("b", 0.1, 0.1), Shape2D::Circle { center: Vec2::ZERO, radius: 0.05 });
+        rig.add_joint_world("j", LinkId(0), LinkId(1), kind.clone(), Vec2::ZERO, Vec2::Y, 0.0);
+        let mut clip = Clip2D::new("go", 0.2, 10.0, false);
+        clip.link_tracks = rig.links.iter().map(|l| {
+            let p = if l.id.0 == 0 { l.rest_world } else { end }.mirrored();
+            LinkTrack2D { link_id: l.id, link_name: l.name.clone(), positions: vec![p.pos; 3], angles: vec![p.rot.angle(); 3], scales: vec![p.scale; 3], shears: vec![p.shear; 3] }
+        }).collect();
+        lint_rig_and_clip_2d(&rig, Some(&clip), &cfg, &[]).issues.into_iter().map(|i| i.code).collect()
+    };
+    let bends = JointKind2D::Revolute { range: Some((0.0, 1.5)) };
+    let turned = |angle: f64| Transform2D::from_pos_angle(Vec2::ZERO, angle);
+    assert_eq!(codes(&bends, turned(0.8)), [""; 0]);
+    assert_eq!(codes(&bends, turned(-0.8)), ["JOINT_LIMIT_2D"]);
+    let slides = JointKind2D::Prismatic { axis: Vec2::Y, range: Some((0.0, 0.3)) };
+    let up = |y: f64| Transform2D::from_pos(Vec2::new(0.0, y));
+    assert_eq!(codes(&slides, up(0.2)), [""; 0]);
+    assert_eq!(codes(&slides, up(-0.2)), ["JOINT_LIMIT_2D"]);
+}
+
+#[test]
+fn a_hand_on_a_figure_without_feet_is_no_paw() {
+    let mut rig = pair_2d(Mesh2D::make_rect("b", 0.1, 0.1), Shape2D::Circle { center: Vec2::ZERO, radius: 0.05 });
+    rig.links[1].tags.push("hand".into());
+    let mut clip = turns_2d(0.0, 0.0);
+    clip.link_tracks[0].positions = vec![Vec2::ZERO, Vec2::new(0.1, 0.0), Vec2::new(0.2, 0.0)];
+    let cfg = LintConfig { check_swept_collision: false, check_ldlj: false, ..LintConfig::default() };
+    let codes: Vec<String> = lint_rig_and_clip_2d(&rig, Some(&clip), &cfg, &[]).issues.into_iter().map(|i| i.code).collect();
+    assert_eq!(codes, [""; 0]);
+}

@@ -9,7 +9,7 @@
 use bonedry_core::sort::sort_items;
 use crate::d2::spring::spring_follow_angle;
 use crate::procedural::EaseMode;
-use bonedry_core::d2::angle_diff;
+use bonedry_core::d2::{angle_diff, wrap_angle_pi};
 use bonedry_core::{
     Clip2D, DrawOrderEvent2D, IkSolver2DKind, JointId, JointTrack2D, LinkId,
     LinkTrack2D, Rig2D, Rot2, Transform2D, Vec2,
@@ -637,6 +637,7 @@ pub fn apply_secondary_chain_2d(
             7.5
         };
 
+        let side = j.side(rig, &pose_at(&clip.link_tracks[p_idx], 0));
         let mut ang = clip.link_tracks[c_idx].angles[0];
         let mut omega = 0.0;
 
@@ -651,7 +652,7 @@ pub fn apply_secondary_chain_2d(
                 } else {
                     Vec2::ZERO
                 };
-                let rest_dir = Rot2::from_angle(p_ang[fi] + j.rest_rel_angle).rotate(Vec2::X);
+                let rest_dir = Rot2::from_angle(p_ang[fi] + side * j.rest_rel_angle).rotate(Vec2::X);
                 let t = clip.times[fi];
                 let flutter = Vec2::new(
                     0.0,
@@ -737,12 +738,14 @@ fn holders_2d(rig: &Rig2D, moved: &[bool]) -> Vec<Option<usize>> {
 
 /// Where `pose` goes when what holds it moves from `was` to `now`.
 fn carried_2d(was: &Transform2D, now: &Transform2D, pose: &Transform2D) -> Transform2D {
-    let turn = now.rot.mul(was.rot.inverse());
-    Transform2D {
-        pos: now.transform_point(was.inverse().transform_point(pose.pos)),
-        rot: turn.mul(pose.rot).normalize(),
-        ..*pose
+    let pos = now.transform_point(was.inverse().transform_point(pose.pos));
+    let held = was.rot.inverse().mul(pose.rot);
+    if was.is_flipped() != now.is_flipped() {
+        // Its holder was turned over, and so is it.
+        let scale = Vec2::new(pose.scale.x, -pose.scale.y);
+        return Transform2D { pos, rot: now.rot.mul(held.inverse()).normalize(), scale, shear: -pose.shear };
     }
+    Transform2D { pos, rot: now.rot.mul(held).normalize(), ..*pose }
 }
 
 fn pose_at(tr: &LinkTrack2D, fi: usize) -> Transform2D {
@@ -831,14 +834,18 @@ fn lay_keyframes_2d(rig: &Rig2D, clip: &mut Clip2D, keyframes: &[Keyframe2DSpec]
             moved[l] = true;
             for fi in 0..clip.times.len() {
                 let (was, now) = (&before[pt], &clip.link_tracks[pt]);
-                let turn = if rig.links[l].inherit_rotation { now.angles[fi] - was.angles[fi] } else { 0.0 };
                 let grow = |now: f64, was: f64| if rig.links[l].inherit_scale && was.abs() > 1e-9 { now / was } else { 1.0 };
                 let (s, w) = (now.scales[fi], was.scales[fi]);
                 let grown = Vec2::new(grow(s.x, w.x), grow(s.y, w.y));
-                let pos = carried_2d(&pose_at(was, fi), &pose_at(now, fi), &pose_at(&before[ti], fi)).pos;
+                let (holder, held) = (pose_at(was, fi), pose_at(now, fi));
+                let pos = carried_2d(&holder, &held, &pose_at(&before[ti], fi)).pos;
+                let (from, to) = (was.angles[fi], now.angles[fi]);
+                let turned_over = holder.is_flipped() != held.is_flipped();
                 let tr = &mut clip.link_tracks[ti];
                 tr.positions[fi] = pos;
-                tr.angles[fi] += turn;
+                if rig.links[l].inherit_rotation {
+                    tr.angles[fi] = if turned_over { to + from - tr.angles[fi] } else { tr.angles[fi] + (to - from) };
+                }
                 tr.scales[fi] = tr.scales[fi].comp_mul(grown);
             }
         }
@@ -848,17 +855,24 @@ fn lay_keyframes_2d(rig: &Rig2D, clip: &mut Clip2D, keyframes: &[Keyframe2DSpec]
         }
         moved[l] = true;
         let tr = &mut clip.link_tracks[ti];
+        // Where the clip has turned the bone right round, as in a roll, a keyframe's angle counts from the turn it is in.
+        let moves = tr.angles.windows(2).any(|w| (w[1] - w[0]).abs() > 1e-9);
+        let turns = own.iter().filter(|_| moves).find_map(|k| {
+            let at = clip.times.partition_point(|&t| t < k.time - 1e-9).min(tr.angles.len() - 1);
+            Some(((tr.angles[at] - wrap_angle_pi(k.angle?)) / std::f64::consts::TAU).round() * std::f64::consts::TAU)
+        });
+        let angle_of = |k: &Keyframe2DSpec| k.angle.map(|a| a + turns.unwrap_or(0.0));
         for (fi, &t) in clip.times.iter().enumerate() {
             // Before its first keyframe, a value comes from the clip itself.
             let mut prev = (tr.positions[fi], tr.angles[fi], tr.scales[fi], tr.shears[fi]);
             let past = own.partition_point(|k| k.time <= t + 1e-9);
             for k in &own[..past] {
-                prev = (k.pos.unwrap_or(prev.0), k.angle.unwrap_or(prev.1), k.scale.unwrap_or(prev.2), k.shear.unwrap_or(prev.3));
+                prev = (k.pos.unwrap_or(prev.0), angle_of(k).unwrap_or(prev.1), k.scale.unwrap_or(prev.2), k.shear.unwrap_or(prev.3));
             }
             let (mut next, mut alpha) = (prev, 0.0);
             if let Some(k) = own.get(past) {
                 let from = if past == 0 { 0.0 } else { own[past - 1].time };
-                next = (k.pos.unwrap_or(prev.0), k.angle.unwrap_or(prev.1), k.scale.unwrap_or(prev.2), k.shear.unwrap_or(prev.3));
+                next = (k.pos.unwrap_or(prev.0), angle_of(k).unwrap_or(prev.1), k.scale.unwrap_or(prev.2), k.shear.unwrap_or(prev.3));
                 alpha = k.ease.eval(((t - from) / (k.time - from).max(1e-9)).clamp(0.0, 1.0));
             }
             tr.positions[fi] = prev.0.lerp(next.0, alpha);

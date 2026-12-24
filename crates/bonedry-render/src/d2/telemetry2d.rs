@@ -264,10 +264,8 @@ pub fn render_telemetry_sheet_2d_png(
             let tip = poses[ee_lid.0].transform_point(ee_tip_local);
             ee_pts.push(tip);
             for (ji, j) in rig.joints.iter().enumerate() {
-                let rel = angle_diff(
-                    poses[j.parent.0].rot.angle() + j.rest_rel_angle,
-                    poses[j.child.0].rot.angle(),
-                );
+                let (parent, child) = (&poses[j.parent.0], &poses[j.child.0]);
+                let rel = angle_diff(j.rest_rel_angle, j.side(rig, parent) * (child.rot.angle() - parent.rot.angle()));
                 joint_series[ji].push(rel.to_degrees());
             }
         }

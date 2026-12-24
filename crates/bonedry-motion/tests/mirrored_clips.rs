@@ -136,3 +136,52 @@ fn flipped_2d_bones_compose() {
         near(p.inverse().transform_point(p.transform_point(Vec2::new(0.4, 0.9))), Vec2::new(0.4, 0.9));
     }
 }
+
+/// The joints of a mirrored clip stand as those of the clip do, and put its bones back where they are.
+#[test]
+fn a_mirrored_2d_clip_has_the_joint_values_of_the_clip() {
+    let rig: Rig2D = build_biped_2d("hero", "side");
+    let run = generate_run_cycle_2d(&rig, "run", 0.6, 30.0, 2.5, 1.0);
+    let back = mirror_clip_2d(&rig, &run, "back");
+    for &t in &run.times {
+        let (then, now) = (run.sample_all_links(&rig, t), back.sample_all_links(&rig, t));
+        let (a, b) = (bonedry_solve::extract_joint_values_2d(&rig, &then), bonedry_solve::extract_joint_values_2d(&rig, &now));
+        for j in &rig.joints {
+            let other = rig.link_id(&twin(&rig.links[j.child.0].name)).unwrap_or(j.child);
+            let k = rig.joints.iter().find(|k| k.child == other).unwrap();
+            assert!((a[&j.id] - b[&k.id]).abs() < 1e-6, "{}: {} in the clip, {} mirrored", j.name, a[&j.id], b[&k.id]);
+        }
+        let off = |poses: &[Transform2D], q| {
+            let again = bonedry_solve::evaluate_fk_2d(&rig, Some(poses[rig.root.0]), q);
+            poses.iter().zip(&again).map(|(p, r)| p.transform_point(Vec2::new(0.1, 0.02)).distance(r.transform_point(Vec2::new(0.1, 0.02)))).fold(0.0, f64::max)
+        };
+        assert!(off(&now, &b) < off(&then, &a) + 1e-6, "{} m off", off(&now, &b));
+    }
+}
+
+#[test]
+fn a_mirrored_2d_clip_brings_the_other_arm_to_the_front() {
+    let rig: Rig2D = build_biped_2d("hero", "side");
+    let id = |name: &str| rig.link_id(name).unwrap();
+    let mut run = generate_run_cycle_2d(&rig, "run", 0.6, 30.0, 2.5, 1.0);
+    run.draw_order_events.push(bonedry_core::DrawOrderEvent2D { time: 0.2, order: vec![id("torso"), id("forearm_R")] });
+    assert_eq!(mirror_clip_2d(&rig, &run, "back").draw_order_events[0].order, [id("torso"), id("forearm_L")]);
+}
+
+#[test]
+fn a_wind_without_gusts_bends_and_holds_still() {
+    let still = |angles: &[f64]| angles.iter().all(|a| (a - angles[0]).abs() < 1e-9);
+    let rig = bonedry_bind::build_plant_2d("p");
+    for looped in [true, false] {
+        for (gusts, calm) in [(0.0, true), (0.5, false)] {
+            let clip = bonedry_motion::generate_wind_sway_2d(&rig, "w", 2.0, 20.0, looped, 6.0, gusts, 1.0);
+            assert_eq!(clip.link_tracks.iter().all(|t| still(&t.angles)), calm, "{gusts} gusts a second, loop={looped}");
+        }
+    }
+    let solid = biped();
+    for (gusts, calm) in [(0.0, true), (0.5, false)] {
+        let cfg = bonedry_motion::WindSwayConfig { gust_hz: gusts, ..Default::default() };
+        let clip = bonedry_motion::generate_wind_sway(&solid, "w", 2.0, 20.0, true, &cfg);
+        assert_eq!(clip.link_tracks.iter().all(|t| t.rotations.iter().all(|q| q.dot(t.rotations[0]).abs() > 1.0 - 1e-12)), calm, "{gusts} gusts a second");
+    }
+}

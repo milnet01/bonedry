@@ -231,3 +231,66 @@ fn a_2d_figure_is_as_tall_as_its_script_says() {
     assert!((high - 2.0 * high0).abs() < 1e-3 && (low - 2.0 * low0).abs() < 1e-3);
     assert!(run("h = biped_2d(\"h\", height=0)\n", false).err().unwrap_or_default().contains("height must be"));
 }
+
+const LIMB: &str = r#"r = skeleton_2d("m") | bone("r", head=(0,0), tail=(0,0.3), radius=0.03) | bone("u", parent="r", head=(0,0.3), tail=(0,0.6), radius=0.03) | bone("f", parent="u", head=(0,0.6), tail=(0.3,0.6), radius=0.03) | bone("h", parent="f", head=(0.3,0.6), tail=(0.4,0.6), radius=0.02)
+"#;
+
+#[test]
+fn a_joint_driven_after_a_mirror_stays_on_and_bends_the_mirrored_way() {
+    let made = |stages: &str| clip(&format!("{LIMB}c = r | animate(name=\"w\", duration=1, fps=10, loop=false) | {stages}\n"));
+    let (rig, after) = made("actuate(\"j_u\", from=0, to=40) | smooth(halflife=0.0001) | mirror_clip() | actuate(\"j_f\", from=0, to=30)");
+    assert!(worst_joint(&rig, &after) < 1e-4, "a joint comes {} m apart", worst_joint(&rig, &after));
+    let (_, before) = made("actuate(\"j_u\", from=0, to=40) | smooth(halflife=0.0001) | actuate(\"j_f\", from=0, to=30) | mirror_clip()");
+    let (a, b) = (after.sample_all_links(&rig, 1.0), before.sample_all_links(&rig, 1.0));
+    for l in &rig.links {
+        assert!(a[l.id.0].pos.distance(b[l.id.0].pos) < 1e-3, "{}: {:?} or {:?}", l.name, a[l.id.0].pos, b[l.id.0].pos);
+    }
+}
+
+#[test]
+fn collisions_of_a_mirrored_clip_are_avoided_the_mirrored_way() {
+    let made = |stages: &str| clip(&format!("{LIMB}c = r | animate(name=\"w\", duration=1, fps=10, loop=false) | actuate(\"j_u\", from=0, to=-70) | actuate(\"j_f\", from=0, to=-100) | smooth(halflife=0.0001) | {stages}\n"));
+    let (rig, plain) = made("mirror_clip()");
+    let (_, after) = made("mirror_clip() | avoid_collisions(margin=0.01)");
+    let (_, before) = made("avoid_collisions(margin=0.01) | mirror_clip()");
+    let end = |c: &Clip2D| c.sample_all_links(&rig, 1.0)[rig.link_id("h").unwrap().0].pos;
+    assert!(end(&plain).distance(end(&before)) > 0.005, "nothing to avoid");
+    assert!(end(&after).distance(end(&before)) < 1e-6, "{:?} or {:?}", end(&after), end(&before));
+}
+
+#[test]
+fn avoiding_a_collision_leaves_the_second_figure_where_it_stands() {
+    let script = |stage: &str| format!("{HERO}a = {WALK} | jump_cycle()\ns = pair_scene(\"a\", \"a\", offset_a=(-0.05,0), offset_b=(0.05,0)){stage}\n");
+    let (rig, plain) = clip(&script(""));
+    let (_, moved) = clip(&script(" | avoid_collisions()"));
+    let mut changed = false;
+    for (was, now) in plain.link_tracks.iter().zip(&moved.link_tracks) {
+        changed |= was.angles.iter().zip(&now.angles).any(|(a, b)| (a - b).abs() > 1e-6);
+        if !rig.joints.iter().any(|j| j.child == was.link_id) {
+            for (a, b) in was.positions.iter().zip(&now.positions) {
+                assert!(a.distance(*b) < 1e-9, "{} goes from {a:?} to {b:?}", was.link_name);
+            }
+        }
+    }
+    assert!(changed, "nothing collides");
+}
+
+#[test]
+fn a_keyframe_after_a_roll_does_not_unwind_it() {
+    let (rig, c) = clip(&format!("{HERO}c = h | animate(name=\"w\", duration=1, fps=30, loop=false) | dodge_roll(dir=1) | keyframe(time=0.9, link=\"torso\", angle=90)\n"));
+    let torso = &c.link_tracks[rig.link_id("torso").unwrap().0].angles;
+    assert!((torso[27].to_degrees() + 270.0).abs() < 1e-6 && (torso[30].to_degrees() + 270.0).abs() < 1e-6, "it ends at {}", torso[30].to_degrees());
+    assert!(torso.windows(2).all(|w| (w[1] - w[0]).abs() < 0.6), "{torso:?}");
+    // On a figure that stands still, a keyframe may ask for whole turns.
+    let (rig, c) = clip(&format!("{HERO}c = {WALK} | keyframe(time=1, link=\"torso\", angle=450)\n"));
+    assert!((angle(&rig, &c, "torso", 10) - 450.0).abs() < 1e-6);
+}
+
+#[test]
+fn a_bone_turned_over_by_a_keyframe_takes_along_what_hangs_on_it() {
+    let (rig, c) = clip(&format!("{LIMB}c = r | animate(name=\"w\", duration=1, fps=10, loop=false) | keyframe(time=1, link=\"f\", scale=(1,-1), angle=30)\n"));
+    assert!((angle(&rig, &c, "h", 10) - 30.0).abs() < 1e-6);
+    let (rig, c) = clip(&format!("{LIMB}c = r | animate(name=\"w\", duration=1, fps=10, loop=false) | keyframe(time=1, link=\"u\", scale=(1,-1))\n"));
+    // The forearm stood to the right of the upper arm, so now it stands to the left.
+    assert!((angle(&rig, &c, "f", 10).rem_euclid(360.0) - 180.0).abs() < 1e-6, "{}", angle(&rig, &c, "f", 10));
+}

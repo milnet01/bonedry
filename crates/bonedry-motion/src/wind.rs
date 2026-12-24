@@ -82,7 +82,7 @@ pub fn generate_wind_sway(
     let cross_axis = wind_dir; // gentle lateral vortex flutter
 
     // Snap gust frequency to integer cycles over duration so looped clips close with zero seam hitch
-    let base_cycles = (cfg.gust_hz * clip.duration).round().max(1.0);
+    let base_cycles = bonedry_core::cloth::gust_omega(cfg.gust_hz, clip.duration, true) * clip.duration / (2.0 * PI);
     let stiff = cfg.stiffness.max(0.15);
     let amp_scale = (cfg.speed_mps / 12.0).clamp(0.05, 1.5) / stiff;
 

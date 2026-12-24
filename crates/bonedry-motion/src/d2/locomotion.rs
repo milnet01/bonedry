@@ -127,7 +127,8 @@ pub(crate) fn generate_step_cycle_2d(
     gait: &Gait2D,
 ) -> (Clip2D, Vec<(&'static str, f64)>) {
     let mut clip = Clip2D::new(name, duration, fps, looped);
-    // The body covers two strides a cycle. Length and speed are kept as asked; the stride gives way.
+    // The body covers two strides a cycle. Length and speed are kept as asked; the stride gives way: it
+    // is at most 15% longer than asked, or as long as four frames to a cycle allow.
     let wanted = cfg.stride_m.abs().max(1e-3);
     let speed = if cfg.speed_mps.is_finite() { cfg.speed_mps } else { 0.0 };
     let travel = speed * clip.duration;
@@ -488,11 +489,7 @@ pub fn generate_wind_sway_2d(
         }
     }
 
-    let base_freq = if looped {
-        (gust_hz * duration).round().max(1.0) / duration
-    } else {
-        gust_hz.max(0.1)
-    };
+    let omega = bonedry_core::cloth::gust_omega(gust_hz, duration, looped);
     let amp_base = (0.04 * wind_speed / stiffness.max(0.1)).clamp(0.01, 0.55);
 
     for fi in 0..n {
@@ -502,8 +499,8 @@ pub fn generate_wind_sway_2d(
             let j = &rig.joints[jid.0];
             let d = (depth[j.child.0] as f64).max(1.0);
             let phase = d * 0.7 + (j.id.0 as f64) * 0.45;
-            let w1 = (2.0 * PI * base_freq * t - phase).sin();
-            let w2 = 0.35 * (4.0 * PI * base_freq * t - 1.4 * phase).sin();
+            let w1 = (omega * t - phase).sin();
+            let w2 = 0.35 * (2.0 * omega * t - 1.4 * phase).sin();
             let sway = -amp_base * (0.45 + 0.35 * d) * (0.3 + w1 + w2);
             q_map.insert(jid, sway);
         }

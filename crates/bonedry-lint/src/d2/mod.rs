@@ -6,7 +6,7 @@ use crate::{merge_pack_reports, LintConfig};
 use bonedry_bind::deform_skinned_mesh_2d;
 use bonedry_core::d2::angle_diff;
 use bonedry_core::{
-    Clip2D, Joint2D, JointKind2D, Link2D, LinkId, LintIssue, LintReport, LintRuleAddon, LintSeverity, Rig2D,
+    Clip2D, Joint2D, Link2D, LinkId, LintIssue, LintReport, LintRuleAddon, LintSeverity, Rig2D,
     RootMotionMode, Rot2, SweptCollision, Transform2D, Vec2, Vec3,
 };
 use bonedry_solve::{link_pair_distance_2d, ColliderSet2D};
@@ -190,13 +190,7 @@ fn check_smoothness_and_limits_2d(rig: &Rig2D, clip: &Clip2D, cfg: &LintConfig) 
     // 4. Joint limits
     if cfg.check_joint_limits {
         for j in &rig.joints {
-            let range_opt = match j.kind {
-                JointKind2D::Revolute { range }
-                | JointKind2D::Prismatic { range, .. }
-                | JointKind2D::Wheel { range, .. } => range,
-                _ => None,
-            };
-            if let Some((lo, hi)) = range_opt {
+            if let Some((lo, hi)) = j.range() {
                 // A generated or solved clip has poses and no joint curves.
                 let curve = clip.joint_tracks.iter().find(|t| t.joint_id == j.id && !t.values.is_empty());
                 let values = match curve {
@@ -269,7 +263,7 @@ fn check_organic_and_skinning_2d(
         let sole = |l: &Link2D| l.rest_world.pos.y.min(rig.bone_segment_world(l.id).1.y);
         let ground = rig.links.iter().filter(|l| is_foot(l)).map(sole).fold(f64::INFINITY, f64::min);
         // A hand that stands on the ground at rest is a front paw.
-        let is_paw = |l: &Link2D| l.tags.iter().any(|t| t.starts_with("hand")) && sole(l) < ground + 0.02;
+        let is_paw = |l: &Link2D| ground.is_finite() && l.tags.iter().any(|t| t.starts_with("hand")) && sole(l) < ground + 0.02;
         let foot_links = rig.links.iter().filter(|l| is_foot(l) || is_paw(l)).map(|l| l.id);
 
         for fid in foot_links {
@@ -362,12 +356,8 @@ fn measured_joint_2d(rig: &Rig2D, clip: &Clip2D, j: &Joint2D, range: (f64, f64))
     clip.times
         .iter()
         .map(|&t| {
-            let (parent, child) = (pose(j.parent, t), pose(j.child, t));
-            if let JointKind2D::Revolute { .. } = j.kind {
-                return same_turn_near(child.rot.angle() - parent.rot.angle() - j.rest_rel_angle, range);
-            }
-            let apart = child.transform_point(j.anchor_child) - parent.transform_point(j.anchor_parent);
-            apart.dot(parent.rot.rotate(j.axis_parent))
+            let value = j.value_at(rig, &pose(j.parent, t), &pose(j.child, t));
+            if j.slides() { value } else { same_turn_near(value, range) }
         })
         .collect()
 }

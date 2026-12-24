@@ -19,7 +19,7 @@ pub use collision::{
 pub use fabrik::{
     solve_fabrik_2d, solve_fabrik_multi_branch_2d, Fabrik2DConfig, Fabrik2DResult,
 };
-pub use fk::{active_chain_dofs_2d, chain_joints_2d, evaluate_fk_2d, extract_joint_values_2d, ChainDof2D};
+pub use fk::{active_chain_dofs_2d, chain_joints_2d, evaluate_fk_2d, evaluate_fk_2d_from, extract_joint_values_2d, ChainDof2D};
 pub use ik_2bone::{solve_two_bone_ik_2d, TwoBone2DConfig, TwoBone2DResult};
 pub use ik_sdls::{solve_sdls_ik_2d, EffectorTarget2D, Sdls2DConfig, Sdls2DResult};
 pub use path_ik::{apply_path_constraint_2d, apply_transform_constraints_2d};

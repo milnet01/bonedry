@@ -137,6 +137,47 @@ pub struct Joint2D {
     pub is_loop_closure: bool,
 }
 
+impl Joint2D {
+    /// How far the joint may turn or slide.
+    #[must_use]
+    pub fn range(&self) -> Option<(f64, f64)> {
+        match self.kind {
+            JointKind2D::Revolute { range } | JointKind2D::Prismatic { range, .. } | JointKind2D::Wheel { range, .. } => range,
+            _ => None,
+        }
+    }
+
+    /// True for a joint that slides along its axis.
+    #[must_use]
+    pub fn slides(&self) -> bool {
+        matches!(self.kind, JointKind2D::Prismatic { .. } | JointKind2D::Wheel { .. })
+    }
+
+    /// -1 while `parent` is turned over compared with its rest pose, as in a mirrored figure, else 1.
+    /// There the joint turns the other way round.
+    #[must_use]
+    pub fn side(&self, rig: &Rig2D, parent: &Transform2D) -> f64 {
+        if parent.is_flipped() == rig.links[self.parent.0].rest_world.is_flipped() { 1.0 } else { -1.0 }
+    }
+
+    /// The way the joint slides, in the world.
+    #[must_use]
+    pub fn axis_world(&self, rig: &Rig2D, parent: &Transform2D) -> Vec2 {
+        parent.rot.rotate(Vec2::new(self.axis_parent.x, self.side(rig, parent) * self.axis_parent.y)).normalize_or_zero()
+    }
+
+    /// How far the joint is turned from rest (radians, whole turns not taken off) or slid along its axis (metres),
+    /// read from the poses of its two links.
+    #[must_use]
+    pub fn value_at(&self, rig: &Rig2D, parent: &Transform2D, child: &Transform2D) -> f64 {
+        if self.slides() {
+            let apart = child.transform_point(self.anchor_child) - parent.transform_point(self.anchor_parent);
+            return apart.dot(self.axis_world(rig, parent));
+        }
+        self.side(rig, parent) * (child.rot.angle() - parent.rot.angle()) - self.rest_rel_angle
+    }
+}
+
 /// Closed-loop and coupled 2D mechanical constraints.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum EqualityConstraint2D {

@@ -1,7 +1,7 @@
 //! 2D Collision Detection, 2-Point Contact Manifolds (SAT + Sutherland–Hodgman),
 //! Exact Pairwise Separation Distances, Ground/EdgeChain Contacts, and Swept Clip Resolution.
 
-use crate::d2::fk::{active_chain_dofs_2d, evaluate_fk_2d, extract_joint_values_2d};
+use crate::d2::fk::{active_chain_dofs_2d, evaluate_fk_2d_from, extract_joint_values_2d};
 use bonedry_core::d2::{angle_diff, point_segment_distance};
 use bonedry_core::{Aabb2, Clip2D, LinkId, Rig2D, Rot2, Shape2D, Transform2D, Vec2};
 use std::collections::HashMap;
@@ -268,9 +268,8 @@ fn collide_shape_ground(
             }
         }
         Shape2D::Rect { .. } | Shape2D::ConvexPoly { .. } => {
-            if let Some(verts) = shape.as_convex_verts() {
-                for v in verts {
-                    let w = tf.transform_point(v);
+            if let Some(verts) = corners(shape, tf) {
+                for w in verts {
                     let pen = (ground_y + margin) - w.y;
                     if pen > 0.0 {
                         out.push(ContactPoint2D {
@@ -334,6 +333,15 @@ fn closest_points_segments(a0: Vec2, a1: Vec2, b0: Vec2, b1: Vec2) -> (Vec2, Vec
         }
     };
     (a0 + d1 * s, b0 + d2 * t)
+}
+
+/// The corners of a box or a polygon in the world, counter-clockwise on a mirrored bone too.
+fn corners(shape: &Shape2D, tf: &Transform2D) -> Option<Vec<Vec2>> {
+    let mut poly: Vec<Vec2> = shape.as_convex_verts()?.into_iter().map(|v| tf.transform_point(v)).collect();
+    if tf.is_flipped() {
+        poly.reverse();
+    }
+    Some(poly)
 }
 
 /// Closest point on a world-space CCW convex polygon to query point `p`,
@@ -638,14 +646,12 @@ fn collide_shapes_2d(
             }
         }
         (Shape2D::Circle { center, radius }, Shape2D::Rect { .. } | Shape2D::ConvexPoly { .. }) => {
-            if let Some(verts) = sb.as_convex_verts() {
-                let poly: Vec<Vec2> = verts.iter().map(|&v| tfb.transform_point(v)).collect();
+            if let Some(poly) = corners(sb, tfb) {
                 collide_circle_poly(tfa.transform_point(*center), radius.abs(), &poly, margin, true, out);
             }
         }
         (Shape2D::Rect { .. } | Shape2D::ConvexPoly { .. }, Shape2D::Circle { center, radius }) => {
-            if let Some(verts) = sa.as_convex_verts() {
-                let poly: Vec<Vec2> = verts.iter().map(|&v| tfa.transform_point(v)).collect();
+            if let Some(poly) = corners(sa, tfa) {
                 collide_circle_poly(tfb.transform_point(*center), radius.abs(), &poly, margin, false, out);
             }
         }
@@ -653,8 +659,7 @@ fn collide_shapes_2d(
             Shape2D::Capsule { a, b, radius },
             Shape2D::Rect { .. } | Shape2D::ConvexPoly { .. },
         ) => {
-            if let Some(verts) = sb.as_convex_verts() {
-                let poly: Vec<Vec2> = verts.iter().map(|&v| tfb.transform_point(v)).collect();
+            if let Some(poly) = corners(sb, tfb) {
                 let wa = tfa.transform_point(*a);
                 let wb = tfa.transform_point(*b);
                 collide_capsule_poly(wa, wb, radius.abs(), &poly, margin, out);
@@ -672,9 +677,7 @@ fn collide_shapes_2d(
             Shape2D::Rect { .. } | Shape2D::ConvexPoly { .. },
             Shape2D::Rect { .. } | Shape2D::ConvexPoly { .. },
         ) => {
-            if let (Some(va), Some(vb)) = (sa.as_convex_verts(), sb.as_convex_verts()) {
-                let pa: Vec<Vec2> = va.iter().map(|&v| tfa.transform_point(v)).collect();
-                let pb: Vec<Vec2> = vb.iter().map(|&v| tfb.transform_point(v)).collect();
+            if let (Some(pa), Some(pb)) = (corners(sa, tfa), corners(sb, tfb)) {
                 collide_convex_polys(&pa, &pb, margin, out);
             }
         }
@@ -793,12 +796,7 @@ pub fn shape_pair_distance_2d(
         }
         (Shape2D::Circle { center, radius }, Shape2D::Rect { .. } | Shape2D::ConvexPoly { .. }) => {
             let c = tfa.transform_point(*center);
-            let poly: Vec<Vec2> = sb
-                .as_convex_verts()
-                .unwrap_or_default()
-                .iter()
-                .map(|&v| tfb.transform_point(v))
-                .collect();
+            let poly = corners(sb, tfb).unwrap_or_default();
             let (cp, _, n) = closest_point_on_convex_poly(c, &poly);
             let d = c.distance(cp) - radius.abs();
             DistanceResult2D {
@@ -829,12 +827,7 @@ pub fn shape_pair_distance_2d(
                         (vec![(tf.transform_point(*a), tf.transform_point(*b))], radius.abs())
                     }
                     Shape2D::Rect { .. } | Shape2D::ConvexPoly { .. } => {
-                        let vs: Vec<Vec2> = s
-                            .as_convex_verts()
-                            .unwrap_or_default()
-                            .iter()
-                            .map(|&v| tf.transform_point(v))
-                            .collect();
+                        let vs = corners(s, tf).unwrap_or_default();
                         let edges = (0..vs.len()).map(|i| (vs[i], vs[(i + 1) % vs.len()])).collect();
                         (edges, 0.0)
                     }
@@ -961,7 +954,6 @@ pub fn resolve_clip_collisions_2d(
             .collect();
 
         let mut q_map: HashMap<_, _> = extract_joint_values_2d(rig, &poses);
-        let root_pose = poses[rig.root.0];
         let mut modified = false;
 
         for _ in 0..cfg.max_iters {
@@ -1002,13 +994,13 @@ pub fn resolve_clip_collisions_2d(
                     let mut denom = 1e-6;
                     for d in dofs {
                         let j = &rig.joints[d.joint_id.0];
-                        let anchor = poses[j.parent.0].transform_point(j.anchor_parent);
+                        let holder = &poses[j.parent.0];
+                        let anchor = holder.transform_point(j.anchor_parent);
                         let g = if d.is_prismatic {
-                            let ax = poses[j.parent.0].rot.rotate(j.axis_parent).normalize_or_zero();
-                            ax.dot(desired_n)
+                            j.axis_world(rig, holder).dot(desired_n)
                         } else {
                             let r = contact_p - anchor;
-                            let vel_unit = Vec2::new(-r.y, r.x);
+                            let vel_unit = Vec2::new(-r.y, r.x) * j.side(rig, holder);
                             vel_unit.dot(desired_n)
                         };
                         denom += g * g;
@@ -1029,7 +1021,7 @@ pub fn resolve_clip_collisions_2d(
             if !any_step {
                 break;
             }
-            poses = evaluate_fk_2d(rig, Some(root_pose), &q_map);
+            poses = evaluate_fk_2d_from(rig, poses, &q_map);
             modified = true;
         }
 

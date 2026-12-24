@@ -1,4 +1,4 @@
-use bonedry_core::d2::angle_diff;
+use bonedry_core::d2::wrap_angle_pi;
 use bonedry_core::{JointId, JointKind2D, LinkId, Rig2D, Rot2, Transform2D, Vec2};
 use std::collections::{HashMap, VecDeque};
 
@@ -20,15 +20,17 @@ pub fn evaluate_fk_2d(
     root_pose: Option<Transform2D>,
     joint_values: &HashMap<JointId, f64>,
 ) -> Vec<Transform2D> {
-    let n = rig.links.len();
     let mut poses: Vec<Transform2D> = rig.links.iter().map(|l| l.rest_world).collect();
-    if n == 0 {
-        return poses;
+    if let (Some(rp), Some(root)) = (root_pose, poses.get_mut(rig.root.0)) {
+        *root = rp;
     }
-    if let Some(rp) = root_pose {
-        poses[rig.root.0] = rp;
-    }
+    evaluate_fk_2d_from(rig, poses, joint_values)
+}
 
+/// [`evaluate_fk_2d`] with the root of every figure where `poses` has it.
+#[must_use]
+pub fn evaluate_fk_2d_from(rig: &Rig2D, mut poses: Vec<Transform2D>, joint_values: &HashMap<JointId, f64>) -> Vec<Transform2D> {
+    let n = rig.links.len();
     let (tree_joints, _) = rig.partition_spanning_tree();
     let mut children_of: Vec<Vec<JointId>> = vec![Vec::new(); n];
     let mut held = vec![false; n];
@@ -45,73 +47,22 @@ pub fn evaluate_fk_2d(
         let p_pose = poses[u.0];
         for &jid in &children_of[u.0] {
             let j = &rig.joints[jid.0];
-            let child_link = &rig.links[j.child.0];
+            let link = &rig.links[j.child.0];
+            let side = j.side(rig, &p_pose);
+            let rest = if side < 0.0 { link.rest_world.mirrored() } else { link.rest_world };
             let mut q = joint_values.get(&jid).copied().unwrap_or(0.0);
-
-            let child_pose = match j.kind {
-                JointKind2D::Fixed | JointKind2D::Weld { .. } => {
-                    let anchor_w = p_pose.transform_point(j.anchor_parent);
-                    let rot = if child_link.inherit_rotation {
-                        p_pose.rot.mul(Rot2::from_angle(j.rest_rel_angle)).normalize()
-                    } else {
-                        child_link.rest_world.rot
-                    };
-                    let scale = if child_link.inherit_scale {
-                        p_pose.scale.comp_mul(child_link.rest_world.scale)
-                    } else {
-                        child_link.rest_world.scale
-                    };
-                    let pos = anchor_w - rot.rotate(j.anchor_child.comp_mul(scale));
-                    Transform2D { pos, rot, scale, shear: child_link.rest_world.shear }
-                }
-                JointKind2D::Revolute { range } => {
-                    if let Some((lo, hi)) = range {
-                        q = q.clamp(lo, hi);
-                    }
-                    let anchor_w = p_pose.transform_point(j.anchor_parent);
-                    let base_rot = if child_link.inherit_rotation {
-                        p_pose.rot.mul(Rot2::from_angle(j.rest_rel_angle))
-                    } else {
-                        child_link.rest_world.rot
-                    };
-                    let rot = base_rot.mul(Rot2::from_angle(q)).normalize();
-                    let scale = if child_link.inherit_scale {
-                        p_pose.scale.comp_mul(child_link.rest_world.scale)
-                    } else {
-                        child_link.rest_world.scale
-                    };
-                    let pos = anchor_w - rot.rotate(j.anchor_child.comp_mul(scale));
-                    Transform2D { pos, rot, scale, shear: child_link.rest_world.shear }
-                }
-                JointKind2D::Prismatic { axis, range }
-                | JointKind2D::Wheel { axis, range, .. } => {
-                    if let Some((lo, hi)) = range {
-                        q = q.clamp(lo, hi);
-                    }
-                    let anchor_w = p_pose.transform_point(j.anchor_parent);
-                    let axis_w = p_pose.rot.rotate(axis).normalize_or_zero();
-                    let rot = if child_link.inherit_rotation {
-                        p_pose.rot.mul(Rot2::from_angle(j.rest_rel_angle)).normalize()
-                    } else {
-                        child_link.rest_world.rot
-                    };
-                    let scale = if child_link.inherit_scale {
-                        p_pose.scale.comp_mul(child_link.rest_world.scale)
-                    } else {
-                        child_link.rest_world.scale
-                    };
-                    let pos = anchor_w + axis_w * q - rot.rotate(j.anchor_child.comp_mul(scale));
-                    Transform2D { pos, rot, scale, shear: child_link.rest_world.shear }
-                }
-                JointKind2D::Distance { .. } | JointKind2D::Spring { .. } => {
-                    let anchor_w = p_pose.transform_point(j.anchor_parent);
-                    let rot = p_pose.rot.mul(Rot2::from_angle(j.rest_rel_angle + q)).normalize();
-                    let pos = anchor_w - rot.rotate(j.anchor_child);
-                    Transform2D { pos, rot, scale: child_link.rest_world.scale, shear: Vec2::ZERO }
-                }
-            };
-
-            poses[j.child.0] = child_pose;
+            if let Some((lo, hi)) = j.range() {
+                q = q.clamp(lo, hi);
+            }
+            // The parts of a spring or a rope take no scale from each other.
+            let loose = matches!(j.kind, JointKind2D::Distance { .. } | JointKind2D::Spring { .. });
+            let turn = if j.slides() || matches!(j.kind, JointKind2D::Fixed | JointKind2D::Weld { .. }) { 0.0 } else { q };
+            let base = if loose || link.inherit_rotation { p_pose.rot.mul(Rot2::from_angle(side * j.rest_rel_angle)) } else { rest.rot };
+            let rot = base.mul(Rot2::from_angle(side * turn)).normalize();
+            let scale = if link.inherit_scale && !loose { p_pose.scale.comp_mul(link.rest_world.scale) } else { rest.scale };
+            let slid = if j.slides() { j.axis_world(rig, &p_pose) * q } else { Vec2::ZERO };
+            let pos = p_pose.transform_point(j.anchor_parent) + slid - rot.rotate(j.anchor_child.comp_mul(scale));
+            poses[j.child.0] = Transform2D { pos, rot, scale, shear: if loose { Vec2::ZERO } else { rest.shear } };
             queue.push_back(j.child);
         }
     }
@@ -124,19 +75,10 @@ pub fn evaluate_fk_2d(
 pub fn extract_joint_values_2d(rig: &Rig2D, poses: &[Transform2D]) -> HashMap<JointId, f64> {
     let mut map = HashMap::with_capacity(rig.joints.len());
     for j in &rig.joints {
-        let pp = poses[j.parent.0];
-        let cp = poses[j.child.0];
+        let value = || j.value_at(rig, &poses[j.parent.0], &poses[j.child.0]);
         let val = match j.kind {
-            JointKind2D::Revolute { .. } => {
-                let rel = angle_diff(pp.rot.angle(), cp.rot.angle());
-                angle_diff(j.rest_rel_angle, rel)
-            }
-            JointKind2D::Prismatic { axis, .. } | JointKind2D::Wheel { axis, .. } => {
-                let a_p = pp.transform_point(j.anchor_parent);
-                let a_c = cp.transform_point(j.anchor_child);
-                let axis_w = pp.rot.rotate(axis).normalize_or_zero();
-                (a_c - a_p).dot(axis_w)
-            }
+            JointKind2D::Revolute { .. } => wrap_angle_pi(value()),
+            JointKind2D::Prismatic { .. } | JointKind2D::Wheel { .. } => value(),
             _ => 0.0,
         };
         map.insert(j.id, val);

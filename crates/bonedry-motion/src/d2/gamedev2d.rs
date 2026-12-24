@@ -387,6 +387,9 @@ pub fn mirror_clip_2d(rig: &Rig2D, clip: &Clip2D, name: impl Into<String>) -> Cl
         swap.slot = other_side(&swap.slot);
         swap.attachment = other_side(&swap.attachment);
     }
+    for ev in &mut out.draw_order_events {
+        ev.order.iter_mut().for_each(|l| *l = twin(*l));
+    }
     // The joint on the other side that holds the other bone of the pair.
     let twin_joint = |j: &Joint2D| {
         let pair = (twin(j.parent), twin(j.child));
