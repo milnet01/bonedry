@@ -1,4 +1,5 @@
 use crate::collision::{ColliderSet, CollisionScratch, ContactPair};
+use bonedry_core::d2::wrap_angle_pi;
 use bonedry_core::{
     EqualityConstraint, JointId, JointKind, LinkId, Quat, RigGraph, Transform, Vec3,
 };
@@ -131,16 +132,6 @@ struct JointRuntime {
     prev_wrapped_angle: f64,
     unwrapped_angle: f64,
     initial_angle: f64,
-}
-
-fn wrap_pi(mut a: f64) -> f64 {
-    while a > PI {
-        a -= 2.0 * PI;
-    }
-    while a < -PI {
-        a += 2.0 * PI;
-    }
-    a
 }
 
 /// Müller et al. (2020) rigid-body XPBD solver supporting open & closed-loop mechanisms,
@@ -302,7 +293,7 @@ impl XpbdSolver {
                     &self.joint_rt[j.id.0],
                 );
                 let rt = &mut self.joint_rt[j.id.0];
-                let delta = wrap_pi(wrapped - rt.prev_wrapped_angle);
+                let delta = wrap_angle_pi(wrapped - rt.prev_wrapped_angle);
                 rt.unwrapped_angle += delta;
                 rt.prev_wrapped_angle = wrapped;
             }
@@ -567,7 +558,7 @@ impl XpbdSolver {
                                 &self.bodies[j.child.0],
                                 &self.joint_rt[ji],
                             );
-                            let delta = wrap_pi(wrapped - self.joint_rt[ji].prev_wrapped_angle);
+                            let delta = wrap_angle_pi(wrapped - self.joint_rt[ji].prev_wrapped_angle);
                             self.joint_rt[ji].unwrapped_angle += delta;
                             self.joint_rt[ji].prev_wrapped_angle = wrapped;
                             let angle = self.joint_rt[ji].unwrapped_angle;
@@ -615,7 +606,7 @@ impl XpbdSolver {
                                     &self.bodies[j.child.0],
                                     &self.joint_rt[ji],
                                 );
-                                let d2 = wrap_pi(wrapped_now - self.joint_rt[ji].prev_wrapped_angle);
+                                let d2 = wrap_angle_pi(wrapped_now - self.joint_rt[ji].prev_wrapped_angle);
                                 self.joint_rt[ji].unwrapped_angle += d2;
                                 self.joint_rt[ji].prev_wrapped_angle = wrapped_now;
                                 let err = clamped_target - self.joint_rt[ji].unwrapped_angle;

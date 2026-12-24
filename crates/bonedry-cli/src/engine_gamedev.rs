@@ -1530,18 +1530,9 @@ impl BoneDryEngine {
                     .transpose()?
                     .unwrap_or(0.42)
                     * sc;
-                let guides = get_kw(&call.args, "guides")
-                    .map(|v| v.as_f64())
-                    .transpose()?
-                    .unwrap_or(8.0) as usize;
-                let strands = get_kw(&call.args, "strands")
-                    .map(|v| v.as_f64())
-                    .transpose()?
-                    .unwrap_or(48.0) as usize;
-                let cvs = get_kw(&call.args, "cvs")
-                    .map(|v| v.as_f64())
-                    .transpose()?
-                    .unwrap_or(6.0) as usize;
+                let guides = count_kw(&call.args, "guides", 8, 1_000)?;
+                let strands = count_kw(&call.args, "strands", 48, 100_000)?;
+                let cvs = count_kw(&call.args, "cvs", 6, 100)?;
                 let clump = get_kw(&call.args, "clump")
                     .map(|v| v.as_f64())
                     .transpose()?

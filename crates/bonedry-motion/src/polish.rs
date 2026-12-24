@@ -464,11 +464,12 @@ pub fn apply_motion_polish_2d(rig: &Rig2D, clip: &mut Clip2D, passes: usize) {
                     sy += a_cur[idx].sin() * w;
                 }
                 p_next[i] = ps;
-                a_next[i] = sy.atan2(sx);
+                // Keep the whole turns, as in a roll.
+                a_next[i] = a_cur[i] + angle_diff(a_cur[i], sy.atan2(sx));
             }
             if looped {
                 p_next[nf - 1] = p_next[0];
-                a_next[nf - 1] = a_next[0];
+                a_next[nf - 1] = a_cur[nf - 1] + angle_diff(a_cur[nf - 1], a_next[0]);
             }
             p_cur = p_next;
             a_cur = a_next;

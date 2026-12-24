@@ -1,8 +1,8 @@
 use bonedry_core::{Clip, LinkTrack, Quat, Vec3};
 
 /// David Bollo (*Gears of War 4*, SIGGRAPH 2017 / GDC 2018) non-overshooting quintic inertializer.
-/// Decays scalar offset `x0 >= 0` with initial velocity `v0` to `x(t1) = x'(t1) = x''(t1) = 0`
-/// without ever crossing zero (`x(t) >= 0` for all `t >= 0`).
+/// Decays an offset `x0` of either sign, with initial velocity `v0`, to `x(t1) = x'(t1) = x''(t1) = 0`
+/// without ever crossing zero.
 #[derive(Debug, Clone, Copy)]
 pub struct QuinticInertializer {
     pub x0: f64,
@@ -15,8 +15,10 @@ pub struct QuinticInertializer {
 
 impl QuinticInertializer {
     pub fn new(x0: f64, v0: f64, duration: f64) -> Self {
-        let x0 = x0.max(0.0);
-        if x0 < 1e-12 || duration <= 1e-6 {
+        // A negative offset decays as the mirror image of a positive one.
+        let sign = if x0 < 0.0 { -1.0 } else { 1.0 };
+        let (x0, v0) = (x0 * sign, v0 * sign);
+        if !x0.is_finite() || x0 < 1e-12 || duration <= 1e-6 {
             return Self { x0: 0.0, v0: 0.0, t1: 0.0, a: 0.0, b: 0.0, c: 0.0 };
         }
         // Proven non-overshoot duration clamp:
@@ -36,7 +38,7 @@ impl QuinticInertializer {
         let a = -(6.0 * v0 * t1 + 12.0 * x0) / (2.0 * t5);
         let b = (16.0 * v0 * t1 + 30.0 * x0) / (2.0 * t4);
         let c = -(12.0 * v0 * t1 + 20.0 * x0) / (2.0 * t3);
-        Self { x0, v0, t1, a, b, c }
+        Self { x0: x0 * sign, v0: v0 * sign, t1, a: a * sign, b: b * sign, c: c * sign }
     }
 
     #[inline]

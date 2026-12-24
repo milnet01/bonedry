@@ -1,7 +1,7 @@
 //! 2D BoneDry-Pipe DSL evaluator (`engine_2d`), cleanly decoupled from 3D `engine.rs` while
 //! sharing `RuntimeVal`, `TxStore`, `AddonRegistry`, and polymorphic operator dispatch.
 
-use crate::engine::{check_frames, count_kw, get_kw, get_pos_or_kw, range_kw, BoneDryEngine, RuntimeVal};
+use crate::engine::{check_frames, count_kw, frames_of, get_kw, get_pos_or_kw, range_kw, BoneDryEngine, RuntimeVal};
 use bonedry_bind::{
     bind_rigid_2d, bind_skin_2d, build_biped_2d, build_car_2d, build_plant_2d, build_quadruped_2d,
     build_ragdoll_2d, recompute_rig2d_inertia, PartInput2D, Skin2DConfig, Skin2DMethod,
@@ -1193,6 +1193,10 @@ pub(crate) fn eval_call_2d(
             };
             let substeps = count_kw(&call.args, "substeps", 12, 1000)?;
             let iters = count_kw(&call.args, "iterations", 6, 1000)?;
+            let passes = frames_of(duration, fps) * (substeps * iters) as f64;
+            if passes > 1e8 {
+                return Err(format!("{duration} s with {substeps} substeps of {iters} iterations is {passes:.0} solver passes: the limit is 100000000"));
+            }
             let damping = get_kw(&call.args, "damping")
                 .map(|v| v.as_f64())
                 .transpose()?

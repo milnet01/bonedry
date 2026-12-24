@@ -235,7 +235,7 @@ pub fn apply_squash_stretch_3d(
 /// When a clip held at frame `hit` shows what it showed at time `t`; frame `i` of the held clip shows
 /// frame `source(i)` of the old one. Up to the hit nothing moves.
 fn time_after_hold(times: &[f64], hit: usize, source: &dyn Fn(usize) -> usize, t: f64) -> f64 {
-    if t <= times[hit] {
+    if t <= times[hit] + 1e-9 {
         return t;
     }
     let shown = |i: usize| times[source(i)];

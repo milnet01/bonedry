@@ -655,6 +655,7 @@ impl BoneDryEngine {
                 last_tel,
                 base_dir,
             )?;
+            check_cloth(&cur)?;
         }
         Ok(cur)
     }
@@ -999,10 +1000,7 @@ impl BoneDryEngine {
                     .transpose()?
                     .unwrap_or(Vec3::new(1.0, 0.0, 2.0))
                     * sc;
-                let segments = get_kw(&call.args, "segments")
-                    .map(|v| v.as_f64())
-                    .transpose()?
-                    .unwrap_or(8.0) as usize;
+                let segments = count_kw(&call.args, "segments", 8, 1000)?;
                 let radius = get_kw(&call.args, "radius")
                     .map(|v| v.as_f64())
                     .transpose()?
@@ -2252,7 +2250,8 @@ impl BoneDryEngine {
                     .transpose()?
                     .unwrap_or(3.0)
                     .max(0.5);
-                check_frames(rl_dur, fps)?;
+                // The rollout runs at 10 fps or more.
+                check_frames(rl_dur, fps.max(10.0))?;
                 let seed = get_kw(&call.args, "seed")
                     .map(|v| v.as_f64())
                     .transpose()?
@@ -2834,10 +2833,32 @@ pub(crate) fn count_kw(args: &[Arg], key: &str, default: usize, max: usize) -> R
     if n <= max as f64 { Ok(n as usize) } else { Err(format!("{key}={n}: the limit is {max}")) }
 }
 
+/// How many frames a clip takes, which plays at 1 fps or more.
+pub(crate) fn frames_of(duration: f64, fps: f64) -> f64 {
+    duration * fps.max(1.0)
+}
+
 /// Refuse a clip longer than `MAX_FRAMES`.
 pub(crate) fn check_frames(duration: f64, fps: f64) -> Result<(), String> {
     let max = bonedry_core::clip::MAX_FRAMES;
-    if duration * fps <= max as f64 { Ok(()) } else { Err(format!("{duration} s at {fps} fps is over the limit of {max} frames")) }
+    if frames_of(duration, fps) <= max as f64 { Ok(()) } else { Err(format!("{duration} s at {fps} fps is over the limit of {max} frames")) }
+}
+
+/// Refuse a clip whose garments and hair would take over about 1.2 GB: `MAX_CLOTH_POINTS` points over all frames.
+fn check_cloth(val: &RuntimeVal) -> Result<(), String> {
+    const MAX_CLOTH_POINTS: f64 = 50e6;
+    let (points, frames) = match val {
+        RuntimeVal::ClipBuilder { rig, duration, fps, .. } => {
+            let hair = rig.grooms.iter().map(|g| g.num_strands * g.cvs_per_strand);
+            (rig.cloths.iter().map(|c| c.rest_positions.len()).chain(hair).sum::<usize>(), frames_of(*duration, *fps))
+        }
+        RuntimeVal::ClipBuilder2D { rig, duration, fps, .. } => (rig.cloths.iter().map(|c| c.rest_positions.len()).sum(), frames_of(*duration, *fps)),
+        _ => return Ok(()),
+    };
+    if points as f64 * frames <= MAX_CLOTH_POINTS {
+        return Ok(());
+    }
+    Err(format!("{points} cloth and hair points over {frames:.0} frames: the limit is {MAX_CLOTH_POINTS} in all"))
 }
 
 fn expect_rig(val: RuntimeVal, op: &str) -> Result<RigGraph, String> {

@@ -234,14 +234,12 @@ impl Neg for Vec2 {
 /// Wrap an angle in radians into `(-pi, pi]`.
 #[inline]
 #[must_use]
-pub fn wrap_angle_pi(mut a: f64) -> f64 {
-    while a > PI {
-        a -= 2.0 * PI;
+pub fn wrap_angle_pi(a: f64) -> f64 {
+    if a > -PI && a <= PI {
+        return a;
     }
-    while a <= -PI {
-        a += 2.0 * PI;
-    }
-    a
+    let turned = a.rem_euclid(2.0 * PI);
+    if turned > PI { turned - 2.0 * PI } else { turned }
 }
 
 /// Signed shortest angular difference `target - from` in `(-pi, pi]`.

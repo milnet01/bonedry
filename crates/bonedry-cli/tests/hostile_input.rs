@@ -66,14 +66,14 @@ fn a_broken_glb_is_refused() {
 
 #[test]
 fn a_broken_animation_is_refused() {
-    let animated = |nodes: usize, times: [f32; 2], moves: usize| {
+    let animated_by = |nodes: usize, times: [f32; 2], moves: usize, channels: usize| {
         let mut bin: Vec<u8> = times.iter().flat_map(|t| t.to_le_bytes()).collect();
         bin.resize(8 + 12 * moves, 0);
         let json = serde_json::json!({
             "nodes": vec![serde_json::json!({}); nodes],
             "animations": [{
                 "samplers": [{"input": 0, "output": 1}],
-                "channels": [{"sampler": 0, "target": {"node": 0, "path": "translation"}}]
+                "channels": vec![serde_json::json!({"sampler": 0, "target": {"node": 0, "path": "translation"}}); channels]
             }],
             "accessors": [
                 {"bufferView": 0, "componentType": 5126, "count": 2, "type": "SCALAR"},
@@ -83,11 +83,23 @@ fn a_broken_animation_is_refused() {
         });
         import_glb_animated_bytes(&glb(&json.to_string(), &bin)).map(|(_, clips)| clips[0].num_frames())
     };
+    let animated = |nodes, times, moves| animated_by(nodes, times, moves, 1);
+    // Many channels that share one block of keys.
+    assert!(animated_by(3, [0.0, 1.0], 250_000, 130).unwrap_err().contains("keys and values"));
+    assert!(animated_by(3, [0.0, 3000.0], 2, 1000).unwrap_err().contains("samples"));
     assert_eq!(animated(3, [0.0, 1.0], 2), Ok(31));
     assert_eq!(animated(3, [0.0, 1.0], 1), Ok(31));
     assert!(animated(3, [f32::NAN, 1.0], 1).unwrap_err().contains("key time"));
     assert!(animated(3, [0.0, f32::INFINITY], 1).unwrap_err().contains("key time"));
     assert!(animated(10_000, [0.0, 3334.0], 2).unwrap_err().contains("limit"));
+}
+
+#[test]
+fn an_angle_of_any_size_is_wrapped() {
+    use bonedry_core::d2::{angle_diff, wrap_angle_pi};
+    use std::f64::consts::PI;
+    assert!(wrap_angle_pi(-1e300).abs() <= PI && wrap_angle_pi(f64::INFINITY).is_nan());
+    assert!((wrap_angle_pi(3.0 * PI) - PI).abs() < 1e-9 && (angle_diff(3.0, -3.0) - (2.0 * PI - 6.0)).abs() < 1e-9);
 }
 
 #[test]
@@ -169,6 +181,16 @@ fn extreme_script_values_are_refused() {
         (format!("r = {bones} | cloth_cape(cols=1000000, rows=1000000)"), "limit"),
         (format!("r = {bones} | cloth_hair(rows=1000000000000)"), "limit"),
         ("r = biped_2d(\"s\") | cloth_cape(cols=1000000, rows=1000000)".into(), "limit"),
+        (format!("c = {bones} | cloth_cape(cols=200, rows=200) | animate(duration=1600, fps=60) | cloth_sim()"), "limit"),
+        ("c = biped_2d(\"s\") | cloth_cape(cols=200, rows=200) | animate(duration=1600, fps=60) | cloth_sim()".into(), "limit"),
+        ("c = biped_2d(\"s\") | cloth_cape(cols=200, rows=200) | animate(duration=90000, fps=0.001)".into(), "limit"),
+        ("c = biped_2d(\"s\") | animate(duration=10000000, fps=0)".into(), "limit"),
+        ("r = biped_2d(\"s\") | animate(duration=90000, fps=0) | simulate_2d(substeps=1000, iterations=1000)".into(), "limit"),
+        (format!("r = {bones} | groom_curves(strands=1000000000000)"), "limit"),
+        (format!("r = {bones} | groom_curves(cvs=1000000000000)"), "limit"),
+        ("r = rope_3d(\"r\", segments=1000000000000)".into(), "limit"),
+        ("r = rope_2d(\"r\", segments=1000000000000)".into(), "limit"),
+        ("r = biped_2d(\"s\") | animate(duration=600) | simulate_2d(substeps=1000, iterations=1000)".into(), "limit"),
         ("r = biped_2d(\"s\") | animate(duration=1) | simulate_2d(substeps=1000000000000000)".into(), "limit"),
         ("r = biped_2d(\"s\") | animate(duration=1) | simulate_2d(iterations=1000000000000000)".into(), "limit"),
         (format!("c = {bones} | animate(duration=1) | idle_breathe() | policy_blend(\"{policy}\", duration=1000000000000)"), "limit"),

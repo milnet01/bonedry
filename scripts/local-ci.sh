@@ -44,7 +44,7 @@ step_nofeat() {
 # Copying the wasm build over the tracked npm/wasm/bonedry.wasm would leave the tree
 # dirty, so the build goes to target/ and the npm steps use a copy of npm/.
 step_build() {
-    RUSTFLAGS="$REMAP" cargo build --release -p bonedry-cli -p bonedry-puffer
+    BONEDRY_NO_UNWIND_TABLES=1 RUSTFLAGS="$REMAP" cargo build --release -p bonedry-cli -p bonedry-puffer
     RUSTFLAGS="$REMAP" cargo build --release --target wasm32-unknown-unknown -p bonedry-wasm
     rm -rf "$OUT/npm"
     mkdir -p "$OUT"

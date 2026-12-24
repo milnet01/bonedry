@@ -337,10 +337,7 @@ pub(crate) fn eval_gamedev_call_2d(
                 .transpose()?
                 .unwrap_or(Vec2::new(1.0, 1.2))
                 * sc;
-            let segments = get_kw(&call.args, "segments")
-                .map(|v| v.as_f64())
-                .transpose()?
-                .unwrap_or(8.0) as usize;
+            let segments = count_kw(&call.args, "segments", 8, 1000)?;
             let radius = get_kw(&call.args, "radius")
                 .map(|v| v.as_f64())
                 .transpose()?

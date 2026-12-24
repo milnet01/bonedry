@@ -2,7 +2,7 @@ use bonedry_bind::{build_biped_2d, build_quadruped_2d};
 use bonedry_core::{AnimEvent, Clip2D, LinkId, LinkTrack2D, Rig2D, RootMotionMode, Rot2, SlotSwap2D, Vec2};
 use bonedry_lint::{lint_rig_and_clip_2d, LintConfig};
 use bonedry_motion::{
-    apply_additive_layer_2d, apply_hitstop_2d, apply_root_motion_2d, apply_squash_stretch_2d, generate_crouch_walk_2d, generate_jump_cycle_2d, generate_run_cycle_2d, generate_strafe_pack_2d, generate_walk_cycle_2d,
+    apply_motion_polish_2d, generate_dodge_roll_2d, apply_additive_layer_2d, apply_hitstop_2d, apply_root_motion_2d, apply_squash_stretch_2d, generate_crouch_walk_2d, generate_jump_cycle_2d, generate_run_cycle_2d, generate_strafe_pack_2d, generate_walk_cycle_2d,
     mirror_clip_2d, rollout_rig2d_policy, spring_decay_vec2, transition_inertial_quintic_2d, PolicyLayer,
     PolicyMetadata, PolicyMlp, RigRl2DEnv, RigRl2DSpec, WalkCycle2DConfig,
 };
@@ -478,4 +478,41 @@ fn foot_slide_2d_does_not_depend_on_the_frame_rate() {
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// A roll ends a whole turn from where it began, and what follows it does not unwind it (BONEDRY-0025, 0068).
+#[test]
+fn nothing_spins_after_a_2d_roll() {
+    let rig = build_biped_2d("hero", "side");
+    let walk = generate_walk_cycle_2d(&rig, "walk", 1.0, 30.0, true, &WalkCycle2DConfig::default());
+    for dir in [1.0, -1.0] {
+        let roll = generate_dodge_roll_2d(&rig, "roll", 0.62, 30.0, dir, 1.35);
+        let mut polished = roll.clone();
+        apply_motion_polish_2d(&rig, &mut polished, 4);
+        let blended = transition_inertial_quintic_2d(&roll, &walk, "roll_to_walk", 0.25);
+        for clip in [&polished, &blended] {
+            for tr in &clip.link_tracks {
+                let after = if clip.duration > roll.duration { roll.num_frames() - 1 } else { 0 };
+                for (k, pair) in tr.angles.windows(2).enumerate() {
+                    let (step, most) = ((pair[1] - pair[0]).abs(), if k >= after && after > 0 { 0.5 } else { 3.0 });
+                    assert!(step < most, "{} way {dir}: {} turns {step:.2} rad after frame {k}", clip.name, tr.link_name);
+                }
+            }
+        }
+        for tr in &blended.link_tracks {
+            let (a, b) = (roll.link_tracks.iter().find(|t| t.link_id == tr.link_id).unwrap(), &tr.positions);
+            let seam = roll.num_frames() - 1;
+            assert!((b[seam + 1] - a.positions[seam]).length() < 0.15, "{} way {dir} jumps into the walk", tr.link_name);
+        }
+    }
+}
+
+/// A mark a hair after the hit frame keeps a real time (BONEDRY-0034).
+#[test]
+fn a_mark_right_on_the_hit_keeps_its_time() {
+    let rig = build_biped_2d("hero", "side");
+    let mut clip = generate_walk_cycle_2d(&rig, "walk", 2.0, 60.0, true, &WalkCycle2DConfig::default());
+    clip.events = (0..=120).flat_map(|k| [-1e-10, 0.0, 1e-10].map(|off| k as f64 / 60.0 + off)).map(|time| AnimEvent { time, name: "mark".into(), value: None }).collect();
+    apply_hitstop_2d(&mut clip, 1.84, 4, 0.0);
+    assert!(clip.events.iter().all(|e| e.time.is_finite() && e.time <= 2.1), "{:?}", clip.events.iter().map(|e| e.time).fold(0.0, f64::max));
 }

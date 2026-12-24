@@ -121,7 +121,8 @@ fn forma_arm_generic_rl_policy_blend_and_telemetry_sheet() {
     .unwrap();
     assert!(py.contains("BoneDryRigPufferEnv"));
     assert!(py.contains("RIG_SPEC_JSON"));
-    assert!(py.contains("\"forma_arm_4dof\""));
+    // The specification is one Python string, with its own quotes escaped (BONEDRY-0043).
+    assert!(py.contains(r#"\"forma_arm_4dof\""#));
     assert!(py.contains("bonedry_puffer_rig_step"));
 
     // 2. `.glb` preserves all 6 Forma part names cleanly

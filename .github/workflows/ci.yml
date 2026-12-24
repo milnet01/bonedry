@@ -35,7 +35,7 @@ jobs:
 
       - name: Build Native CLI, PufferLib cdylib & WASM cdylib (path-remapped)
         run: |
-          RUSTFLAGS="--remap-path-prefix=$HOME=/home --remap-path-prefix=$GITHUB_WORKSPACE=/src" cargo build --release -p bonedry-cli -p bonedry-puffer
+          BONEDRY_NO_UNWIND_TABLES=1 RUSTFLAGS="--remap-path-prefix=$HOME=/home --remap-path-prefix=$GITHUB_WORKSPACE=/src" cargo build --release -p bonedry-cli -p bonedry-puffer
           RUSTFLAGS="--remap-path-prefix=$HOME=/home --remap-path-prefix=$GITHUB_WORKSPACE=/src" cargo build --release --target wasm32-unknown-unknown -p bonedry-wasm
           cp target/wasm32-unknown-unknown/release/bonedry_wasm.wasm npm/wasm/bonedry.wasm
 

@@ -1,4 +1,5 @@
 use crate::inertialize::QuinticInertializer;
+use bonedry_core::d2::angle_diff;
 use bonedry_core::{Clip2D, LinkTrack2D, Vec2};
 
 /// Splice `clip_a` into `clip_b` over `blend_duration` seconds using Bollo (2017)
@@ -56,7 +57,10 @@ pub fn transition_inertial_quintic_2d(
 
         let in_px = QuinticInertializer::new(p_a_end.x - p_b_0.x, v_a_end.x - v_b_0.x, blend);
         let in_py = QuinticInertializer::new(p_a_end.y - p_b_0.y, v_a_end.y - v_b_0.y, blend);
-        let in_ang = QuinticInertializer::new(a_a_end - a_b_0, w_a_end - w_b_0, blend);
+        // The shorter way round; clip B goes on from the whole turns clip A made.
+        let off = angle_diff(a_b_0, a_a_end);
+        let turns = a_a_end - a_b_0 - off;
+        let in_ang = QuinticInertializer::new(off, w_a_end - w_b_0, blend);
         let in_sx = QuinticInertializer::new(s_a_end.x - s_b_0.x, 0.0, blend);
         let in_sy = QuinticInertializer::new(s_a_end.y - s_b_0.y, 0.0, blend);
         let in_shx = QuinticInertializer::new(sh_a_end.x - sh_b_0.x, 0.0, blend);
@@ -92,7 +96,7 @@ pub fn transition_inertial_quintic_2d(
                     pose.pos.x + in_px.eval(tb),
                     pose.pos.y + in_py.eval(tb),
                 ));
-                angles.push(base_ang + in_ang.eval(tb));
+                angles.push(turns + base_ang + in_ang.eval(tb));
                 scales.push(Vec2::new(
                     pose.scale.x + in_sx.eval(tb),
                     pose.scale.y + in_sy.eval(tb),

@@ -587,6 +587,8 @@ fn sample_quat(times: &[f64], vals: &[Quat], t: f64) -> Quat {
 
 /// The most poses, frames times nodes over every clip, one file may ask for: about 800 MB.
 const MAX_POSES: usize = 10_000_000;
+/// The most keys and values its animation channels may hold, and the most samples they may take.
+const MAX_KEYS: usize = 3 * MAX_POSES;
 
 /// Import an animated glTF 2.0 `.glb` (Mixamo, Blender, UE5, or BoneDry) into a canonical Z-up
 /// `(RigGraph, Vec<Clip>)` suitable for inspection or `retarget(...)`.
@@ -701,6 +703,8 @@ pub fn import_glb_animated_bytes(bytes: &[u8]) -> Result<(RigGraph, Vec<Clip>), 
 
     let mut clips = Vec::new();
     let mut poses = 0;
+    let mut keys = 0;
+    let mut samples = 0;
     if let Some(anims) = json.get("animations").and_then(|v| v.as_array()) {
         for (ai, anim) in anims.iter().enumerate() {
             let cname = anim["name"]
@@ -731,6 +735,12 @@ pub fn import_glb_animated_bytes(bytes: &[u8]) -> Result<(RigGraph, Vec<Clip>), 
                 let Some(in_acc) = smp["input"].as_u64().map(|v| v as usize) else { continue };
                 let Some(out_acc) = smp["output"].as_u64().map(|v| v as usize) else { continue };
                 let Ok(ts) = read_f32_scalars(&json, bin, in_acc) else { continue };
+                // Counted here as well, since many channels can share one block of the file.
+                let mut within = |values: usize| {
+                    keys += values;
+                    if keys > MAX_KEYS { Err(format!("its animations hold over {MAX_KEYS} keys and values, the limit")) } else { Ok(()) }
+                };
+                within(ts.len())?;
                 if ts.iter().any(|t| !t.is_finite()) {
                     return Err(format!("animation '{cname}' has a key time that is not a number"));
                 }
@@ -740,16 +750,19 @@ pub fn import_glb_animated_bytes(bytes: &[u8]) -> Result<(RigGraph, Vec<Clip>), 
                 match path {
                     "translation" => {
                         if let Ok(vs) = read_vec3_f32(&json, bin, out_acc) {
+                            within(vs.len())?;
                             parsed.push((target_node, ChanData::Trans(ts, vs)));
                         }
                     }
                     "rotation" => {
                         if let Ok(qs) = read_quat_f32(&json, bin, out_acc) {
+                            within(qs.len())?;
                             parsed.push((target_node, ChanData::Rot(ts, qs)));
                         }
                     }
                     "scale" => {
                         if let Ok(vs) = read_vec3_f32(&json, bin, out_acc) {
+                            within(vs.len())?;
                             parsed.push((target_node, ChanData::Scale(ts, vs)));
                         }
                     }
@@ -765,6 +778,10 @@ pub fn import_glb_animated_bytes(bytes: &[u8]) -> Result<(RigGraph, Vec<Clip>), 
             poses += nf * n;
             if poses > MAX_POSES {
                 return Err(format!("its animations need over {MAX_POSES} poses, the limit"));
+            }
+            samples += nf * parsed.len();
+            if samples > MAX_KEYS {
+                return Err(format!("its animation channels need over {MAX_KEYS} samples, the limit"));
             }
             let mut tracks: Vec<LinkTrack> = rig
                 .links
