@@ -116,6 +116,18 @@ impl Clip2D {
         self.times.len()
     }
 
+    /// Move everything the clip times apart from its poses: each time `t` becomes `to(t)`.
+    pub fn move_marks(&mut self, to: &dyn Fn(f64) -> f64) {
+        let events = self.events.iter_mut().map(|e| &mut e.time);
+        let hitboxes = self.hitboxes.iter_mut().flat_map(|h| [&mut h.start_time, &mut h.end_time]);
+        let smears = self.smear_arcs.iter_mut().flat_map(|s| [&mut s.start_time, &mut s.end_time]);
+        let swaps = self.slot_swaps.iter_mut().map(|s| &mut s.time);
+        let orders = self.draw_order_events.iter_mut().map(|o| &mut o.time);
+        for t in events.chain(hitboxes).chain(smears).chain(swaps).chain(orders) {
+            *t = to(*t);
+        }
+    }
+
     /// Return this clip plus any additional clips bundled via `pack_clips([...])`.
     #[must_use]
     pub fn all_clips(&self) -> Vec<&Clip2D> {

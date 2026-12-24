@@ -129,6 +129,17 @@ impl Clip {
         }
     }
 
+    /// Move everything the clip times apart from its poses: each time `t` becomes `to(t)`.
+    pub fn move_marks(&mut self, to: &dyn Fn(f64) -> f64) {
+        let events = self.events.iter_mut().map(|e| &mut e.time);
+        let hitboxes = self.hitboxes.iter_mut().flat_map(|h| [&mut h.start_time, &mut h.end_time]);
+        let smears = self.smear_arcs.iter_mut().flat_map(|s| [&mut s.start_time, &mut s.end_time]);
+        let tags = self.tags.iter_mut().flat_map(|t| [&mut t.start, &mut t.end]);
+        for t in events.chain(hitboxes).chain(smears).chain(tags) {
+            *t = to(*t);
+        }
+    }
+
     /// Move this clip and its packed clips by the rigid `by`; see [`crate::RigGraph::turn`].
     pub fn turn(&mut self, by: &Transform) {
         self.declared_facing = self.declared_facing.map(|f| by.transform_dir(f));

@@ -309,6 +309,7 @@ pub fn generate_strafe_pack_2d(
     // Reverse frame order cleanly for backpedal walk
     let mut back = fwd.clone();
     back.name = format!("{base}_back");
+    back.declared_speed_mps = back.declared_speed_mps.map(|v| -v);
     for tr in &mut back.link_tracks {
         tr.positions.reverse();
         tr.angles.reverse();

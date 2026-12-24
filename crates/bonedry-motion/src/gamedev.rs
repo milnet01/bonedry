@@ -553,10 +553,35 @@ pub fn apply_additive_layer_3d(
     }
 
     out.link_tracks = new_tracks;
-    out.events.extend(overlay.events.iter().cloned());
-    out.hitboxes.extend(overlay.hitboxes.iter().cloned());
-    out.smear_arcs.extend(overlay.smear_arcs.iter().cloned());
+    let mut over = overlay.clone();
+    let stretch = out.duration / overlay.duration.max(1e-9);
+    over.move_marks(&|t| t * stretch);
+    let taken = mask.iter().map(|l| &rig.links[l.0]).map(|l| (l.name.as_str(), l.tags.as_slice()));
+    layer_events(&mut out.events, over.events, taken, w);
+    out.hitboxes.extend(over.hitboxes);
+    out.smear_arcs.extend(over.smear_arcs);
     out
+}
+
+/// Add an overlay's events to the base clip's. A footstep comes from the clip its foot follows: the
+/// overlay for a foot among the `taken` links (name, tags) at half weight or more, else the base.
+pub(crate) fn layer_events<'a>(
+    base: &mut Vec<AnimEvent>,
+    overlay: Vec<AnimEvent>,
+    taken: impl Iterator<Item = (&'a str, &'a [String])>,
+    weight: f64,
+) {
+    let feet: Vec<&str> = taken
+        .filter(|(name, tags)| weight >= 0.5 && (name.contains("foot") || tags.iter().any(|t| t.contains("foot"))))
+        .map(|(name, _)| name)
+        .collect();
+    let follows_overlay = |e: &AnimEvent| {
+        let side = ["_L", "_R"].into_iter().find(|s| e.name.ends_with(s)).unwrap_or("");
+        feet.iter().any(|f| f.ends_with(side))
+    };
+    let step = |e: &AnimEvent| e.name.starts_with("footstep");
+    base.retain(|e| !step(e) || !follows_overlay(e));
+    base.extend(overlay.into_iter().filter(|e| !step(e) || follows_overlay(e)));
 }
 
 /// Apply game-engine root-motion mode (`Extract` bakes world travel onto all links; `InPlace` locks XY drift)

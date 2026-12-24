@@ -1,7 +1,8 @@
 use bonedry_bind::{build_biped_2d, build_quadruped_2d};
-use bonedry_core::{Clip2D, LinkTrack2D, Rig2D, Rot2, Vec2};
+use bonedry_core::{AnimEvent, Clip2D, LinkId, LinkTrack2D, Rig2D, RootMotionMode, Rot2, SlotSwap2D, Vec2};
+use bonedry_lint::{lint_rig_and_clip_2d, LintConfig};
 use bonedry_motion::{
-    apply_squash_stretch_2d, generate_crouch_walk_2d, generate_jump_cycle_2d, generate_run_cycle_2d, generate_walk_cycle_2d,
+    apply_additive_layer_2d, apply_hitstop_2d, apply_root_motion_2d, apply_squash_stretch_2d, generate_crouch_walk_2d, generate_jump_cycle_2d, generate_run_cycle_2d, generate_strafe_pack_2d, generate_walk_cycle_2d,
     mirror_clip_2d, rollout_rig2d_policy, spring_decay_vec2, transition_inertial_quintic_2d, PolicyLayer,
     PolicyMetadata, PolicyMlp, RigRl2DEnv, RigRl2DSpec, WalkCycle2DConfig,
 };
@@ -377,4 +378,104 @@ fn rig_rl_2d_env_and_pure_rust_mlp_rollout() {
         &[Vec2::new(0.5, 0.5)],
     );
     assert_eq!(clip.num_frames(), 31);
+}
+
+/// A footstep comes from the clip its foot follows, at the moment that foot lands (BONEDRY-0033).
+#[test]
+fn a_layered_2d_clip_has_the_footsteps_of_its_own_feet() {
+    let rig = build_biped_2d("hero", "side");
+    let quick = generate_run_cycle_2d(&rig, "quick", 0.6, 120.0, 2.5, 1.0);
+    let mut slow = generate_run_cycle_2d(&rig, "slow", 0.9, 120.0, 2.0, 1.0);
+    slow.slot_swaps.push(SlotSwap2D { time: 0.45, slot: "hand".into(), attachment: "fist".into() });
+    let times = |c: &Clip2D| c.events.iter().map(|e| e.time).collect::<Vec<_>>();
+
+    let arm = apply_additive_layer_2d(&rig, &quick, &slow, &[rig.link_id("forearm_R").unwrap()], 1.0, "arm");
+    assert_eq!(times(&arm), times(&quick));
+    assert!((arm.slot_swaps[0].time - 0.3).abs() < 1e-9, "the swap is at {}", arm.slot_swaps[0].time);
+
+    let all: Vec<LinkId> = rig.links.iter().map(|l| l.id).collect();
+    assert_footsteps_on_landing_2d(&apply_additive_layer_2d(&rig, &quick, &slow, &all, 1.0, "all"));
+}
+
+/// Freezing on a hit moves the later footsteps along with the poses (BONEDRY-0034).
+#[test]
+fn hitstop_2d_keeps_footsteps_on_the_landing() {
+    let rig = build_biped_2d("hero", "side");
+    let mut run = generate_run_cycle_2d(&rig, "run", 0.6, 120.0, 2.5, 1.0);
+    let (first, second) = (run.events[0].time, run.events[1].time);
+    apply_hitstop_2d(&mut run, (first + second) * 0.5, 9, 0.0);
+    assert!(run.events[1].time > second, "the later footstep did not move");
+    run.events.retain(|e| e.name.starts_with("footstep"));
+    assert_footsteps_on_landing_2d(&run);
+}
+
+/// Root motion reaches every clip of a pack, and adds each clip's travel once (BONEDRY-0032).
+#[test]
+fn root_motion_2d_covers_the_whole_pack() {
+    let rig = build_biped_2d("hero", "side");
+    let mut pack = generate_run_cycle_2d(&rig, "run", 0.6, 30.0, 2.5, 1.0);
+    pack.packed_clips.push(generate_walk_cycle_2d(&rig, "walk", 1.0, 30.0, true, &WalkCycle2DConfig::default()));
+    let hips = |c: &Clip2D| {
+        let p = &c.link_tracks.iter().find(|t| t.link_id == rig.root).unwrap().positions;
+        p[p.len() - 1].x - p[0].x
+    };
+    for _ in 0..2 {
+        apply_root_motion_2d(&rig, &mut pack, RootMotionMode::Extract);
+        for c in [&pack, &pack.packed_clips[0]] {
+            let travel = c.declared_speed_mps.unwrap() * c.duration;
+            assert!((hips(c) - travel).abs() < 1e-6, "{}: moved {} m, not {travel} m", c.name, hips(c));
+        }
+    }
+    apply_root_motion_2d(&rig, &mut pack, RootMotionMode::InPlace);
+    assert!(hips(&pack).abs() < 1e-9 && hips(&pack.packed_clips[0]).abs() < 1e-9);
+}
+
+/// The backward clip of a strafe pack travels backward (BONEDRY-0032).
+#[test]
+fn a_2d_strafe_pack_steps_back() {
+    let rig = build_biped_2d("hero", "side");
+    let mut pack = generate_strafe_pack_2d(&rig, "strafe", 1.0, 30.0, 1.2, 0.7);
+    apply_root_motion_2d(&rig, &mut pack, RootMotionMode::Extract);
+    let back = &pack.packed_clips[0];
+    let hips = &back.link_tracks[rig.root.0].positions;
+    let travel = hips[hips.len() - 1].x - hips[0].x;
+    assert!((travel + 1.2 * back.duration).abs() < 1e-6, "{} moved {travel} m", back.name);
+}
+
+/// A window shorter than a frame stays open after the hit, where the clip plays faster to catch up (BONEDRY-0034).
+#[test]
+fn hitstop_keeps_a_short_window_open() {
+    let rig = build_biped_2d("hero", "side");
+    let mut clip = generate_walk_cycle_2d(&rig, "walk", 1.0, 30.0, true, &WalkCycle2DConfig::default());
+    clip.events.clear();
+    for time in [0.505, 0.53] {
+        clip.events.push(AnimEvent { time, name: "mark".into(), value: None });
+    }
+    apply_hitstop_2d(&mut clip, 0.2, 6, 0.0);
+    let marks: Vec<f64> = clip.events.iter().filter(|e| e.name == "mark").map(|e| e.time).collect();
+    assert!(marks[0] > 0.505 && marks[1] - marks[0] > 0.01, "{marks:?}");
+}
+
+/// The slide check gives the same verdict at any frame rate, on clean and on sliding clips (BONEDRY-0039).
+#[test]
+fn foot_slide_2d_does_not_depend_on_the_frame_rate() {
+    let rig = build_biped_2d("hero", "side");
+    let slides = |c: &Clip2D| {
+        let rep = lint_rig_and_clip_2d(&rig, Some(c), &LintConfig::default(), &[]);
+        rep.issues.iter().filter(|i| i.code == "FOOT_SLIDE_2D").map(|i| i.message.clone()).collect::<Vec<_>>()
+    };
+    let mut wrong = Vec::new();
+    for fps in [24.0, 30.0, 60.0, 120.0, 240.0] {
+        for stride in [0.7, 0.9, 1.1] {
+            // The body covers two strides a clip, and the clip lasts a second.
+            let cfg = WalkCycle2DConfig { stride_m: stride, speed_mps: 2.0 * stride, ..WalkCycle2DConfig::default() };
+            let mut walk = generate_walk_cycle_2d(&rig, "walk", 1.0, fps, true, &cfg);
+            wrong.extend(slides(&walk).iter().map(|m| format!("walk {stride} at {fps} fps: {m}")));
+            walk.declared_speed_mps = walk.declared_speed_mps.map(|v| v + 0.5);
+            if slides(&walk).len() != 2 {
+                wrong.push(format!("walk {stride} at {fps} fps: half a metre a second of slide went unseen"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }

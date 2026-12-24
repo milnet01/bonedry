@@ -1,10 +1,10 @@
 //! walk_cycle / run_cycle on a figure laid out like Vestige's RiggedFigure: faces -Y,
 //! has hands and toes, and its feet carry the foot_L / foot_R tags (BONEDRY-0015, 0017).
 
-use bonedry_core::{Clip, RigGraph, Transform, Vec3};
+use bonedry_core::{AnimEvent, Clip, LinkId, RigGraph, Transform, Vec3};
 use bonedry_lint::{lint_rig_and_clip, LintConfig};
 use bonedry_motion::{
-    apply_foot_lock_3d, generate_crouch_walk_3d, generate_hit_react_3d, generate_idle_breathe_3d, generate_run_cycle_3d,
+    apply_additive_layer_3d, apply_foot_lock_3d, apply_hitstop_3d, generate_crouch_walk_3d, generate_hit_react_3d, generate_idle_breathe_3d, generate_run_cycle_3d,
     generate_swing_attack_3d, generate_strafe_pack_3d, generate_walk_cycle, mirror_clip_3d, StrideWheelConfig,
 };
 
@@ -313,4 +313,55 @@ fn mirrored_footsteps_name_the_foot_that_lands() {
 fn run_leg_turn_is_bounded() {
     let rig = figure();
     assert_leg_turns_under(&rig, &run(&rig), 12.0);
+}
+
+fn names(clip: &Clip) -> Vec<&str> {
+    clip.events.iter().map(|e| e.name.as_str()).collect()
+}
+
+/// A footstep comes from the clip its foot follows, at the moment that foot lands (BONEDRY-0033).
+#[test]
+fn a_layered_clip_has_the_footsteps_of_its_own_feet() {
+    let rig = figure();
+    let (base, mut over) = (run(&rig), walk(&rig));
+    over.events.push(AnimEvent { time: over.duration * 0.5, name: "whoosh".into(), value: None });
+    let ids = |names: &[&str]| names.iter().map(|n| rig.link_id(n).unwrap()).collect::<Vec<LinkId>>();
+
+    let arms = apply_additive_layer_3d(&rig, &base, &over, &ids(&["upperarm_L", "forearm_L"]), 1.0, "arms");
+    assert_eq!(names(&arms), [names(&base), vec!["whoosh"]].concat());
+    assert!((arms.events[2].time - base.duration * 0.5).abs() < 1e-9, "whoosh at {}", arms.events[2].time);
+    assert!(arms.events[..2].iter().all(|e| e.value.as_deref() == Some("run")));
+
+    let all: Vec<LinkId> = rig.links.iter().map(|l| l.id).collect();
+    let mut legs = apply_additive_layer_3d(&rig, &base, &over, &all, 1.0, "legs");
+    legs.events.retain(|e| e.name != "whoosh");
+    assert_footsteps_on_landing(&rig, &legs, "footstep");
+    assert!(legs.events.iter().all(|e| e.value.as_deref() == Some("walk")));
+
+    let one = apply_additive_layer_3d(&rig, &base, &over, &ids(&["foot_L"]), 1.0, "one");
+    let value = |name: &str| one.events.iter().filter(|e| e.name == name).map(|e| e.value.clone().unwrap()).collect::<Vec<_>>();
+    assert_eq!((value("footstep_L"), value("footstep_R")), (vec!["walk".to_string()], vec!["run".to_string()]));
+
+    let faint = apply_additive_layer_3d(&rig, &base, &over, &all, 0.2, "faint");
+    assert_eq!(names(&faint), [names(&base), vec!["whoosh"]].concat());
+}
+
+/// Freezing on a hit moves the later footsteps and windows along with the poses (BONEDRY-0034).
+#[test]
+fn hitstop_keeps_footsteps_on_the_landing() {
+    let rig = figure();
+    let base = run(&rig);
+    let first = base.events[0].time;
+    for at in [first * 0.5, (first + base.events[1].time) * 0.5] {
+        let mut clip = base.clone();
+        clip.add_tag("locomotion", Some(0.0), Some(at + 0.1)).unwrap();
+        apply_hitstop_3d(&mut clip, at, 9, 0.0);
+        let (start, end) = (clip.events[2].time, clip.events[3].time);
+        assert!(end - start > 0.07, "held {start}..{end}");
+        assert!(clip.events[1].time > base.events[1].time, "the later footstep did not move");
+        assert_eq!(clip.tags[0].start, 0.0);
+        assert!(clip.tags[0].end > at + 0.11, "the tag ends at {}", clip.tags[0].end);
+        clip.events.retain(|e| e.name.starts_with("footstep"));
+        assert_footsteps_on_landing(&rig, &clip, "footstep");
+    }
 }

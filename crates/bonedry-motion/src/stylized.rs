@@ -232,6 +232,18 @@ pub fn apply_squash_stretch_3d(
     }
 }
 
+/// When a clip held at frame `hit` shows what it showed at time `t`; frame `i` of the held clip shows
+/// frame `source(i)` of the old one. Up to the hit nothing moves.
+fn time_after_hold(times: &[f64], hit: usize, source: &dyn Fn(usize) -> usize, t: f64) -> f64 {
+    if t <= times[hit] {
+        return t;
+    }
+    let shown = |i: usize| times[source(i)];
+    let Some(i) = (hit + 1..times.len()).find(|&i| shown(i) >= t - 1e-9) else { return t };
+    let part = (t - shown(i - 1)) / (shown(i) - shown(i - 1));
+    times[i - 1] + part * (times[i] - times[i - 1])
+}
+
 /// Insert crisp impact hitstop freeze frames into a 3D [`Clip`] at timestamp `at_time`,
 /// holding the impact pose for `hold_frames` with optional damped micro-shake (`shake_m`),
 /// while emitting `"hitstop_start"` and `"hitstop_end"` events.
@@ -294,6 +306,8 @@ pub fn apply_hitstop_3d(clip: &mut Clip, at_time: f64, hold_frames: usize, shake
         }
     }
 
+    let times = clip.times.clone();
+    clip.move_marks(&|t| time_after_hold(&times, hit_idx, &map_idx, t));
     let t_start = clip.times[hit_idx];
     let t_end = clip.times[(hit_idx + hold).min(nf - 1)];
     clip.events.push(AnimEvent {
@@ -361,6 +375,8 @@ pub fn apply_hitstop_2d(clip: &mut Clip2D, at_time: f64, hold_frames: usize, sha
         }
     }
 
+    let times = clip.times.clone();
+    clip.move_marks(&|t| time_after_hold(&times, hit_idx, &map_idx, t));
     let t_start = clip.times[hit_idx];
     let t_end = clip.times[(hit_idx + hold).min(nf - 1)];
     clip.events.push(AnimEvent {

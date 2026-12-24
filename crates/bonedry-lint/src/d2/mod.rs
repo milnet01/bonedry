@@ -306,9 +306,14 @@ fn check_organic_and_skinning_2d(
             let min_y = feet.iter().map(|p| p.y).fold(f64::INFINITY, f64::min);
             let stance_y = min_y + 0.015;
             let mut max_slip = 0.0f64;
-            for i in 1..n {
-                if feet[i - 1].y <= stance_y && feet[i].y <= stance_y {
-                    let vx = (feet[i].x - feet[i - 1].x) / dt;
+            // Measured over 1/30 s at any frame rate: over one short frame, the start of a lift-off
+            // still inside the band would count as a slide.
+            let span = ((1.0 / (30.0 * dt)).round() as usize).clamp(1, n - 1);
+            for i in span..n {
+                // A foot already rising or still coming down is not standing, as in 3D.
+                let v = (feet[i] - feet[i - span]) / (dt * span as f64);
+                if feet[i - span].y <= stance_y && feet[i].y <= stance_y && v.y.abs() <= 0.15 {
+                    let vx = v.x;
                     // On an in-place treadmill walk, foot moves at -travel_vx in rig frame
                     let slip = (vx + travel_vx).abs();
                     max_slip = max_slip.max(slip);

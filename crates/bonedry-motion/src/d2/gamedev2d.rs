@@ -2,7 +2,7 @@
 
 use crate::d2::locomotion::{generate_step_cycle_2d, WalkCycle2DConfig};
 use crate::d2::procedural::{init_link_tracks_2d, push_frame_poses_2d};
-use crate::gamedev::{other_side, RUN_STANCE};
+use crate::gamedev::{layer_events, other_side, RUN_STANCE};
 use bonedry_core::d2::angle_diff;
 use bonedry_core::{
     AnimEvent, Clip2D, HitboxKind, HitboxWindow2D, LinkId, Rig2D, RootMotionMode, Rot2,
@@ -458,15 +458,24 @@ pub fn apply_additive_layer_2d(
     }
 
     out.link_tracks = new_tracks;
-    out.events.extend(overlay.events.iter().cloned());
-    out.hitboxes.extend(overlay.hitboxes.iter().cloned());
-    out.smear_arcs.extend(overlay.smear_arcs.iter().cloned());
-    out.slot_swaps.extend(overlay.slot_swaps.iter().cloned());
+    let mut over = overlay.clone();
+    let stretch = out.duration / overlay.duration.max(1e-9);
+    over.move_marks(&|t| t * stretch);
+    let taken = mask.iter().map(|l| &rig.links[l.0]).map(|l| (l.name.as_str(), l.tags.as_slice()));
+    layer_events(&mut out.events, over.events, taken, w);
+    out.hitboxes.extend(over.hitboxes);
+    out.smear_arcs.extend(over.smear_arcs);
+    out.slot_swaps.extend(over.slot_swaps);
     out
 }
 
 /// Apply 2D root-motion extraction (`Extract` bakes `+X` travel; `InPlace` locks X drift).
 pub fn apply_root_motion_2d(rig: &Rig2D, clip: &mut Clip2D, mode: RootMotionMode) {
+    for c in &mut clip.packed_clips {
+        apply_root_motion_2d(rig, c, mode);
+    }
+    // A clip already extracted has no travel left to add.
+    let extracted = clip.root_motion_mode == RootMotionMode::Extract;
     clip.root_motion_mode = mode;
     let n = clip.num_frames();
     if n == 0 || clip.link_tracks.is_empty() {
@@ -476,7 +485,7 @@ pub fn apply_root_motion_2d(rig: &Rig2D, clip: &mut Clip2D, mode: RootMotionMode
         RootMotionMode::None => {}
         RootMotionMode::Extract => {
             let speed = clip.declared_speed_mps.unwrap_or(0.0);
-            if speed.abs() > 1e-6 {
+            if speed.abs() > 1e-6 && !extracted {
                 for tr in &mut clip.link_tracks {
                     for (fi, pos) in tr.positions.iter_mut().enumerate() {
                         pos.x += speed * clip.times[fi];
