@@ -1063,8 +1063,10 @@ fn move_joints(rig: &RigGraph, tree: &[JointId], base: &[Transform], own: &[f64]
             continue;
         }
         moved[c] = true;
-        let parent = poses[p];
-        let mut child = parent.compose(&base[p].inverse_rigid().compose(&base[c]));
+        // Tracks hold world positions, which a parent's stretch does not move.
+        let unscaled = |tf: Transform| Transform { scale: Vec3::ONE, ..tf };
+        let parent = unscaled(poses[p]);
+        let mut child = parent.compose(&unscaled(base[p]).inverse_rigid().compose(&base[c]));
         let axis = parent.transform_dir(j.axis_parent).normalize_or_zero();
         if matches!(j.kind, JointKind::Slider { .. }) {
             child.pos += axis * by;
@@ -1191,6 +1193,29 @@ fn resolve_one_clip(rig: &RigGraph, clip: &Clip, cfg: &CollisionResolveConfig) -
     // Within the joint's range, or no further out of it than the clip already is.
     let within = |range: Option<(f64, f64)>, own: f64, q: f64| range.map_or(q, |(lo, hi)| q.clamp(lo.min(own), hi.max(own)));
 
+    // Whether joint `jid` moves one side of a contact and not the other.
+    let drives = |jid: usize, c: &ContactPair| link_ancestors[c.link_a.0].contains(&jid) != link_ancestors[c.link_b.0].contains(&jid);
+    // The contacts a joint can change. Two parts fixed together stay as they are, whatever the joints do.
+    let detect = |poses: &[Transform], margin: f64, scratch: &mut CollisionScratch| {
+        colliders.detect_contacts_into(poses, margin, scratch);
+        scratch.contacts.retain(|c| dof_joints.iter().any(|&(jid, _, _)| drives(jid, c)));
+    };
+    // The largest fraction from 0 to 1 shown to be clear, by bisection.
+    let largest_clear = |steps: usize, clear: &mut dyn FnMut(f64) -> bool| -> Option<f64> {
+        let mut best = clear(0.0).then_some(0.0);
+        let (mut lo, mut hi) = (0.0, 1.0);
+        for _ in 0..steps {
+            let mid = 0.5 * (lo + hi);
+            if clear(mid) {
+                best = Some(mid);
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        best
+    };
+
     // Helper: compute exact analytical Jacobian d(p_b - p_a)·n / dq_d for contact `c`
     let project_pose_collision_free = |fi: usize,
                                        q: &mut [f64],
@@ -1201,7 +1226,7 @@ fn resolve_one_clip(rig: &RigGraph, clip: &Clip, cfg: &CollisionResolveConfig) -
         let mut modified = false;
         for _it in 0..cfg.max_iters_per_frame {
             let poses = move_joints(rig, &tree_joints, &base[fi], &own[fi], q);
-            colliders.detect_contacts_into(&poses, cfg.margin, scratch);
+            detect(&poses, cfg.margin, scratch);
             if scratch.contacts.is_empty() {
                 return modified;
             }
@@ -1224,11 +1249,10 @@ fn resolve_one_clip(rig: &RigGraph, clip: &Clip, cfg: &CollisionResolveConfig) -
                 let mut g_norm2 = 0.0f64;
 
                 for &(jid, is_slider, _) in &dof_joints {
-                    let moves_a = link_ancestors[c.link_a.0].contains(&jid);
-                    let moves_b = link_ancestors[c.link_b.0].contains(&jid);
-                    if moves_a == moves_b {
+                    if !drives(jid, c) {
                         continue; // Joint moves both or neither rigidly -> zero relative velocity
                     }
+                    let moves_b = link_ancestors[c.link_b.0].contains(&jid);
                     let j = &rig.joints[jid];
                     let p_tf = poses[j.parent.0];
                     let axis_w = p_tf.transform_dir(j.axis_parent).normalize_or_zero();
@@ -1275,32 +1299,24 @@ fn resolve_one_clip(rig: &RigGraph, clip: &Clip, cfg: &CollisionResolveConfig) -
         }
 
         // If gradient projection stalled (e.g. trapped against joint limit or dead-center head-on),
-        // bisect safely back toward `q_safe_fallback` (previous collision-free frame!).
+        // bisect the joints in the way back toward `q_safe_fallback`, the previous frame, if that clears them.
         if let Some(q_prev) = q_safe_fallback {
             let poses_cur = move_joints(rig, &tree_joints, &base[fi], &own[fi], q);
-            colliders.detect_contacts_into(&poses_cur, cfg.margin * 0.85, scratch);
+            detect(&poses_cur, cfg.margin * 0.85, scratch);
             if !scratch.contacts.is_empty() {
                 let q_bad = q.to_vec();
-                let mut lo = 0.0f64;
-                let mut hi = 1.0f64;
-                let mut q_test = vec![0.0f64; q.len()];
-                for _ in 0..14 {
-                    let mid = 0.5 * (lo + hi);
-                    for k in 0..q.len() {
-                        q_test[k] = q_prev[k] + mid * (q_bad[k] - q_prev[k]);
-                    }
-                    let poses_m = move_joints(rig, &tree_joints, &base[fi], &own[fi], &q_test);
-                    colliders.detect_contacts_into(&poses_m, cfg.margin, scratch);
-                    if scratch.contacts.is_empty() {
-                        lo = mid;
-                    } else {
-                        hi = mid;
-                    }
+                let held: Vec<bool> = (0..q.len()).map(|k| scratch.contacts.iter().any(|c| drives(k, c))).collect();
+                let part_way = |u: f64| -> Vec<f64> {
+                    (0..held.len()).map(|k| if held[k] { q_prev[k] + u * (q_bad[k] - q_prev[k]) } else { q_bad[k] }).collect()
+                };
+                let clear = largest_clear(14, &mut |u| {
+                    detect(&move_joints(rig, &tree_joints, &base[fi], &own[fi], &part_way(u)), cfg.margin, scratch);
+                    scratch.contacts.is_empty()
+                });
+                if let Some(u) = clear {
+                    q.copy_from_slice(&part_way(u));
+                    modified = true;
                 }
-                for k in 0..q.len() {
-                    q[k] = q_prev[k] + lo * (q_bad[k] - q_prev[k]);
-                }
-                modified = true;
             }
         }
         modified
@@ -1344,7 +1360,7 @@ fn resolve_one_clip(rig: &RigGraph, clip: &Clip, cfg: &CollisionResolveConfig) -
                     (clip.sample_all_links(rig, t), values)
                 })
                 .collect();
-            let mut interval_hit = false;
+            let mut held = vec![false; q0.len()];
             for s in 1..n_sub {
                 let frac = s as f64 / n_sub as f64;
                 for k in 0..q0.len() {
@@ -1352,43 +1368,31 @@ fn resolve_one_clip(rig: &RigGraph, clip: &Clip, cfg: &CollisionResolveConfig) -
                 }
                 let (at, own) = &between[s - 1];
                 let poses_m = move_joints(rig, &tree_joints, at, own, &q_mid);
-                colliders.detect_contacts_into(&poses_m, cfg.margin * 0.5, &mut scratch);
-                if !scratch.contacts.is_empty() {
-                    interval_hit = true;
-                    break;
+                detect(&poses_m, cfg.margin * 0.5, &mut scratch);
+                for (k, h) in held.iter_mut().enumerate() {
+                    *h |= scratch.contacts.iter().any(|c| drives(k, c));
                 }
             }
-            if interval_hit {
-                // Binary search largest collision-free fraction `alpha` of `[q0, q1]` across all substeps
-                let mut lo = 0.0f64;
-                let mut hi = 1.0f64;
-                for _ in 0..12 {
-                    let mid = 0.5 * (lo + hi);
-                    let mut ok = true;
-                    for s in 1..=n_sub {
-                        let frac = mid * (s as f64 / n_sub as f64);
+            if held.contains(&true) {
+                // How far the joints in the way may go without a contact at any substep.
+                let clear = largest_clear(12, &mut |u| {
+                    (1..=n_sub).all(|s| {
+                        let frac = s as f64 / n_sub as f64;
                         for k in 0..q0.len() {
-                            q_mid[k] = q0[k] + frac * (q1[k] - q0[k]);
+                            q_mid[k] = q0[k] + if held[k] { u * frac } else { frac } * (q1[k] - q0[k]);
                         }
                         let (at, own) = &between[s - 1];
-                        let poses_m = move_joints(rig, &tree_joints, at, own, &q_mid);
-                        colliders.detect_contacts_into(&poses_m, cfg.margin * 0.75, &mut scratch);
-                        if !scratch.contacts.is_empty() {
-                            ok = false;
-                            break;
-                        }
+                        detect(&move_joints(rig, &tree_joints, at, own, &q_mid), cfg.margin * 0.75, &mut scratch);
+                        scratch.contacts.is_empty()
+                    })
+                });
+                if let Some(u) = clear {
+                    for k in (0..q0.len()).filter(|&k| held[k]) {
+                        q_frames[fi + 1][k] = q0[k] + u * (q1[k] - q0[k]);
                     }
-                    if ok {
-                        lo = mid;
-                    } else {
-                        hi = mid;
-                    }
+                    report.swept_intervals_fixed += 1;
+                    report.frames_modified += 1;
                 }
-                for k in 0..q0.len() {
-                    q_frames[fi + 1][k] = q0[k] + lo * (q1[k] - q0[k]);
-                }
-                report.swept_intervals_fixed += 1;
-                report.frames_modified += 1;
             }
         }
     }
@@ -1408,7 +1412,7 @@ fn resolve_one_clip(rig: &RigGraph, clip: &Clip, cfg: &CollisionResolveConfig) -
                 cand[jid] = within(range, own[fi][jid], own[fi][jid] + v);
             }
             let poses_c = move_joints(rig, &tree_joints, &base[fi], &own[fi], &cand);
-            colliders.detect_contacts_into(&poses_c, cfg.margin * 0.9, &mut scratch);
+            detect(&poses_c, cfg.margin * 0.9, &mut scratch);
             if scratch.contacts.is_empty() {
                 q_frames[fi] = cand;
             }
@@ -1418,11 +1422,14 @@ fn resolve_one_clip(rig: &RigGraph, clip: &Clip, cfg: &CollisionResolveConfig) -
     // Write the new poses into the clip + measure final clearance
     let mut out = clip.clone();
     for jt in &mut out.joint_tracks {
-        for (k, v) in jt.values.iter_mut().enumerate().take(n_frames) {
-            *v += q_frames[k][jt.joint_id.0] - own[k][jt.joint_id.0];
+        let id = jt.joint_id.0;
+        // A pack can hold a clip made on a rig with more joints.
+        for (k, v) in jt.values.iter_mut().enumerate().take(if id < rig.joints.len() { n_frames } else { 0 }) {
+            *v += q_frames[k][id] - own[k][id];
         }
     }
     if report.frames_modified > 0 {
+        out.max_loop_residual_m = 0.0;
         // They hung from the old poses; the engine simulates them again.
         out.cloth_tracks.clear();
         out.groom_tracks.clear();
@@ -1446,6 +1453,9 @@ fn resolve_one_clip(rig: &RigGraph, clip: &Clip, cfg: &CollisionResolveConfig) -
             if c.signed_dist < report.min_clearance_after_m {
                 report.min_clearance_after_m = c.signed_dist;
             }
+        }
+        if report.frames_modified > 0 {
+            out.max_loop_residual_m = out.max_loop_residual_m.max(rig.loop_gap(|l| poses[l.0]));
         }
         for (li, tf) in poses.iter().enumerate() {
             let rot = if let Some(&prev) = tracks[li].rotations.last() {

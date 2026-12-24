@@ -49,6 +49,7 @@ pub fn bake_twist_bones(
             t,
             Some("twist".into()),
         );
+        rig.links[tid.0].tags.push(BAKED.into());
         twist_ids.push(tid);
     }
 
@@ -91,10 +92,12 @@ pub fn bake_twist_bones(
     Ok(twist_ids)
 }
 
-/// The twist bones of `limb`, from its head to its tail.
+/// Tag of a bone whose movement `spread_twist` sets.
+const BAKED: &str = "baked_twist";
+
+/// The twist bones made for `limb`, from its head to its tail; not those a script made itself.
 fn twist_bones(rig: &RigGraph, limb: LinkId) -> Vec<LinkId> {
-    let prefix = format!("{}_twist_", rig.links[limb.0].name);
-    let made = |id: &LinkId| rig.links[id.0].tags.iter().any(|t| t == "twist") && rig.links[id.0].name.starts_with(&prefix);
+    let made = |id: &LinkId| rig.links[id.0].tags.iter().any(|t| t == BAKED);
     rig.joints.iter().filter(|j| j.parent == limb).map(|j| j.child).filter(made).collect()
 }
 

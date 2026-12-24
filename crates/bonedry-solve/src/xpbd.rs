@@ -1097,7 +1097,7 @@ impl XpbdSolver {
 
         // 5. Measure final anchor & closed-loop residuals
         let mut max_joint_anchor_error_m = 0.0f64;
-        let mut max_loop_residual_m = 0.0f64;
+        let max_loop_residual_m = rig.loop_gap(|l| self.bodies[l.0].link_world_transform());
         for j in &rig.joints {
             if matches!(j.kind, JointKind::Slider { .. }) {
                 continue;
@@ -1109,26 +1109,7 @@ impl XpbdSolver {
                 + self.bodies[j.child.0].quat.rotate_vec3(rt.r_child_com);
             let err = (p1 - p2).length();
             max_joint_anchor_error_m = max_joint_anchor_error_m.max(err);
-            if j.is_loop_closure {
-                max_loop_residual_m = max_loop_residual_m.max(err);
-            }
         }
-        for eq in &rig.equalities {
-            match eq {
-                EqualityConstraint::Connect { link_a, anchor_a, link_b, anchor_b, .. }
-                | EqualityConstraint::Weld { link_a, anchor_a, link_b, anchor_b, .. } => {
-                    let pa = self.bodies[link_a.0]
-                        .link_world_transform()
-                        .transform_point(*anchor_a);
-                    let pb = self.bodies[link_b.0]
-                        .link_world_transform()
-                        .transform_point(*anchor_b);
-                    max_loop_residual_m = max_loop_residual_m.max((pa - pb).length());
-                }
-                EqualityConstraint::GearCouple { .. } => {}
-            }
-        }
-
         let joint_angles = self.joint_rt.iter().map(|rt| rt.unwrapped_angle).collect();
         let joint_torques_nm = joint_drive_lambdas
             .into_iter()

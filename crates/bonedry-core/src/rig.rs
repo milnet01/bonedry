@@ -485,6 +485,22 @@ impl RigGraph {
         }
     }
 
+    /// How far apart the farthest two points are that a loop joint, connect or weld should hold together,
+    /// with each link where `pose` puts it.
+    pub fn loop_gap(&self, pose: impl Fn(LinkId) -> Transform) -> f64 {
+        let loops = self.joints.iter().filter(|j| j.is_loop_closure && !matches!(j.kind, JointKind::Slider { .. }));
+        let pins = self.equalities.iter().filter_map(|e| match e {
+            EqualityConstraint::Connect { link_a, anchor_a, link_b, anchor_b, .. }
+            | EqualityConstraint::Weld { link_a, anchor_a, link_b, anchor_b, .. } => Some((*link_a, *anchor_a, *link_b, *anchor_b)),
+            EqualityConstraint::GearCouple { .. } => None,
+        });
+        loops
+            .map(|j| (j.parent, j.anchor_parent, j.child, j.anchor_child))
+            .chain(pins)
+            .map(|(a, at_a, b, at_b)| (pose(a).transform_point(at_a) - pose(b).transform_point(at_b)).length())
+            .fold(0.0, f64::max)
+    }
+
     pub fn total_mass(&self) -> f64 {
         self.links.iter().map(|l| l.inertial.mass).sum()
     }

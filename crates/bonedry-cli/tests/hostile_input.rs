@@ -203,6 +203,20 @@ fn extreme_script_values_are_refused() {
     assert!(clip.num_frames() <= 100_001 && clip.duration == 1e12);
 }
 
+/// Every clip of a pack carries the cape's movement (BONEDRY-0046).
+#[test]
+fn a_packed_clip_moves_the_cape() {
+    let script = r#"
+bare = biped_rig("hero", res=16, cor=false)
+idle = bare | animate(name="idle", duration=0.5, fps=20) | idle_breathe()
+run = bare | cloth_cape("cape") | animate(name="run", duration=0.5, fps=20) | run_cycle() | pack_clips(["idle"])
+"#;
+    let mut engine = BoneDryEngine::new_in_memory();
+    engine.eval_script(script, false, &[], None).unwrap();
+    let clip = &engine.store.current.clips["run"];
+    assert_eq!([clip.cloth_tracks.len(), clip.packed_clips[0].cloth_tracks.len()], [1, 1]);
+}
+
 /// A clip goes when the rig it moves is replaced, so nothing looks up its bones in the new one (BONEDRY-0045).
 #[test]
 fn a_new_rig_drops_the_old_clip() {
@@ -214,6 +228,9 @@ fn a_new_rig_drops_the_old_clip() {
         (hero.as_str(), other.to_string(), false),
         (&hero, format!("r = {}", chain("hero", "c")), false),
         (&hero, format!("{other} | animate(duration=1)"), false),
+        (&hero, format!("r = {}", chain("other", "b")), false),
+        (&hero, format!("r = {} | turn(90)", chain("hero", "b")), false),
+        (&hero, format!("r = {} | bake_twist_bones(limb=\"b\")", chain("hero", "b")), false),
         (&hero, format!("r = {}", chain("hero", "b")), true),
         (hero_2d, "r = skeleton_2d(\"other\") | bone(\"z\", head=(0,0), tail=(0,1))".into(), false),
         (hero_2d, "r = biped_2d(\"hero\")".into(), true),

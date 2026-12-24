@@ -1,6 +1,6 @@
 use bonedry_bind::{
     bake_twist_bones, bind_geodesic_voxel, build_standard_biped_rig, deform_cor, deform_dqs,
-    deform_lbs, GvbConfig, TwistBakeSpec,
+    deform_lbs, spread_twist, GvbConfig, TwistBakeSpec,
 };
 use bonedry_cli::BoneDryEngine;
 use bonedry_core::{
@@ -175,6 +175,14 @@ fn twist_bones_move_in_every_packed_clip() {
         }
     }
     assert_eq!(bake_twist_bones(&mut rig, Some(&mut clip), &spec).unwrap(), ids, "a second bake adds no bones");
+
+    // A script's own twist bone moves as the script says.
+    let mut own = RigGraph::new("own");
+    let limb = own.add_bone_world("arm", None, Vec3::ZERO, Vec3::X, None);
+    own.add_bone_world("arm_twist_1", Some(limb), Vec3::ZERO, Vec3::X * 0.5, Some("twist".into()));
+    let mut still = Clip::new("still", 1.0, 10.0, false);
+    spread_twist(&own, &mut still);
+    assert!(still.link_tracks.is_empty());
 
     let mut engine = BoneDryEngine::new_in_memory();
     let script = "c = biped_rig(\"hero\", res=16, cor=false) | bake_twist_bones(limb=\"upper_arm_R\") | animate(duration=1, fps=30) | swing_attack()";

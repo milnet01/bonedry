@@ -1,6 +1,6 @@
 use bonedry_bind::{bind_rigid_assembly, PartInput};
 use bonedry_cli::BoneDryEngine;
-use bonedry_core::{AnimEvent, Clip, Quat, Transform, TriMesh, Vec3};
+use bonedry_core::{AnimEvent, Clip, EqualityConstraint, JointId, LinkId, Quat, Transform, TriMesh, Vec3};
 use bonedry_solve::{ColliderSet, CollisionResolveConfig, resolve_clip_collisions};
 use std::sync::Arc;
 use std::time::Instant;
@@ -10,10 +10,13 @@ use std::time::Instant;
 fn avoiding_collisions_keeps_the_rest_of_the_clip() {
     let script = r#"
 rig = assembly() | part_box("base", size=(0.4,0.4,0.1)) | part_box("post", size=(0.05,0.05,0.4), at=(0.15,0,0.25))
-  | part_box("arm", size=(0.05,0.05,0.3), at=(-0.15,0,0.3)) | rig_from_parts(root="base")
+  | part_box("arm", size=(0.05,0.05,0.3), at=(-0.15,0,0.3)) | part_box("tip", size=(0.04,0.04,0.04), at=(-0.15,0,0.48))
+  | part_box("ring", size=(0.04,0.04,0.04), at=(-0.15,0,0.49)) | part_box("wave", size=(0.05,0.05,0.3), at=(0,0.3,0.3)) | rig_from_parts(root="base")
   | joint("j_post", parent="base", child="post", type="fixed", anchor=(0.15,0,0.05))
   | joint("j_arm", parent="base", child="arm", type="hinge", anchor=(-0.15,0,0.12), axis=(0,1,0))
-clip = rig | animate(name="swing", duration=1, fps=30, loop=false) | actuate("j_arm", from=0, to=TO)
+  | joint("j_tip", parent="arm", child="tip", type="fixed", anchor=(-0.15,0,0.45)) | joint("j_ring", parent="arm", child="ring", type="fixed", anchor=(-0.15,0,0.45))
+  | joint("j_wave", parent="base", child="wave", type="hinge", anchor=(0,0.3,0.12), axis=(1,0,0))
+clip = rig | animate(name="swing", duration=1, fps=30, loop=false) | actuate("j_arm", from=0, to=TO) | actuate("j_wave", from=0, to=20)
 "#;
     let clip_to = |degrees: &str| {
         let mut engine = BoneDryEngine::new_in_memory();
@@ -27,8 +30,13 @@ clip = rig | animate(name="swing", duration=1, fps=30, loop=false) | actuate("j_
                 (tr.positions[k], tr.rotations[k]) = (by.transform_point(tr.positions[k]), by.rot.mul(tr.rotations[k]));
             }
         }
+        clip.link_tracks[rig.link_id("arm").unwrap().0].scales.fill(Vec3::new(1.3, 1.0, 0.8));
         clip.events.push(AnimEvent { time: 0.5, name: "hit".into(), value: None });
         clip.packed_clips.push(clip.clone());
+        // A pack can hold a clip made on a rig with more joints.
+        let mut foreign = clip.joint_tracks[0].clone();
+        foreign.joint_id = JointId(99);
+        clip.packed_clips[0].joint_tracks.push(foreign);
         (rig, clip)
     };
     let far = |a: &Clip, b: &Clip, link: usize| {
@@ -41,19 +49,34 @@ clip = rig | animate(name="swing", duration=1, fps=30, loop=false) | actuate("j_
 
     let (rig, free) = clip_to("40");
     let (same, _) = resolve_clip_collisions(&rig, &free, &CollisionResolveConfig::default());
-    for link in 0..3 {
+    // The ring and the tip always overlap, which no joint can change.
+    for link in 0..rig.links.len() {
         assert!(far(&free, &same, link) < 1e-6, "{} moved with nothing in its way", rig.links[link].name);
     }
 
-    let (rig, blocked) = clip_to("90");
+    let (mut rig, blocked) = clip_to("90");
+    let bones = rig.clone();
+    let id = |name: &str| bones.link_id(name).unwrap().0;
+    let (arm, tip, still) = (id("arm"), id("tip"), [id("base"), id("post"), id("wave")]);
+    rig.equalities.push(EqualityConstraint::Connect {
+        name: "pin".into(), link_a: LinkId(id("base")), anchor_a: Vec3::ZERO, link_b: LinkId(arm), anchor_b: Vec3::ZERO, compliance: 0.0,
+    });
     let (safe, report) = resolve_clip_collisions(&rig, &blocked, &CollisionResolveConfig::default());
-    assert!(report.min_clearance_before_m < 0.0 && report.min_clearance_after_m > 0.0, "{report:?}");
+    assert!(report.frames_modified > 0 && safe.max_loop_residual_m > 0.1, "{report:?}");
     assert_eq!((safe.events.len(), safe.joint_tracks.len(), safe.packed_clips.len()), (1, blocked.joint_tracks.len(), 1));
     for (was, now) in [(&blocked, &safe), (&blocked.packed_clips[0], &safe.packed_clips[0])] {
-        for link in [rig.link_id("base").unwrap().0, rig.link_id("post").unwrap().0] {
+        for link in still {
             assert!(far(was, now, link) < 1e-6, "{} lost its movement", rig.links[link].name);
         }
-        assert!(far(was, now, rig.link_id("arm").unwrap().0) > 0.1, "the arm still goes through the post");
+        assert!(far(was, now, arm) > 0.1, "the arm still goes through the post");
+        for k in 0..now.num_frames() {
+            let reach = |c: &Clip| (c.link_tracks[tip].positions[k] - c.link_tracks[arm].positions[k]).length();
+            assert!((reach(was) - reach(now)).abs() < 1e-6, "the tip came off the arm at frame {k}");
+            let turn = |c: &Clip| c.link_tracks[id("base")].rotations[k].conjugate().mul(c.link_tracks[arm].rotations[k]);
+            let turned = turn(was).angle_between(turn(now));
+            let track = |c: &Clip| c.joint_tracks.iter().find(|t| t.joint_name == "j_arm").unwrap().values[k];
+            assert!(((track(was) - track(now)).abs() - turned).abs() < 1e-6, "the arm's joint track is wrong at frame {k}");
+        }
     }
 }
 

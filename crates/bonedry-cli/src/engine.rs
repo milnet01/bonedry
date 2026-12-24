@@ -537,12 +537,7 @@ impl BoneDryEngine {
                 };
                 if let Some(ref mut c) = final_clip {
                     spread_twist(&rig, c);
-                    if !rig.cloths.is_empty() && c.cloth_tracks.is_empty() {
-                        simulate_cloth_3d(&rig, c, &ClothSim3DConfig::default());
-                    }
-                    if !rig.grooms.is_empty() && c.groom_tracks.is_empty() {
-                        c.groom_tracks = simulate_grooms_3d(&rig, c, &ClothSim3DConfig::default());
-                    }
+                    hang_cloth(&rig, c);
                 }
                 RuntimeVal::ClipBuilder {
                     rig,
@@ -616,12 +611,14 @@ impl BoneDryEngine {
         }
     }
 
-    /// Make `rig` the active 3D rig. The active clip stays only if it moves the bones of this same figure.
+    /// Make `rig` the active 3D rig. The active clip stays only if the bones are the same, resting in the same
+    /// places, as a clip's poses are those of the figure it was made for.
     fn set_rig(&mut self, rig: &RigGraph) {
         let now = &mut self.store.current;
-        let same = now.rig.as_ref().is_some_and(|old| old.name == rig.name);
-        let fits = |c: &Arc<Clip>| c.link_tracks.iter().all(|t| rig.links.get(t.link_id.0).is_some_and(|l| l.name == t.link_name));
-        now.active_clip = now.active_clip.take().filter(|k| same && now.clips.get(k).is_some_and(fits));
+        let bones = |r: &RigGraph| r.links.iter().map(|l| (l.name.clone(), l.rest_world)).collect::<Vec<_>>();
+        if now.rig.as_ref().is_some_and(|old| old.name != rig.name || bones(old) != bones(rig)) {
+            now.active_clip = None;
+        }
         now.active_domain = SceneDomain::D3;
         now.rig = Some(Arc::new(rig.clone()));
     }
@@ -629,9 +626,10 @@ impl BoneDryEngine {
     /// `set_rig` for a 2D rig.
     fn set_rig_2d(&mut self, rig: &Rig2D) {
         let now = &mut self.store.current;
-        let same = now.rig_2d.as_ref().is_some_and(|old| old.name == rig.name);
-        let fits = |c: &Arc<Clip2D>| c.link_tracks.iter().all(|t| rig.links.get(t.link_id.0).is_some_and(|l| l.name == t.link_name));
-        now.active_clip_2d = now.active_clip_2d.take().filter(|k| same && now.clips_2d.get(k).is_some_and(fits));
+        let bones = |r: &Rig2D| r.links.iter().map(|l| (l.name.clone(), l.rest_world)).collect::<Vec<_>>();
+        if now.rig_2d.as_ref().is_some_and(|old| old.name != rig.name || bones(old) != bones(rig)) {
+            now.active_clip_2d = None;
+        }
         now.active_domain = SceneDomain::D2;
         now.rig_2d = Some(Arc::new(rig.clone()));
     }
@@ -2872,6 +2870,17 @@ fn check_cloth(val: &RuntimeVal) -> Result<(), String> {
         return Ok(());
     }
     Err(format!("{points} cloth and hair points over {frames:.0} frames: the limit is {MAX_CLOTH_POINTS} in all"))
+}
+
+/// Simulate the garments and hair of a clip, and of the clips packed in it, that have no movement yet.
+fn hang_cloth(rig: &RigGraph, clip: &mut Clip) {
+    if !rig.cloths.is_empty() && clip.cloth_tracks.is_empty() {
+        simulate_cloth_3d(rig, clip, &ClothSim3DConfig::default());
+    }
+    if !rig.grooms.is_empty() && clip.groom_tracks.is_empty() {
+        clip.groom_tracks = simulate_grooms_3d(rig, clip, &ClothSim3DConfig::default());
+    }
+    clip.packed_clips.iter_mut().for_each(|c| hang_cloth(rig, c));
 }
 
 fn expect_rig(val: RuntimeVal, op: &str) -> Result<RigGraph, String> {
