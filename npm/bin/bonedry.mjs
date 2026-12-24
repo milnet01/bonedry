@@ -7,21 +7,18 @@ const PKG_VERSION = JSON.parse(
   fs.readFileSync(new URL("../package.json", import.meta.url), "utf8")
 ).version;
 
-// A reader that stops early (`bonedry ... | head`) has what it wanted. Any other failed
-// write means the result did not arrive.
+// A reader that stops early (`bonedry ... | head`) has what it wanted, and the other pipe goes on. Any other
+// failed write means the result did not arrive.
 for (const stream of [process.stdout, process.stderr]) {
   stream.on("error", (e) => {
-    if (e.code === "EPIPE") process.exit(result);
+    if (e.code === "EPIPE") return;
     if (stream !== process.stderr) console.error(`error: could not write the output: ${e.message}`);
     process.exit(3);
   });
 }
 
-let result = 0;
-
 /** Ends the command once everything written has been handed over: a pipe takes it in pieces. */
 async function finish(code) {
-  result = code;
   for (const stream of [process.stdout, process.stderr]) {
     await new Promise((done) => stream.write("", done));
   }

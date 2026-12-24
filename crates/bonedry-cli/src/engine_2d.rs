@@ -159,6 +159,8 @@ pub(crate) fn hang_cloth_2d(rig: &Rig2D, clip: &mut Clip2D) {
 /// Move the garments of a clip, and of the clips packed in it, by `cfg` from now on.
 pub(crate) fn blow_2d(rig: &Rig2D, clip: &mut Clip2D, cfg: &ClothSim2DConfig) {
     clip.cloth_sim = Some(cfg.clone());
+    // It moves them at every frame, also where stepped() or hitstop() before it held them.
+    clip.holds.clear();
     clip.cloth_tracks.clear();
     hang_cloth_2d(rig, clip);
     clip.packed_clips.iter_mut().for_each(|c| blow_2d(rig, c, cfg));

@@ -13,7 +13,7 @@ use crate::d2::raster2d::{
 };
 use crate::png::encode_rgb_png;
 use bonedry_core::d2::angle_diff;
-use bonedry_core::{Clip2D, LintReport, Rig2D, Vec2};
+use bonedry_core::{Clip2D, Joint2D, LintReport, Rig2D, Transform2D, Vec2};
 
 fn put_px(buf: &mut [u8], w: usize, h: usize, x: i32, y: i32, c: [u8; 3]) {
     if x >= 0 && y >= 0 && (x as usize) < w && (y as usize) < h {
@@ -150,6 +150,12 @@ fn draw_text(buf: &mut [u8], w: usize, h: usize, x0: usize, y0: usize, text: &st
     }
 }
 
+/// How far a joint is turned from rest, in radians; the same on a mirrored figure.
+fn joint_turn_2d(rig: &Rig2D, j: &Joint2D, poses: &[Transform2D]) -> f64 {
+    let (parent, child) = (&poses[j.parent.0], &poses[j.child.0]);
+    angle_diff(j.rest_rel_angle, j.side(rig, parent) * (child.rot.angle() - parent.rot.angle()))
+}
+
 /// Render a 1600×1120 2D telemetry PNG combining 8 orthographic SSAA frames and 3 live trajectory plots.
 #[must_use]
 pub fn render_telemetry_sheet_2d_png(
@@ -264,9 +270,7 @@ pub fn render_telemetry_sheet_2d_png(
             let tip = poses[ee_lid.0].transform_point(ee_tip_local);
             ee_pts.push(tip);
             for (ji, j) in rig.joints.iter().enumerate() {
-                let (parent, child) = (&poses[j.parent.0], &poses[j.child.0]);
-                let rel = angle_diff(j.rest_rel_angle, j.side(rig, parent) * (child.rot.angle() - parent.rot.angle()));
-                joint_series[ji].push(rel.to_degrees());
+                joint_series[ji].push(joint_turn_2d(rig, j, &poses).to_degrees());
             }
         }
         for fi in 0..n_frames {
@@ -425,4 +429,28 @@ pub fn render_telemetry_sheet_2d_png(
     draw_text(&mut rgb, total_w, total_h, sx0, cy0 + card_h - 18, &spd_info, [110, 218, 138], 1);
 
     encode_rgb_png(total_w as u32, total_h as u32, &rgb)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bonedry_core::Rot2;
+    use std::f64::consts::PI;
+
+    #[test]
+    fn a_mirrored_joint_is_turned_as_far_as_before() {
+        let mut rig = Rig2D::new("arm");
+        let upper = rig.add_bone_world("upper", None, Vec2::ZERO, Vec2::new(0.0, 0.3), 0, None);
+        rig.add_bone_world("lower", Some(upper), Vec2::new(0.0, 0.3), Vec2::new(0.2, 0.5), 0, None);
+        let mut poses: Vec<Transform2D> = rig.links.iter().map(|l| l.rest_world).collect();
+        poses[1].rot = Rot2::from_angle(poses[1].rot.angle() + 0.4);
+        let mirrored: Vec<Transform2D> = poses
+            .iter()
+            .map(|p| Transform2D { pos: Vec2::new(-p.pos.x, p.pos.y), rot: Rot2::from_angle(PI - p.rot.angle()), scale: Vec2::new(1.0, -1.0), ..*p })
+            .collect();
+        for poses in [&poses, &mirrored] {
+            let turn = joint_turn_2d(&rig, &rig.joints[0], poses);
+            assert!((turn - 0.4).abs() < 1e-9, "turned by {turn}");
+        }
+    }
 }

@@ -68,12 +68,16 @@ Angles in `BoneDry-Pipe` are specified in **degrees** (matching `forma`); length
 ```text
 units("m")                                  // "m" (default) or "mm"
 
-// 1. Assembly Sources (multi-part Forma .glb or inline watertight parts)
-asm = load("robot_arm.glb")                 // loads named parts from Forma .glb
+// 1. Assembly Sources (inline watertight parts, or the named parts of a multi-part Forma .glb
+//    with load("robot_arm.glb"))
 asm = assembly()
   | part_box("base", size=(0.3,0.3,0.1), at=(0,0,0.05), color=(0.35,0.4,0.46))
-  | part_cyl("link1", r=0.04, h=0.4, axis=z, at=(0,0,0.30))
-  | part_gear("g1", teeth=24, module=0.008, thickness=0.02, at=(0,0,0.15))
+  | part_cyl("upper", r=0.04, h=0.35, axis="z", at=(0,0,0.275))
+  | part_cyl("forearm", r=0.03, h=0.3, axis="z", at=(0,0,0.60))
+  | part_box("hand", size=(0.06,0.06,0.04), at=(0,0,0.77))
+  | part_box("carriage", size=(0.06,0.06,0.04), at=(0.2,0,0.12))
+  | part_gear("g1", teeth=24, module=0.004, thickness=0.02, at=(-0.2,0,0.05))
+  | part_gear("g2", teeth=12, module=0.004, thickness=0.02, at=(-0.2,0.074,0.05))
 
 // 2. Rigging, Joints & Closed-Loop Constraints (MJCF-Superset)
 rig = asm
@@ -83,26 +87,32 @@ rig = asm
   | joint("elbow", parent="upper", child="forearm", type="hinge",
           anchor=(0,0,0.45), axis=(0,1,0), range=(0, 145))
   | joint("slide", parent="base", child="carriage", type="slider",
-          anchor=(0,0,0.10), axis=(1,0,0), range=(0.0, 0.25))
+          anchor=(0.2,0,0.12), axis=(1,0,0), range=(0.0, 0.25))
   | joint("wrist_ball", parent="forearm", child="hand", type="ball",
           anchor=(0,0,0.75), swing=60, twist=(-45, 45))
-  | loop_connect("pin_c", a="coupler", anchor_a=(0.3,0,0), b="rocker", anchor_b=(0,0,0.25))
-  | piston("hyd", base="base", base_anchor=(0.15,0,0.05),
-           target="upper", target_anchor=(0,0,0.25), stroke=(0.12, 0.38))
+  | joint("g1_hinge", parent="base", child="g1", axis=(0,0,1))
+  | joint("g2_hinge", parent="base", child="g2", axis=(0,0,1))
   | gear_couple("drive", master="g1_hinge", slave="g2_hinge", ratio=-2.0)
-  | tendon("cable", via=["base:(0,0,0.1)", "upper:(0,0,0.3)"], stiffness=500)
-  | contact_exclude("upper", "base")        // adjacent joints auto-excluded
+  // A ring of links or a hydraulic cylinder closes a loop:
+  //   loop_connect("pin_c", a="coupler", anchor_a=(0.3,0,0), b="rocker", anchor_b=(0,0,0.25))
+  //   piston("hyd", base="base", base_anchor=(0.15,0,0.05), target="upper", target_anchor=(0,0,0.1), stroke=(0.12, 0.38))
+  | tendon("cable", via=[("base", (0,0,0.05)), ("upper", (0,0,0.1))], stiffness=500)
+  | contact_exclude("base", "upper")        // adjacent joints auto-excluded
   | auto_inertia(density=2700)              // Blow & Binstock exact mass/CoM/inertia
 
 // 3. Procedural Motion, IK & Exact Springs
-clip = animate(rig, duration=2.4, fps=60, loop=true)
-  | actuate("shoulder", from=-45, to=45, ease="cubic", cyclic=true)
-  | ik_track("forearm:(0,0,0.3)", path=[(0.35,0,0.2), (0.2,0.2,0.45), (0.35,0,0.2)],
+clip = rig
+  | animate(name="work", duration=2.4, fps=60, loop=true)
+  | ik_track("forearm", tip=(0,0,0.15), path=[(0.35,0,0.4), (0.3,0,0.55), (0.35,0,0.4)],
              solver="sdls", posture_weight=0.05)
-  | explode(axis="auto", factor=1.8, ease="smoothstep")
-  | turntable(turns=1, axis=z)
+  | actuate("g1_hinge", from=0, to=360, continuous=true)
   | smooth(halflife=0.06)    // Holden exact R3 & SO(3) spring
   | lint(swept_collision=true, ldlj=true, loop_closure=true)
+
+view = rig
+  | animate(name="view", duration=4, fps=30)
+  | explode(axis="auto", factor=1.8, ease="smoothstep")
+  | turntable(turns=1, axis="z")
 
 // 4. Single-Turn Export (dispatched via core + addon ExportRegistry)
 export(rig, clip, out=["strip_8f.png", "arm.glb", "arm.mjcf", "arm.urdf"])

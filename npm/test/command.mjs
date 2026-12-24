@@ -46,6 +46,7 @@ const big = 'tree_rig("oak", res=48) | animate(name="sway", duration=20.0, fps=6
   });
   assert.equal(code, 0, err);
   assert.ok(!err.includes("EPIPE"), err);
+  assert.ok(err.includes('"links"'), "the summary still goes to stderr");
   console.log("ok   a reader that stops early is no error");
 }
 
@@ -58,4 +59,16 @@ const big = 'tree_rig("oak", res=48) | animate(name="sway", duration=20.0, fps=6
   console.log("ok   a failure nobody reads is still a failure");
 }
 
-console.log("bonedry command test PASS (3 cases)");
+{
+  // Nobody reads the summary: the model must still arrive whole.
+  const child = spawn(process.execPath, [CLI, "eval", "--out", "-", "-e", big], { stdio: ["ignore", "pipe", "pipe"] });
+  child.stderr.destroy();
+  const out = slowly(child.stdout);
+  const code = await new Promise((resolve) => child.on("close", resolve));
+  const glb = Buffer.concat(out);
+  assert.equal(code, 0);
+  assert.equal(glb.length, glb.readUInt32LE(8), "the model was cut short");
+  console.log("ok   closing one pipe leaves the other whole");
+}
+
+console.log("bonedry command test PASS (4 cases)");

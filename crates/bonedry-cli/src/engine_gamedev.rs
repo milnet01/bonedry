@@ -658,6 +658,8 @@ pub(crate) fn clip_of<'a>(m: &'a Moving, op: &str) -> Result<(&'a Box<RigGraph>,
 /// Move the garments and hair of a clip, and of the clips packed in it, by `cfg` from now on.
 fn blow(rig: &RigGraph, clip: &mut Clip, cfg: &ClothSim3DConfig) {
     clip.cloth_sim = Some(cfg.clone());
+    // It moves them at every frame, also where stepped() or hitstop() before it held them.
+    clip.holds.clear();
     clip.cloth_tracks.clear();
     clip.groom_tracks.clear();
     hang_cloth(rig, clip);

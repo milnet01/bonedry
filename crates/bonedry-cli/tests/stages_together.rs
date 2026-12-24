@@ -373,6 +373,8 @@ fn a_cape_holds_with_the_body_after_a_later_pose_stage() {
     for (k, step) in cape_steps(&rig, &c).iter().enumerate().filter(|(k, _)| (k + 1) % 3 != 0).take_while(|(k, _)| k + 2 < c.num_frames()) {
         assert!(*step < 1e-6, "between frames {k} and {} the cape moves {step:.4} m while the body holds", k + 1);
     }
+    let (rig, c) = of("stepped(10) | cloth_sim(wind=(3,0,0))");
+    assert!(cape_steps(&rig, &c)[0] > 2e-3, "a cloth_sim() after the hold moves the cape at every frame");
     let (rig, c) = of("hitstop(0.2, frames=5, shake=0) | look_at((2, 1, 1.2))");
     let hit = c.times.partition_point(|&t| t < 0.2);
     for (k, step) in cape_steps(&rig, &c).iter().enumerate().skip(hit).take(3) {
@@ -416,4 +418,14 @@ fn the_wind_reaches_every_clip_of_a_pack() {
     assert!(soft_gap(&pack, &pack.packed_clips[0]) < 1e-9);
     let pack = flat(&format!("{HERO_2D}a = {WALK_2D}\nc = {WALK_2D} | pack_clips([\"a\"]) | cloth_sim(wind=(-4,0))\n")).1;
     assert!(soft_gap_2d(&pack, &pack.packed_clips[0]) < 1e-9);
+}
+
+/// What hangs loose on a mirrored figure falls the mirrored way.
+#[test]
+fn a_loose_chain_on_a_mirrored_figure_swings_the_mirrored_way() {
+    let rig = "r = skeleton_2d(\"m\") | bone(\"body\", head=(0,0), tail=(0,0.4)) | bone(\"tail\", parent=\"body\", head=(0,0.3), tail=(0.3,0.3)) | bone(\"tip\", parent=\"tail\", head=(0.3,0.3), tail=(0.5,0.35))\n";
+    let of = |stages: &str| flat(&format!("{rig}c = r | animate(name=\"c\", duration=1, fps=20, loop=true) | actuate(\"j_tail\", to=60) | {stages}\n")).1;
+    let (before, after) = (of("secondary_chain(bones=[\"tail\", \"tip\"]) | mirror_clip()"), of("mirror_clip() | secondary_chain(bones=[\"tail\", \"tip\"])"));
+    let gap = apart_2d(&before, &after);
+    assert!(gap < 0.01, "a bone is {gap:.3} m from its mirrored place");
 }
