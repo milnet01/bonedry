@@ -15,6 +15,7 @@
 //! The initial weights are the first candidate. Output weights are dense; callers prune to
 //! glTF top-4.
 
+use crate::cor::{seam_twins, seamless_faces};
 use crate::skin_metrics::{dense_weights, unique_edges, SkinSkeleton, SplitMix64};
 use bonedry_core::{Quat, RigGraph, SkinnedMesh, Transform, Vec3};
 use serde::{Deserialize, Serialize};
@@ -106,17 +107,21 @@ pub struct PisProblem {
     ibm: Vec<Transform>,
     /// Mesh-local rest vertices (the space `inverse_bind_transforms` map from).
     verts: Vec<Vec3>,
+    /// The other side of a seam has no edges and copies its twin.
     edges: Vec<[usize; 2]>,
+    twins: Vec<usize>,
     w0: Vec<Vec<f64>>,
 }
 
 impl PisProblem {
     pub fn new(rig: &RigGraph, skinned: &SkinnedMesh) -> Self {
+        let twins = seam_twins(skinned);
         Self {
             skel: SkinSkeleton::new(rig, skinned),
             ibm: skinned.inverse_bind_transforms.clone(),
             verts: skinned.mesh.positions.clone(),
-            edges: unique_edges(&skinned.mesh.indices),
+            edges: unique_edges(&seamless_faces(skinned, &twins)),
+            twins,
             w0: dense_weights(skinned),
         }
     }
@@ -266,6 +271,11 @@ impl PisProblem {
                     m[v][j] = b1 * m[v][j] + (1.0 - b1) * gj;
                     s2[v][j] = b2 * s2[v][j] + (1.0 - b2) * gj * gj;
                     logits[v][j] -= cfg.lr * (m[v][j] / c1) / ((s2[v][j] / c2).sqrt() + eps);
+                }
+            }
+            for v in 0..nv {
+                if self.twins[v] != v {
+                    logits[v] = logits[self.twins[v]].clone();
                 }
             }
             w = softmax_rows(&logits);

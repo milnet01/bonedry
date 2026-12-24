@@ -13,7 +13,7 @@
 //! ratios inside `motion_band`) and fragility, ARAP energy and area distortion all drop.
 //! Otherwise the original weights are returned untouched.
 
-use crate::cor::compute_cor_centers;
+use crate::cor::{compute_cor_centers, seam_twins, seamless_faces};
 use crate::pis::{PisConfig, PisProblem};
 use crate::skin_metrics::{
     dense_weights, motion_preservation, percent_reduction, skin_quality, unique_edges,
@@ -262,10 +262,17 @@ pub fn refine_skin(rig: &RigGraph, skinned: &SkinnedMesh, cfg: &RefineConfig) ->
 }
 
 fn vertex_neighbours(skinned: &SkinnedMesh) -> Vec<Vec<usize>> {
+    let twins = seam_twins(skinned);
     let mut nb = vec![Vec::new(); skinned.mesh.positions.len()];
-    for [i, j] in unique_edges(&skinned.mesh.indices) {
+    for [i, j] in unique_edges(&seamless_faces(skinned, &twins)) {
         nb[i].push(j);
         nb[j].push(i);
+    }
+    // The other side of a seam has the same neighbours.
+    for v in 0..nb.len() {
+        if twins[v] != v {
+            nb[v] = nb[twins[v]].clone();
+        }
     }
     nb
 }

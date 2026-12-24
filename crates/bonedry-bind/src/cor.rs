@@ -1,5 +1,5 @@
 use bonedry_core::{DeformMode, Quat, SkinnedMesh, Transform, Vec3};
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, VecDeque};
 
 const COR_SIGMA_SQ: f64 = 0.1 * 0.1;
 
@@ -47,6 +47,55 @@ pub fn weight_similarity(
     sum
 }
 
+/// Meshes with more triangles than this share centres of rotation between vertices of nearly equal weights.
+const SHARE_CENTERS_ABOVE: usize = 24_000;
+
+/// For each vertex, a number that is the same all over its connected piece of the mesh.
+fn mesh_pieces(n_verts: usize, faces: &[[u32; 3]]) -> Vec<usize> {
+    fn top(up: &mut [usize], mut v: usize) -> usize {
+        while up[v] != v {
+            up[v] = up[up[v]];
+            v = up[v];
+        }
+        v
+    }
+    let mut up: Vec<usize> = (0..n_verts).collect();
+    for &[a, b, c] in faces {
+        for next in [b, c] {
+            let (x, y) = (top(&mut up, a as usize), top(&mut up, next as usize));
+            up[x.max(y)] = x.min(y);
+        }
+    }
+    (0..n_verts).map(|v| top(&mut up, v)).collect()
+}
+
+/// For each vertex the first one that is at its place with its weights: the two sides of a UV or normal seam are one
+/// point of the skin. Vertices at one place with different weights stay apart.
+pub fn seam_twins(skinned: &SkinnedMesh) -> Vec<usize> {
+    let mut first = HashMap::new();
+    let positions = &skinned.mesh.positions;
+    (0..positions.len())
+        .map(|v| {
+            // Adding zero makes the two zeros one.
+            let p = positions[v];
+            let place = [p.x, p.y, p.z].map(|c| (c + 0.0).to_bits());
+            let mut held: Vec<(u16, u32)> = skinned.joints[v]
+                .iter()
+                .zip(&skinned.weights[v])
+                .filter(|(_, w)| **w > 0.0)
+                .map(|(&j, w)| (j, w.to_bits()))
+                .collect();
+            held.sort_unstable();
+            *first.entry((place, held)).or_insert(v)
+        })
+        .collect()
+}
+
+/// The faces of `skinned` with each vertex replaced by its [`seam_twins`] one.
+pub fn seamless_faces(skinned: &SkinnedMesh, twins: &[usize]) -> Vec<[u32; 3]> {
+    skinned.mesh.indices.iter().map(|f| f.map(|i| twins[i as usize] as u32)).collect()
+}
+
 /// Precompute Le & Hodgins (SIGGRAPH 2016) area-weighted optimal Centers of Rotation `p_i*`
 /// once at bind time, accelerated via weight-pair seeding + triangle-adjacency BFS.
 pub fn compute_cor_centers(skinned: &SkinnedMesh) -> Vec<Vec3> {
@@ -65,8 +114,10 @@ pub fn compute_cor_centers(skinned: &SkinnedMesh) -> Vec<Vec3> {
 
     // Vertex -> incident triangles & triangle -> adjacent triangles for fast local BFS
     let mut vert_tris: Vec<Vec<usize>> = vec![Vec::new(); n_verts];
+    let twins = seam_twins(skinned);
+    let faces = seamless_faces(skinned, &twins);
 
-    for (ti, &[i0, i1, i2]) in mesh.indices.iter().enumerate() {
+    for (ti, &[i0, i1, i2]) in faces.iter().enumerate() {
         let a = mesh.positions[i0 as usize];
         let b = mesh.positions[i1 as usize];
         let c = mesh.positions[i2 as usize];
@@ -112,7 +163,7 @@ pub fn compute_cor_centers(skinned: &SkinnedMesh) -> Vec<Vec3> {
 
     // Build triangle adjacency list via shared edges
     let mut edge_to_tris: HashMap<(u32, u32), Vec<usize>> = HashMap::with_capacity(n_tris * 3);
-    for (ti, &[a, b, c]) in mesh.indices.iter().enumerate() {
+    for (ti, &[a, b, c]) in faces.iter().enumerate() {
         for (u, v) in [(a, b), (b, c), (c, a)] {
             let key = if u < v { (u, v) } else { (v, u) };
             edge_to_tris.entry(key).or_default().push(ti);
@@ -129,9 +180,16 @@ pub fn compute_cor_centers(skinned: &SkinnedMesh) -> Vec<Vec3> {
         }
     }
 
+    // On a large mesh, vertices of one piece whose weights agree to 1/256 share a centre; it moves about a millimetre
+    // over that much weight, and searching for each would take minutes.
+    let share = n_tris > SHARE_CENTERS_ABOVE;
+    let piece = if share { mesh_pieces(n_verts, &faces) } else { Vec::new() };
+    let mut shared: HashMap<(usize, Vec<(u16, u8)>), usize> = HashMap::new();
+
     // 2. Per-vertex area-weighted CoR center via similarity-pruned BFS
-    let mut centers = Vec::with_capacity(n_verts);
-    let mut visited = HashSet::new();
+    let mut centers: Vec<Vec3> = Vec::with_capacity(n_verts);
+    // The last vertex whose search came past each triangle.
+    let mut visited = vec![usize::MAX; n_tris];
     let mut queue = VecDeque::new();
 
     for vi in 0..n_verts {
@@ -142,11 +200,24 @@ pub fn compute_cor_centers(skinned: &SkinnedMesh) -> Vec<Vec3> {
             centers.push(mesh.positions[vi]);
             continue;
         }
+        if twins[vi] < vi {
+            centers.push(centers[twins[vi]]);
+            continue;
+        }
+        if share {
+            let mut near: Vec<(u16, u8)> =
+                jp.iter().zip(wp).map(|(&j, w)| (j, (w * 256.0).round() as u8)).filter(|&(_, w)| w > 0).collect();
+            near.sort_unstable();
+            let first = *shared.entry((piece[vi], near)).or_insert(vi);
+            if first < vi {
+                centers.push(centers[first]);
+                continue;
+            }
+        }
 
-        visited.clear();
         queue.clear();
         for &seed_t in &vert_tris[vi] {
-            if visited.insert(seed_t) {
+            if std::mem::replace(&mut visited[seed_t], vi) != vi {
                 queue.push_back(seed_t);
             }
         }
@@ -161,9 +232,9 @@ pub fn compute_cor_centers(skinned: &SkinnedMesh) -> Vec<Vec3> {
                 num += tri_centroids[ti] * w_tri;
                 den += w_tri;
                 // Expand neighbors while similarity remains significant (Le & Hodgins pruning)
-                if sim > 1e-4 && visited.len() < 256 {
+                if sim > 1e-4 {
                     for &nb in &tri_adj[ti] {
-                        if visited.insert(nb) {
+                        if std::mem::replace(&mut visited[nb], vi) != vi {
                             queue.push_back(nb);
                         }
                     }
