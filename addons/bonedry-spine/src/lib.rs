@@ -6,7 +6,7 @@
 
 use bonedry_core::d2::angle_diff;
 use bonedry_core::{
-    AddonManifest, BoneDryAddon, Clip2D, ExportArtifact, ExportContext, ExportContext2D,
+    AddonManifest, BoneDryAddon, Clip2D, DrawItem2D, ExportArtifact, ExportContext, ExportContext2D,
     ExporterAddon, LinkId, Rig2D, Transform2D,
 };
 use serde_json::{json, Map, Value};
@@ -18,6 +18,16 @@ fn rgba_hex_spine(c: [f32; 4]) -> String {
     let b = (c[2].clamp(0.0, 1.0) * 255.0).round() as u8;
     let a = (c[3].clamp(0.0, 1.0) * 255.0).round() as u8;
     format!("{r:02x}{g:02x}{b:02x}{a:02x}")
+}
+
+/// The name of the slot that shows `item`.
+fn slot_name(rig: &Rig2D, item: DrawItem2D) -> String {
+    match item {
+        DrawItem2D::Link(l) => format!("slot_{}", rig.links[l.0].name),
+        DrawItem2D::Skinned(k) => format!("slot_{}", rig.skinned_meshes[k].name),
+        DrawItem2D::Cloth(k) => format!("slot_cloth_{}", rig.cloths[k].name),
+        DrawItem2D::Prop(k) => format!("slot_prop_{}", rig.equipped_props[k].name),
+    }
 }
 
 /// Emit a Spine 4.2 JSON document for `rig` and optional `clip`.
@@ -100,21 +110,33 @@ pub fn emit_spine_json(rig: &Rig2D, clip: Option<&Clip2D>) -> Result<Vec<u8>, St
         bones_json.push(Value::Object(obj));
     }
 
-    // 2. Slots sorted back-to-front by z_order
-    let draw_order = rig.draw_order_links();
-    let mut slots_json = Vec::new();
+    // 2. Slots, back to front; what has no shape has no slot
+    let mut items = rig.draw_items(&rig.draw_order_links());
+    items.retain(|i| !matches!(i, DrawItem2D::Link(l) if rig.links[l.0].mesh.is_none()));
+    let slots_json: Vec<Value> = items
+        .iter()
+        .map(|&item| {
+            let root = &rig.links[rig.root.0].name;
+            let (bone, color, attachment) = match item {
+                DrawItem2D::Link(l) => {
+                    let link = &rig.links[l.0];
+                    (&link.name, link.mesh.as_ref().map_or([1.0; 4], |m| m.style.fill), &link.name)
+                }
+                DrawItem2D::Skinned(k) => (root, rig.skinned_meshes[k].mesh.style.fill, &rig.skinned_meshes[k].name),
+                DrawItem2D::Cloth(k) => (root, rig.cloths[k].color, &rig.cloths[k].name),
+                DrawItem2D::Prop(k) => {
+                    let p = &rig.equipped_props[k];
+                    (&rig.links[p.parent.0].name, p.mesh.style.fill, &p.name)
+                }
+            };
+            json!({ "name": slot_name(rig, item), "bone": bone, "color": rgba_hex_spine(color), "attachment": attachment })
+        })
+        .collect();
     let mut default_attachments = Map::new();
 
-    for &lid in &draw_order {
-        let link = &rig.links[lid.0];
+    for link in &rig.links {
         let Some(ref mesh) = link.mesh else { continue };
-        let slot_name = format!("slot_{}", link.name);
-        slots_json.push(json!({
-            "name": slot_name,
-            "bone": link.name,
-            "color": rgba_hex_spine(mesh.style.fill),
-            "attachment": link.name,
-        }));
+        let slot_name = slot_name(rig, DrawItem2D::Link(link.id));
 
         let vertices: Vec<f64> = mesh
             .positions
@@ -138,16 +160,25 @@ pub fn emit_spine_json(rig: &Rig2D, clip: Option<&Clip2D>) -> Result<Vec<u8>, St
         default_attachments.insert(slot_name, Value::Object(att_map));
     }
 
+    // What the figure holds, on the bone that holds it
+    for (k, prop) in rig.equipped_props.iter().enumerate() {
+        let held = Transform2D::from_pos_angle(prop.local_offset, prop.local_angle);
+        let vertices: Vec<f64> = prop
+            .mesh
+            .positions
+            .iter()
+            .map(|&p| held.transform_point(p) * ppu)
+            .flat_map(|p| [(p.x * 100.0).round() / 100.0, (p.y * 100.0).round() / 100.0])
+            .collect();
+        let uvs: Vec<f32> = prop.mesh.uvs.iter().flat_map(|uv| [uv[0], 1.0 - uv[1]]).collect();
+        let triangles: Vec<u32> = prop.mesh.indices.iter().flat_map(|t| [t[0], t[1], t[2]]).collect();
+        let shape = json!({ "type": "mesh", "uvs": uvs, "triangles": triangles, "vertices": vertices, "hull": prop.mesh.outline.len() });
+        default_attachments.insert(slot_name(rig, DrawItem2D::Prop(k)), json!({ prop.name.as_str(): shape }));
+    }
+
     // Skinned meshes exported as Spine weighted mesh attachments
-    for sm in &rig.skinned_meshes {
-        let slot_name = format!("slot_{}", sm.name);
-        let root_name = rig.links[rig.root.0].name.clone();
-        slots_json.push(json!({
-            "name": slot_name,
-            "bone": root_name,
-            "color": rgba_hex_spine(sm.mesh.style.fill),
-            "attachment": sm.name,
-        }));
+    for (k, sm) in rig.skinned_meshes.iter().enumerate() {
+        let slot_name = slot_name(rig, DrawItem2D::Skinned(k));
 
         let mut bone_idx_lookup: HashMap<LinkId, usize> = HashMap::new();
         for (idx, &lid) in bone_order.iter().enumerate() {
@@ -190,21 +221,9 @@ pub fn emit_spine_json(rig: &Rig2D, clip: Option<&Clip2D>) -> Result<Vec<u8>, St
     }
 
     // 2D XPBD Cloth garments exported as Spine mesh attachments (with native `deform` timelines below)
-    let root_name_slots = rig.links[rig.root.0].name.clone();
     let root_rest_inv = rig.links[rig.root.0].rest_world.inverse();
-    for cloth in &rig.cloths {
-        let slot_name = format!("slot_cloth_{}", cloth.name);
-        let slot_entry = json!({
-            "name": slot_name,
-            "bone": root_name_slots,
-            "color": rgba_hex_spine(cloth.color),
-            "attachment": cloth.name,
-        });
-        if cloth.z_order < 0 {
-            slots_json.insert(0, slot_entry);
-        } else {
-            slots_json.push(slot_entry);
-        }
+    for (k, cloth) in rig.cloths.iter().enumerate() {
+        let slot_name = slot_name(rig, DrawItem2D::Cloth(k));
         let vertices: Vec<f64> = cloth
             .rest_positions
             .iter()
@@ -424,7 +443,7 @@ pub fn emit_spine_json(rig: &Rig2D, clip: Option<&Clip2D>) -> Result<Vec<u8>, St
         // Native Spine 4.2 `deform` timelines for 2D XPBD cloth garments
         if !rig.cloths.is_empty() && !c.cloth_tracks.is_empty() {
             let mut slot_deforms = Map::new();
-            for cloth in &rig.cloths {
+            for (k, cloth) in rig.cloths.iter().enumerate() {
                 let Some(ct) = c.cloth_tracks.iter().find(|t| t.garment_name == cloth.name) else {
                     continue;
                 };
@@ -445,7 +464,7 @@ pub fn emit_spine_json(rig: &Rig2D, clip: Option<&Clip2D>) -> Result<Vec<u8>, St
                 }
                 let mut att_deform = Map::new();
                 att_deform.insert(cloth.name.clone(), json!({ "deform": deform_keys }));
-                slot_deforms.insert(format!("slot_cloth_{}", cloth.name), Value::Object(att_deform));
+                slot_deforms.insert(slot_name(rig, DrawItem2D::Cloth(k)), Value::Object(att_deform));
             }
             if !slot_deforms.is_empty() {
                 let mut skins_deform = Map::new();
@@ -454,27 +473,24 @@ pub fn emit_spine_json(rig: &Rig2D, clip: Option<&Clip2D>) -> Result<Vec<u8>, St
             }
         }
         if !c.draw_order_events.is_empty() {
-            let base_slots: Vec<LinkId> = draw_order
+            let do_keys: Vec<Value> = c
+                .draw_order_events
                 .iter()
-                .copied()
-                .filter(|&id| rig.links[id.0].mesh.is_some())
+                .map(|ev| {
+                    let mut now = rig.draw_items(&c.draw_order_at(rig, ev.time));
+                    now.retain(|i| items.contains(i));
+                    // Spine reads the slots in the order of the `slots` list, and never goes back.
+                    let offsets: Vec<Value> = items
+                        .iter()
+                        .enumerate()
+                        .filter_map(|(old, item)| {
+                            let new = now.iter().position(|i| i == item)?;
+                            (new != old).then(|| json!({ "slot": slot_name(rig, *item), "offset": new as i64 - old as i64 }))
+                        })
+                        .collect();
+                    json!({ "time": ev.time, "offsets": offsets })
+                })
                 .collect();
-            let mut do_keys = Vec::new();
-            for ev in &c.draw_order_events {
-                let mut offsets = Vec::new();
-                for (new_pos, &lid) in ev.order.iter().enumerate() {
-                    if let Some(old_pos) = base_slots.iter().position(|&b| b == lid) {
-                        let off = new_pos as isize - old_pos as isize;
-                        if off != 0 {
-                            offsets.push(json!({
-                                "slot": format!("slot_{}", rig.links[lid.0].name),
-                                "offset": off,
-                            }));
-                        }
-                    }
-                }
-                do_keys.push(json!({ "time": ev.time, "offsets": offsets }));
-            }
             anim_obj.insert("drawOrder".into(), Value::Array(do_keys));
         }
         animations.insert(c.name.clone(), Value::Object(anim_obj));

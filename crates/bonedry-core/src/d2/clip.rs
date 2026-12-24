@@ -234,19 +234,21 @@ impl Clip2D {
         )
     }
 
-    /// Active draw order at time `t` (falls back to rig static `z_order`).
+    /// The links from back to front at time `t`: the `z_order` of the rig, with the links that the last
+    /// change names in each other's places, in the order it names them.
     #[must_use]
     pub fn draw_order_at(&self, rig: &Rig2D, t: f64) -> Vec<LinkId> {
-        let mut active: Option<&[LinkId]> = None;
-        for ev in &self.draw_order_events {
-            if ev.time <= t + 1e-9 {
-                active = Some(&ev.order);
+        let mut order = rig.draw_order_links();
+        if let Some(ev) = self.draw_order_events.iter().rfind(|ev| ev.time <= t + 1e-9) {
+            let mut named = ev.order.clone();
+            let mut seen = std::collections::HashSet::new();
+            named.retain(|&l| l.0 < rig.links.len() && seen.insert(l));
+            let mut next = named.into_iter();
+            for place in order.iter_mut().filter(|l| seen.contains(l)) {
+                *place = next.next().unwrap_or(*place);
             }
         }
-        match active {
-            Some(order) if !order.is_empty() => order.to_vec(),
-            _ => rig.draw_order_links(),
-        }
+        order
     }
 
     #[must_use]

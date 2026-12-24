@@ -602,6 +602,20 @@ pub fn emit_godot2d_tscn(rig: &Rig2D, clip: Option<&Clip2D>) -> String {
         let _ = writeln!(out, "rotation = {:.5}\n", -sock.local_angle);
     }
 
+    // What the figure holds, on the bone that holds it
+    for prop in &rig.equipped_props {
+        let bpath = node_path.get(&prop.parent).map(String::as_str).unwrap_or("Skeleton2D");
+        let outline: Vec<String> = prop.mesh.outline.iter().map(|p| format!("{:.2}, {:.2}", p.x * ppu, -p.y * ppu)).collect();
+        let c = prop.mesh.style.fill;
+        let _ = writeln!(out, "[node name=\"prop_{}\" type=\"Polygon2D\" parent=\"{bpath}\"]", prop.name);
+        let _ = writeln!(out, "position = Vector2({:.2}, {:.2})", prop.local_offset.x * ppu, -prop.local_offset.y * ppu);
+        let _ = writeln!(out, "rotation = {:.5}", -prop.local_angle);
+        let _ = writeln!(out, "z_index = {}", prop.z_order);
+        let _ = writeln!(out, "z_as_relative = false");
+        let _ = writeln!(out, "color = Color({:.3}, {:.3}, {:.3}, {:.3})", c[0], c[1], c[2], c[3]);
+        let _ = writeln!(out, "polygon = PackedVector2Array({})\n", outline.join(", "));
+    }
+
     // Emit Area2D + CollisionShape2D hitbox nodes on owning Bone2D nodes
     for (hbi, (hb_name, bone, local_off, _)) in all_hitboxes.iter().enumerate() {
         let bpath = node_path.get(bone).map(String::as_str).unwrap_or("Skeleton2D");

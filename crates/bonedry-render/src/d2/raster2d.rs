@@ -1,7 +1,7 @@
 //! Zero-GPU pure-Rust 2D Orthographic Painter's-Order SSAA Rasterizer.
 
 use bonedry_bind::deform_skinned_mesh_2d;
-use bonedry_core::{Aabb2, Clip2D, LinkId, LintReport, Rig2D, Shape2D, Transform2D, Vec2};
+use bonedry_core::{Aabb2, Clip2D, DrawItem2D, LinkId, LintReport, Rig2D, Shape2D, Transform2D, Vec2};
 use std::collections::HashSet;
 
 /// Orthographic 2D camera mapping Y-up world meters into Y-down screen pixels.
@@ -310,40 +310,13 @@ pub fn render_rig_frame_2d(
         }
     }
 
-    // 2. Collect drawables (links + skinned meshes + 2D cloth garments) sorted by painter's z_order
-    enum DrawItem {
-        Link(LinkId),
-        Skinned(usize),
-        Cloth(usize),
-        Equipped(usize),
-    }
-    let mut items: Vec<(i32, usize, DrawItem)> = Vec::new();
-    for (ord_idx, &lid) in draw_order.iter().enumerate() {
-        items.push((rig.links[lid.0].z_order, ord_idx, DrawItem::Link(lid)));
-    }
-    for (si, sm) in rig.skinned_meshes.iter().enumerate() {
-        items.push((sm.z_order, draw_order.len() + si, DrawItem::Skinned(si)));
-    }
-    for (ci, cl) in rig.cloths.iter().enumerate() {
-        items.push((
-            cl.z_order,
-            draw_order.len() + rig.skinned_meshes.len() + ci,
-            DrawItem::Cloth(ci),
-        ));
-    }
-    for (pi, ep) in rig.equipped_props.iter().enumerate() {
-        items.push((
-            ep.z_order,
-            draw_order.len() + rig.skinned_meshes.len() + rig.cloths.len() + pi,
-            DrawItem::Equipped(pi),
-        ));
-    }
-    items.sort_by_key(|&(z, ord, _)| (z, ord));
+    // 2. Everything to draw, by painter's z_order
+    let items = rig.draw_items(draw_order);
 
     // 3. Rasterize meshes & outlines back-to-front
-    for (_, _, item) in items {
+    for item in items {
         match item {
-            DrawItem::Link(lid) => {
+            DrawItem2D::Link(lid) => {
                 let link = &rig.links[lid.0];
                 let tf = &poses[lid.0];
                 let is_red = red_links.contains(&lid);
@@ -417,7 +390,7 @@ pub fn render_rig_frame_2d(
                     }
                 }
             }
-            DrawItem::Skinned(si) => {
+            DrawItem2D::Skinned(si) => {
                 let sm = &rig.skinned_meshes[si];
                 let deformed = deform_skinned_mesh_2d(sm, poses);
                 let fill = color_f32_to_u8(sm.mesh.style.fill);
@@ -448,7 +421,7 @@ pub fn render_rig_frame_2d(
                     }
                 }
             }
-            DrawItem::Cloth(ci) => {
+            DrawItem2D::Cloth(ci) => {
                 let cloth = &rig.cloths[ci];
                 let verts = cloth_verts
                     .get(ci)
@@ -480,7 +453,7 @@ pub fn render_rig_frame_2d(
                     }
                 }
             }
-            DrawItem::Equipped(pi) => {
+            DrawItem2D::Prop(pi) => {
                 let prop = &rig.equipped_props[pi];
                 let p_tf = poses.get(prop.parent.0).copied().unwrap_or(Transform2D::IDENTITY);
                 let tf = p_tf.compose(&Transform2D::from_pos_angle(prop.local_offset, prop.local_angle));

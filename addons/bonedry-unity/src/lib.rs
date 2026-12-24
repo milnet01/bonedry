@@ -1,8 +1,8 @@
 use bonedry_bind::{bake_twist_bones, TwistBakeSpec};
 use bonedry_core::{
     AddonManifest, BoneDryAddon, Clip, Clip2D, ExportArtifact, ExportContext, ExportContext2D,
-    ExporterAddon, JointKind2D, LintIssue, LintReport, LintSeverity, Rig2D, RigGraph,
-    RigProfileAddon, StateMachineSpec, TriMesh, Vec3,
+    ExporterAddon, JointKind2D, LinkId, LintIssue, LintReport, LintSeverity, Mesh2D, Rig2D, RigGraph,
+    RigProfileAddon, StateMachineSpec, TriMesh, Vec2, Vec3,
 };
 use bonedry_export::export_glb_bytes;
 use serde::{Deserialize, Serialize};
@@ -268,6 +268,23 @@ pub fn emit_unity_2d_json(rig: &Rig2D, clip: Option<&Clip2D>) -> Result<Vec<u8>,
         })
         .collect();
 
+    // The shapes that stay stiff: the figure's own parts, and what it holds.
+    let sprite = |name: &str, bone: LinkId, layer: i32, at: Vec2, angle: f64, mesh: &Mesh2D| {
+        serde_json::json!({
+            "name": name,
+            "bone": rig.links[bone.0].name,
+            "sortingOrder": layer,
+            "localOffset": [at.x, at.y],
+            "localAngleDeg": angle.to_degrees(),
+            "color": mesh.style.fill,
+            "vertices": mesh.positions.iter().map(|p| [p.x, p.y]).collect::<Vec<_>>(),
+            "indices": mesh.indices,
+        })
+    };
+    let parts = rig.links.iter().filter_map(|l| Some(sprite(&l.name, l.id, l.z_order, Vec2::ZERO, 0.0, l.mesh.as_deref()?)));
+    let held = rig.equipped_props.iter().map(|p| sprite(&p.name, p.parent, p.z_order, p.local_offset, p.local_angle, &p.mesh));
+    let sprites: Vec<_> = parts.chain(held).collect();
+
     let sockets: Vec<_> = rig
         .sockets
         .iter()
@@ -291,7 +308,9 @@ pub fn emit_unity_2d_json(rig: &Rig2D, clip: Option<&Clip2D>) -> Result<Vec<u8>,
         "bones": bones,
         "sockets": sockets,
         "joints2D": hinge_joints_2d,
+        "sprites": sprites,
         "spriteSkins": sprite_skins,
+        "cloths": rig.cloths,
         "ikSolvers2D": rig.ik_constraints,
         "clip": clip,
         "clips": clips,

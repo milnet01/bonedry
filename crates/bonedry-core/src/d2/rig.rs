@@ -268,6 +268,18 @@ pub struct Rig2D {
     pub equipped_props: Vec<EquippedProp2D>,
 }
 
+/// One thing that a 2D figure draws.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DrawItem2D {
+    Link(LinkId),
+    /// Index into `skinned_meshes`.
+    Skinned(usize),
+    /// Index into `cloths`.
+    Cloth(usize),
+    /// Index into `equipped_props`.
+    Prop(usize),
+}
+
 impl Rig2D {
     #[must_use]
     pub fn new(name: impl Into<String>) -> Self {
@@ -547,5 +559,19 @@ impl Rig2D {
         let mut ids: Vec<LinkId> = self.links.iter().map(|l| l.id).collect();
         ids.sort_by_key(|&id| (self.links[id.0].z_order, id.0));
         ids
+    }
+
+    /// Everything the figure draws, back to front, with its links in the order `links`
+    /// (see [`crate::Clip2D::draw_order_at`]): a link that changed places takes the `z_order` of its new place.
+    #[must_use]
+    pub fn draw_items(&self, links: &[LinkId]) -> Vec<DrawItem2D> {
+        let places = self.draw_order_links();
+        let mut items: Vec<(i32, DrawItem2D)> =
+            links.iter().zip(&places).map(|(&l, place)| (self.links[place.0].z_order, DrawItem2D::Link(l))).collect();
+        items.extend(self.skinned_meshes.iter().enumerate().map(|(k, m)| (m.z_order, DrawItem2D::Skinned(k))));
+        items.extend(self.cloths.iter().enumerate().map(|(k, c)| (c.z_order, DrawItem2D::Cloth(k))));
+        items.extend(self.equipped_props.iter().enumerate().map(|(k, p)| (p.z_order, DrawItem2D::Prop(k))));
+        items.sort_by_key(|&(z, _)| z);
+        items.into_iter().map(|(_, item)| item).collect()
     }
 }

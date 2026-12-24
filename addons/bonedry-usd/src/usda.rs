@@ -1,5 +1,5 @@
 use bonedry_core::{
-    Clip, EqualityConstraint, ExportArtifact, ExportContext, ExporterAddon, JointKind, LinkId,
+    Clip, EqualityConstraint, ExportArtifact, ExportContext, ExporterAddon, JointKind, Link, LinkId,
     Quat, RigGraph, Transform, TriMesh, Vec3,
 };
 use std::collections::HashMap;
@@ -432,6 +432,74 @@ fn build_skel_paths(rig: &RigGraph, joint_links: &[LinkId]) -> (Vec<String>, Vec
     (paths, parents)
 }
 
+/// A mesh that does not bend: a part of the figure, or something it holds.
+struct StiffShape<'a> {
+    prim_name: String,
+    link: LinkId,
+    /// Where the mesh stands on its link.
+    at: Transform,
+    mesh: &'a TriMesh,
+    held: bool,
+}
+
+impl StiffShape<'_> {
+    /// The mesh with its points as the link sees them.
+    fn on_link(&self) -> TriMesh {
+        let mut mesh = self.mesh.clone();
+        mesh.positions.iter_mut().for_each(|p| *p = self.at.transform_point(*p));
+        mesh
+    }
+}
+
+fn stiff_shapes(rig: &RigGraph) -> impl Iterator<Item = StiffShape<'_>> {
+    let parts = rig.links.iter().filter_map(|l| {
+        let mesh = l.mesh.as_deref()?;
+        Some(StiffShape { prim_name: format!("mesh_{}", usd_token(&l.name)), link: l.id, at: Transform::IDENTITY, mesh, held: false })
+    });
+    parts.chain(rig.equipped_props.iter().map(|p| StiffShape {
+        prim_name: format!("prop_{}", usd_token(&p.name)),
+        link: p.parent,
+        at: Transform::from_pos_rot(p.local_offset, p.local_rot),
+        mesh: &p.mesh,
+        held: true,
+    }))
+}
+
+/// The skeleton that has `link` as a joint, and the place of that joint in it.
+fn skeleton_joint(rig: &RigGraph, link: LinkId) -> Option<(usize, usize)> {
+    rig.skinned_meshes.iter().enumerate().find_map(|(si, m)| Some((si, m.joint_links.iter().position(|&l| l == link)?)))
+}
+
+/// True for a link of a character that has a stiff shape and is no joint of a skeleton: it moves by itself.
+fn is_loose(rig: &RigGraph, link: LinkId) -> bool {
+    skeleton_joint(rig, link).is_none() && stiff_shapes(rig).any(|s| s.link == link)
+}
+
+/// The pose of a link: moving when the clip moves it, at rest otherwise.
+fn write_link_pose(out: &mut String, link: &Link, clip: Option<&Clip>, opts: &UsdExportOptions) {
+    let sc = opts.length_scale;
+    let _ = writeln!(out, "        uniform token[] xformOpOrder = [\"xformOp:translate\", \"xformOp:orient\"]");
+    match clip {
+        Some(c) if c.link_tracks.iter().any(|t| t.link_id == link.id) => write_link_motion(out, link, c, opts),
+        _ => {
+            let _ = writeln!(out, "        double3 xformOp:translate = {}", fmt_vec3(link.rest_world.pos * sc));
+            let _ = writeln!(out, "        quatf xformOp:orient = {}", fmt_quatf(link.rest_world.rot));
+        }
+    }
+}
+
+fn write_link_motion(out: &mut String, link: &Link, clip: &Clip, opts: &UsdExportOptions) {
+    let (mut t_s, mut r_s) = (Vec::new(), Vec::new());
+    for (tc, t) in build_shutter_samples(clip, opts) {
+        let tf = clip.sample_link_pose(link.id, t).unwrap_or(link.rest_world);
+        let tc_s = fmt_timecode(tc);
+        t_s.push(format!("            {tc_s}: {},", fmt_vec3(tf.pos * opts.length_scale)));
+        r_s.push(format!("            {tc_s}: {},", fmt_quatf(tf.rot)));
+    }
+    let _ = writeln!(out, "        double3 xformOp:translate.timeSamples = {{\n{}\n        }}", t_s.join("\n"));
+    let _ = writeln!(out, "        quatf xformOp:orient.timeSamples = {{\n{}\n        }}", r_s.join("\n"));
+}
+
 /// Emit a complete OpenUSD `.usda` file containing `UsdPhysics` + `mjcPhysics` for rigid mechanisms
 /// and `UsdSkel` (`SkelRoot`, `Skeleton`, `SkelAnimation`, `SkelBindingAPI`) for organic skinned rigs.
 pub fn emit_usda(rig: &RigGraph, clip: Option<&Clip>, opts: &UsdExportOptions) -> String {
@@ -580,6 +648,35 @@ pub fn emit_usda(rig: &RigGraph, clip: Option<&Clip>, opts: &UsdExportOptions) -
                 Some(&extra),
             );
         }
+
+        // Stiff parts and held things follow one joint each.
+        for shape in stiff_shapes(rig) {
+            let Some((si, ji)) = skeleton_joint(rig, shape.link) else { continue };
+            let at = rig.links[shape.link.0].rest_world.compose(&shape.at);
+            let extra = format!(
+                "        rel skel:skeleton = </{root_tok}/Skeleton_{si}>
+        int[] primvars:skel:jointIndices = [{ji}] (
+            elementSize = 1
+            interpolation = \"constant\"
+        )
+        float[] primvars:skel:jointWeights = [1] (
+            elementSize = 1
+            interpolation = \"constant\"
+        )
+        matrix4d primvars:skel:geomBindTransform = {}
+",
+                fmt_matrix4d(&at, sc)
+            );
+            write_mesh_prim(&mut out, "    ", &shape.prim_name, shape.mesh, sc, Some("\"SkelBindingAPI\""), Some(&extra));
+        }
+        for link in rig.links.iter().filter(|l| is_loose(rig, l.id)) {
+            let _ = writeln!(out, "    def Xform \"{}\" {{", usd_token(&link.name));
+            write_link_pose(&mut out, link, clip, opts);
+            for shape in stiff_shapes(rig).filter(|s| s.link == link.id) {
+                write_mesh_prim(&mut out, "        ", &shape.prim_name, &shape.on_link(), sc, None, None);
+            }
+            let _ = writeln!(out, "    }}");
+        }
     }
 
     // -------------------------------------------------------------------------
@@ -620,32 +717,7 @@ pub fn emit_usda(rig: &RigGraph, clip: Option<&Clip>, opts: &UsdExportOptions) -
                 fmt_quatf(mp.principal_quat)
             );
 
-            // Rest or time-sampled transform
-            let _ = writeln!(
-                out,
-                "        uniform token[] xformOpOrder = [\"xformOp:translate\", \"xformOp:orient\"]"
-            );
-            if let Some(c) = clip {
-                if c.link_tracks.iter().any(|t| t.link_id == link.id) {
-                    let shutter_samples = build_shutter_samples(c, opts);
-                    let mut t_s = Vec::with_capacity(shutter_samples.len());
-                    let mut r_s = Vec::with_capacity(shutter_samples.len());
-                    for &(tc, t) in &shutter_samples {
-                        let tf = c.sample_link_pose(link.id, t).unwrap_or(link.rest_world);
-                        let tc_s = fmt_timecode(tc);
-                        t_s.push(format!("            {tc_s}: {},", fmt_vec3(tf.pos * sc)));
-                        r_s.push(format!("            {tc_s}: {},", fmt_quatf(tf.rot)));
-                    }
-                    let _ = writeln!(out, "        double3 xformOp:translate.timeSamples = {{\n{}\n        }}", t_s.join("\n"));
-                    let _ = writeln!(out, "        quatf xformOp:orient.timeSamples = {{\n{}\n        }}", r_s.join("\n"));
-                } else {
-                    let _ = writeln!(out, "        double3 xformOp:translate = {}", fmt_vec3(link.rest_world.pos * sc));
-                    let _ = writeln!(out, "        quatf xformOp:orient = {}", fmt_quatf(link.rest_world.rot));
-                }
-            } else {
-                let _ = writeln!(out, "        double3 xformOp:translate = {}", fmt_vec3(link.rest_world.pos * sc));
-                let _ = writeln!(out, "        quatf xformOp:orient = {}", fmt_quatf(link.rest_world.rot));
-            }
+            write_link_pose(&mut out, link, clip, opts);
 
             if let Some(ref mesh) = link.mesh {
                 if link.collision_hulls.is_empty() {
@@ -682,6 +754,9 @@ pub fn emit_usda(rig: &RigGraph, clip: Option<&Clip>, opts: &UsdExportOptions) -
                         );
                     }
                 }
+            }
+            for shape in stiff_shapes(rig).filter(|s| s.link == link.id && s.held) {
+                write_mesh_prim(&mut out, "        ", &shape.prim_name, &shape.on_link(), sc, None, None);
             }
             let _ = writeln!(out, "    }}");
         }
@@ -897,25 +972,15 @@ pub fn emit_layered_usda(
                 let _ = writeln!(anim_usda, "        }}");
                 let _ = writeln!(anim_usda, "    }}");
             }
-        } else {
-            for link in &rig.links {
-                if !c.link_tracks.iter().any(|t| t.link_id == link.id) {
-                    continue;
-                }
-                let ltok = usd_token(&link.name);
-                let _ = writeln!(anim_usda, "    over \"{ltok}\" {{");
-                let mut t_s = Vec::with_capacity(shutter_samples.len());
-                let mut r_s = Vec::with_capacity(shutter_samples.len());
-                for &(tc, t) in &shutter_samples {
-                    let tf = c.sample_link_pose(link.id, t).unwrap_or(link.rest_world);
-                    let tc_s = fmt_timecode(tc);
-                    t_s.push(format!("            {tc_s}: {},", fmt_vec3(tf.pos * sc)));
-                    r_s.push(format!("            {tc_s}: {},", fmt_quatf(tf.rot)));
-                }
-                let _ = writeln!(anim_usda, "        double3 xformOp:translate.timeSamples = {{\n{}\n        }}", t_s.join("\n"));
-                let _ = writeln!(anim_usda, "        quatf xformOp:orient.timeSamples = {{\n{}\n        }}", r_s.join("\n"));
-                let _ = writeln!(anim_usda, "    }}");
+        }
+        let has_skel = opts.include_skel && !rig.skinned_meshes.is_empty();
+        for link in rig.links.iter().filter(|l| !has_skel || is_loose(rig, l.id)) {
+            if !c.link_tracks.iter().any(|t| t.link_id == link.id) {
+                continue;
             }
+            let _ = writeln!(anim_usda, "    over \"{}\" {{", usd_token(&link.name));
+            write_link_motion(&mut anim_usda, link, c, opts);
+            let _ = writeln!(anim_usda, "    }}");
         }
     }
     let _ = writeln!(anim_usda, "}}");
