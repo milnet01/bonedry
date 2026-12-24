@@ -277,8 +277,8 @@ pub fn build_ragdoll_2d(name: impl Into<String>) -> Rig2D {
         j.damping = 0.18;
     }
 
-    // Fine-grained self-collision tuning: allow arms/legs/head to collide with torso & non-adjacent parts,
-    // excluding only adjacent joint pairs, cape, and mirrored L/R overlapping limbs!
+    // From the side, the arms hang in front of the body and one leg is in front of the other: parts that overlap from
+    // the start can never come free, and would push the figure about for ever.
     rig.contact_excludes.clear();
     let joint_pairs: Vec<(LinkId, LinkId)> = rig.joints.iter().map(|j| (j.parent, j.child)).collect();
     for (p, c) in joint_pairs {
@@ -286,10 +286,9 @@ pub fn build_ragdoll_2d(name: impl Into<String>) -> Rig2D {
     }
     let overlap_groups: &[&[&str]] = &[
         &["pelvis", "torso", "head", "cape_1", "cape_2"],
-        &["thigh_L", "thigh_R", "pelvis"],
-        &["shin_L", "shin_R", "foot_L", "foot_R"],
-        &["upper_arm_L", "upper_arm_R", "torso", "cape_1", "cape_2"],
-        &["forearm_L", "forearm_R", "cape_1", "cape_2"],
+        &["thigh_L", "thigh_R", "shin_L", "shin_R", "foot_L", "foot_R", "pelvis"],
+        &["upper_arm_L", "upper_arm_R", "forearm_L", "forearm_R", "torso", "pelvis", "cape_1", "cape_2"],
+        &["forearm_L", "forearm_R", "thigh_L", "thigh_R"],
     ];
     for group in overlap_groups {
         let ids: Vec<LinkId> = group.iter().filter_map(|n| rig.link_id(n)).collect();
@@ -411,10 +410,11 @@ pub fn build_car_2d(name: impl Into<String>) -> Rig2D {
             format!("j_{w_name}"),
             chassis_id,
             wid,
+            // Sinks 4 cm under the chassis, and settles in about one swing.
             JointKind2D::Wheel {
                 axis: Vec2::Y,
-                suspension_stiffness: 900.0,
-                suspension_damping: 35.0,
+                suspension_stiffness: 8000.0,
+                suspension_damping: 480.0,
                 range: Some((-0.14, 0.14)),
             },
             Vec2::new(wx, 0.24),

@@ -7,7 +7,7 @@
 use crate::d2::collision::{ColliderSet2D, ContactManifold2D};
 use bonedry_core::d2::{angle_diff, wrap_angle_pi};
 use bonedry_core::{
-    EqualityConstraint2D, JointId, JointKind2D, LinkId, Rig2D, Rot2, Transform2D, Vec2,
+    EqualityConstraint2D, Joint2D, JointId, JointKind2D, LinkId, Rig2D, Rot2, Transform2D, Vec2,
 };
 use std::collections::HashMap;
 
@@ -137,6 +137,65 @@ struct JointRuntime2D {
     initial_angle: f64,
 }
 
+/// One thing that a joint asks for: that `error` goes to zero.
+#[derive(Debug, Clone, Copy, Default)]
+struct Row {
+    error: f64,
+    /// How much the error has changed since the start of the substep, which damping resists.
+    moved: f64,
+    /// 1 / stiffness.
+    compliance: f64,
+    /// Force for each unit of speed.
+    damping: f64,
+    /// The largest force or torque.
+    most: Option<f64>,
+}
+
+impl Row {
+    /// What to push now. `pushed` is what the row pushed before in this substep: the sum decides how far a spring
+    /// has given way and whether a motor is at its limit, so the number of passes does not.
+    /// (Macklin et al. 2016, equations 18 and 26.)
+    fn solve(self, weight: f64, h: f64, pushed: &mut f64) -> f64 {
+        let soft = self.compliance / (h * h);
+        let drag = self.compliance * self.damping / h;
+        let denom = (1.0 + drag) * weight + soft;
+        if denom <= 1e-15 {
+            return 0.0;
+        }
+        let mut sum = *pushed - (self.error + soft * *pushed + drag * self.moved) / denom;
+        if let Some(most) = self.most {
+            let most = most.abs() * h * h;
+            sum = sum.clamp(-most, most);
+        }
+        let push = sum - *pushed;
+        *pushed = sum;
+        push
+    }
+}
+
+/// How far a value lies outside a range: below zero under it, above zero over it.
+fn beyond(value: f64, (lo, hi): (f64, f64)) -> f64 {
+    if value < lo {
+        value - lo
+    } else if value > hi {
+        value - hi
+    } else {
+        0.0
+    }
+}
+
+/// What the rows of one joint or loop have pushed since the substep began, and where it stood then.
+#[derive(Debug, Clone, Copy, Default)]
+struct JointWork {
+    start: (f64, f64),
+    pin: Vec2,
+    turn: f64,
+    along: f64,
+    across: f64,
+    motor: f64,
+    limit: f64,
+}
+
 #[derive(Debug, Clone)]
 struct ActiveContact {
     link_a: usize,
@@ -149,7 +208,12 @@ struct ActiveContact {
     restitution: f64,
     lambda_n: f64,
     pre_vn: f64,
+    /// The gap to reach in this substep.
+    gap: f64,
 }
+
+/// The fastest that two parts are pushed out of each other, in m/s. Parts that overlap at the start would be flung apart.
+const PART_SPEED: f64 = 1.0;
 
 /// Pure-Rust `SE(2)` Rigid-Body XPBD Physics & Closed-Loop Mechanism Solver.
 pub struct XpbdSolver2D {
@@ -268,76 +332,153 @@ impl XpbdSolver2D {
         }
     }
 
-    fn solve_positional_pin(
-        bodies: &mut [Body2D],
-        ia: usize,
-        ra_com: Vec2,
-        ib: usize,
-        rb_com: Vec2,
-        compliance: f64,
-        h: f64,
-    ) {
-        let ra_w = bodies[ia].world_r_from_com_local(ra_com);
-        let rb_w = bodies[ib].world_r_from_com_local(rb_com);
-        let pa = bodies[ia].pos + ra_w;
-        let pb = bodies[ib].pos + rb_w;
-        let diff = pa - pb;
-        let c = diff.length();
-        if c < 1e-12 {
+    /// Bring the two anchors together. `pushed` is what this joint has pushed so far in this substep.
+    #[allow(clippy::too_many_arguments)]
+    fn pin(bodies: &mut [Body2D], a: usize, ra_com: Vec2, b: usize, rb_com: Vec2, compliance: f64, h: f64, pushed: &mut Vec2) {
+        let ra = bodies[a].world_r_from_com_local(ra_com);
+        let rb = bodies[b].world_r_from_com_local(rb_com);
+        let soft = compliance / (h * h);
+        let error = bodies[a].pos + ra - bodies[b].pos - rb + *pushed * soft;
+        let size = error.length();
+        if size < 1e-12 {
             return;
         }
-        let n = diff / c;
-        let w1 = bodies[ia].generalized_inv_mass(ra_w, n);
-        let w2 = bodies[ib].generalized_inv_mass(rb_w, n);
-        let alpha_tilde = compliance / (h * h);
-        let denom = w1 + w2 + alpha_tilde;
-        if denom <= 1e-15 {
+        let n = error / size;
+        let weight = bodies[a].generalized_inv_mass(ra, n) + bodies[b].generalized_inv_mass(rb, n) + soft;
+        if weight <= 1e-15 {
             return;
         }
-        let dlambda = -c / denom;
-        let p = n * dlambda;
-        bodies[ia].apply_positional_impulse(p, ra_w);
-        bodies[ib].apply_positional_impulse(-p, rb_w);
+        let p = n * (-size / weight);
+        *pushed += p;
+        bodies[a].apply_positional_impulse(p, ra);
+        bodies[b].apply_positional_impulse(-p, rb);
     }
 
-    fn solve_angular_error(
-        bodies: &mut [Body2D],
-        ia: usize,
-        ib: usize,
-        err: f64,
-        compliance: f64,
-        h: f64,
-    ) -> f64 {
-        Self::solve_angular_error_clamped(bodies, ia, ib, err, compliance, h, None)
+    /// Turn `b` against `a`.
+    fn turn(bodies: &mut [Body2D], a: usize, b: usize, row: Row, h: f64, pushed: &mut f64) {
+        let (wa, wb) = (bodies[a].inv_inertia, bodies[b].inv_inertia);
+        let push = row.solve(wa + wb, h, pushed);
+        bodies[a].angle -= push * wa;
+        bodies[b].angle += push * wb;
     }
 
-    fn solve_angular_error_clamped(
-        bodies: &mut [Body2D],
-        ia: usize,
-        ib: usize,
-        err: f64,
-        compliance: f64,
-        h: f64,
-        max_torque: Option<f64>,
-    ) -> f64 {
-        if err.abs() < 1e-12 {
-            return 0.0;
+    /// Move `b` along the unit vector `n` against `a`, at two points given from their centres of mass.
+    #[allow(clippy::too_many_arguments)]
+    fn shift(bodies: &mut [Body2D], a: usize, ra: Vec2, b: usize, rb: Vec2, n: Vec2, row: Row, h: f64, pushed: &mut f64) {
+        let weight = bodies[a].generalized_inv_mass(ra, n) + bodies[b].generalized_inv_mass(rb, n);
+        let p = n * row.solve(weight, h, pushed);
+        bodies[a].apply_positional_impulse(-p, ra);
+        bodies[b].apply_positional_impulse(p, rb);
+    }
+
+    /// The anchors of a joint from the two centres of mass, and the way from the parent's to the child's.
+    fn anchors(&self, ji: usize, j: &Joint2D) -> (Vec2, Vec2, Vec2) {
+        let (parent, child) = (&self.bodies[j.parent.0], &self.bodies[j.child.0]);
+        let ra = parent.world_r_from_com_local(self.joint_rt[ji].r_parent_com);
+        let rb = child.world_r_from_com_local(self.joint_rt[ji].r_child_com);
+        (ra, rb, child.pos + rb - parent.pos - ra)
+    }
+
+    /// How far a joint is turned, and how far its anchors are apart: along its axis if it slides, else in a straight line.
+    fn stand(&self, ji: usize, j: &Joint2D) -> (f64, f64) {
+        let apart = self.anchors(ji, j).2;
+        let along = match j.kind {
+            JointKind2D::Prismatic { .. } | JointKind2D::Wheel { .. } => apart.dot(self.axis(ji, j)),
+            _ => apart.length(),
+        };
+        (self.bodies[j.child.0].angle - self.bodies[j.parent.0].angle, along)
+    }
+
+    fn axis(&self, ji: usize, j: &Joint2D) -> Vec2 {
+        self.bodies[j.parent.0].rot().rotate(self.joint_rt[ji].axis_parent).normalize_or_zero()
+    }
+
+    /// One pass over a joint. Motors and springs go first, so that limits and pins have the last word.
+    fn solve_joint(&mut self, ji: usize, j: &Joint2D, drive: Option<JointDrive2D>, h: f64, work: &mut JointWork) {
+        let (ip, ic) = (j.parent.0, j.child.0);
+        let (r_p, r_c) = (self.joint_rt[ji].r_parent_com, self.joint_rt[ji].r_child_com);
+        let off_rest = |s: &Self| wrap_angle_pi(s.bodies[ic].angle - s.bodies[ip].angle - j.rest_rel_angle);
+        // How far the motor has the joint from where it should be at the end of this substep.
+        let motor = |value: f64, start: f64| {
+            drive.map(|d| match d {
+                JointDrive2D::Position { target, compliance } => Row { error: value - target, compliance, most: j.max_torque, ..Row::default() },
+                JointDrive2D::Velocity { target_vel, max_torque } => {
+                    let own = if max_torque > 0.0 { max_torque } else { f64::INFINITY };
+                    let most = own.min(j.max_torque.unwrap_or(f64::INFINITY));
+                    Row { error: value - start - target_vel * h, most: Some(most).filter(|m| m.is_finite()), ..Row::default() }
+                }
+            })
+        };
+        match j.kind {
+            JointKind2D::Fixed | JointKind2D::Weld { .. } => {
+                let compliance = if let JointKind2D::Weld { compliance } = j.kind { compliance } else { 0.0 };
+                let row = Row { error: off_rest(self), compliance, ..Row::default() };
+                Self::turn(&mut self.bodies, ip, ic, row, h, &mut work.turn);
+                Self::pin(&mut self.bodies, ip, r_p, ic, r_c, compliance, h, &mut work.pin);
+            }
+            JointKind2D::Revolute { range } => {
+                let angle = |s: &Self| s.joint_rt[ji].unwrapped + wrap_angle_pi(off_rest(s) - s.joint_rt[ji].prev_wrapped);
+                if let Some(row) = motor(angle(self), self.joint_rt[ji].unwrapped) {
+                    Self::turn(&mut self.bodies, ip, ic, row, h, &mut work.motor);
+                }
+                if let Some(error) = range.map(|r| beyond(angle(self), r)).filter(|e| *e != 0.0) {
+                    Self::turn(&mut self.bodies, ip, ic, Row { error, ..Row::default() }, h, &mut work.limit);
+                }
+                Self::pin(&mut self.bodies, ip, r_p, ic, r_c, 0.0, h, &mut work.pin);
+            }
+            JointKind2D::Prismatic { range, .. } | JointKind2D::Wheel { range, .. } => {
+                let spring = if let JointKind2D::Wheel { suspension_stiffness, suspension_damping, .. } = j.kind {
+                    Some((1.0 / suspension_stiffness.max(1e-3), suspension_damping))
+                } else {
+                    let row = Row { error: off_rest(self), ..Row::default() };
+                    Self::turn(&mut self.bodies, ip, ic, row, h, &mut work.turn);
+                    None
+                };
+                // A speed is that of the wheel's turning; a position is that of the suspension, or of the slide.
+                let spins = spring.is_some() && matches!(drive, Some(JointDrive2D::Velocity { .. }));
+                if spins {
+                    if let Some(row) = motor(self.stand(ji, j).0, work.start.0) {
+                        Self::turn(&mut self.bodies, ip, ic, row, h, &mut work.motor);
+                    }
+                }
+                let (ra, rb, _) = self.anchors(ji, j);
+                let (axis, along) = (self.axis(ji, j), self.stand(ji, j).1);
+                if let Some(row) = motor(along, work.start.1).filter(|_| !spins) {
+                    Self::shift(&mut self.bodies, ip, ra, ic, rb, axis, row, h, &mut work.motor);
+                } else if let Some((compliance, damping)) = spring {
+                    let row = Row { error: along, moved: along - work.start.1, compliance, damping, most: None };
+                    Self::shift(&mut self.bodies, ip, ra, ic, rb, axis, row, h, &mut work.along);
+                }
+                let (ra, rb, _) = self.anchors(ji, j);
+                let (axis, along) = (self.axis(ji, j), self.stand(ji, j).1);
+                if let Some(error) = range.map(|r| beyond(along, r)).filter(|e| *e != 0.0) {
+                    Self::shift(&mut self.bodies, ip, ra, ic, rb, axis, Row { error, ..Row::default() }, h, &mut work.limit);
+                }
+                // Nothing moves across the axis.
+                let (ra, rb, apart) = self.anchors(ji, j);
+                let across = self.axis(ji, j).perp();
+                let row = Row { error: apart.dot(across), ..Row::default() };
+                Self::shift(&mut self.bodies, ip, ra, ic, rb, across, row, h, &mut work.across);
+            }
+            JointKind2D::Distance { min, max, compliance } => {
+                let row = |d: f64| Row { error: beyond(d, (min, max)), compliance, ..Row::default() };
+                self.solve_length(ji, j, row, h, work);
+            }
+            JointKind2D::Spring { rest_len, stiffness, damping } => {
+                let start = work.start.1;
+                let compliance = 1.0 / stiffness.max(1e-3);
+                let row = |d: f64| Row { error: d - rest_len, moved: d - start, compliance, damping, most: None };
+                self.solve_length(ji, j, row, h, work);
+            }
         }
-        let w1 = bodies[ia].inv_inertia;
-        let w2 = bodies[ib].inv_inertia;
-        let alpha_tilde = compliance / (h * h);
-        let denom = w1 + w2 + alpha_tilde;
-        if denom <= 1e-15 {
-            return 0.0;
+    }
+
+    fn solve_length(&mut self, ji: usize, j: &Joint2D, row: impl Fn(f64) -> Row, h: f64, work: &mut JointWork) {
+        let (ra, rb, apart) = self.anchors(ji, j);
+        let d = apart.length();
+        if d > 1e-12 {
+            Self::shift(&mut self.bodies, j.parent.0, ra, j.child.0, rb, apart / d, row(d), h, &mut work.along);
         }
-        let mut dlambda = -err / denom;
-        if let Some(mt) = max_torque {
-            let lim = mt.abs() * h * h;
-            dlambda = dlambda.clamp(-lim, lim);
-        }
-        bodies[ia].angle -= dlambda * w1;
-        bodies[ib].angle += dlambda * w2;
-        dlambda / (h * h)
     }
 
     /// Advance the 2D physics & mechanism state by `dt` seconds with optional joint drives.
@@ -354,6 +495,14 @@ impl XpbdSolver2D {
         let mut last_contact_count = 0usize;
 
         for _ in 0..substeps {
+            let mut joint_work: Vec<JointWork> = rig
+                .joints
+                .iter()
+                .enumerate()
+                .map(|(ji, j)| JointWork { start: self.stand(ji, j), ..JointWork::default() })
+                .collect();
+            let mut loop_work = vec![JointWork::default(); rig.equalities.len()];
+
             // 1. Predict positions & angles under gravity
             for b in &mut self.bodies {
                 b.prev_pos = b.pos;
@@ -386,6 +535,9 @@ impl XpbdSolver2D {
                         let v_a = self.bodies[ia].point_velocity(r_a_w);
                         let pre_vn = (v_a - v_b).dot(cp.normal);
                         let _ = r_b_w;
+                        let before = |b: &Body2D, r: Vec2| b.prev_pos + Rot2::from_angle(b.prev_angle).rotate(r);
+                        let other = m.link_b.map_or(cp.point_b, |lb| before(&self.bodies[lb.0], r_b_local));
+                        let gap_before = (before(&self.bodies[ia], r_a_local) - other).dot(cp.normal);
                         active_contacts.push(ActiveContact {
                             link_a: ia,
                             link_b: m.link_b.map(|id| id.0),
@@ -397,6 +549,7 @@ impl XpbdSolver2D {
                             restitution: m.restitution,
                             lambda_n: 0.0,
                             pre_vn,
+                            gap: self.config.collision_margin.min(gap_before + PART_SPEED * h),
                         });
                     }
                 }
@@ -406,274 +559,12 @@ impl XpbdSolver2D {
             // 3. Gauss-Seidel XPBD constraint iterations
             for _ in 0..iters {
                 // 3a. Joints
-                for (ji, j) in rig.joints.iter().enumerate() {
-                    let ip = j.parent.0;
-                    let ic = j.child.0;
-                    let rt = &self.joint_rt[ji];
-                    let r_p = rt.r_parent_com;
-                    let r_c = rt.r_child_com;
-
-                    match j.kind {
-                        JointKind2D::Fixed => {
-                            Self::solve_positional_pin(&mut self.bodies, ip, r_p, ic, r_c, 0.0, h);
-                            let err = wrap_angle_pi(
-                                self.bodies[ic].angle - self.bodies[ip].angle - j.rest_rel_angle,
-                            );
-                            Self::solve_angular_error(&mut self.bodies, ip, ic, err, 0.0, h);
-                        }
-                        JointKind2D::Weld { compliance } => {
-                            Self::solve_positional_pin(
-                                &mut self.bodies,
-                                ip,
-                                r_p,
-                                ic,
-                                r_c,
-                                compliance,
-                                h,
-                            );
-                            let err = wrap_angle_pi(
-                                self.bodies[ic].angle - self.bodies[ip].angle - j.rest_rel_angle,
-                            );
-                            Self::solve_angular_error(&mut self.bodies, ip, ic, err, compliance, h);
-                        }
-                        JointKind2D::Revolute { range } => {
-                            Self::solve_positional_pin(&mut self.bodies, ip, r_p, ic, r_c, 0.0, h);
-                            let wrapped = wrap_angle_pi(
-                                self.bodies[ic].angle - self.bodies[ip].angle - j.rest_rel_angle,
-                            );
-                            let cur_ang = rt.unwrapped + wrap_angle_pi(wrapped - rt.prev_wrapped);
-
-                            if let Some((lo, hi)) = range {
-                                if cur_ang < lo {
-                                    let tau = Self::solve_angular_error(
-                                        &mut self.bodies,
-                                        ip,
-                                        ic,
-                                        cur_ang - lo,
-                                        0.0,
-                                        h,
-                                    );
-                                    peak_torques[ji] = peak_torques[ji].max(tau.abs());
-                                } else if cur_ang > hi {
-                                    let tau = Self::solve_angular_error(
-                                        &mut self.bodies,
-                                        ip,
-                                        ic,
-                                        cur_ang - hi,
-                                        0.0,
-                                        h,
-                                    );
-                                    peak_torques[ji] = peak_torques[ji].max(tau.abs());
-                                }
-                            }
-
-                            if let Some(drive) = drives.get(&j.id) {
-                                match *drive {
-                                    JointDrive2D::Position { target, compliance } => {
-                                        let err = cur_ang - target;
-                                        let tau = Self::solve_angular_error_clamped(
-                                            &mut self.bodies,
-                                            ip,
-                                            ic,
-                                            err,
-                                            compliance,
-                                            h,
-                                            j.max_torque,
-                                        );
-                                        peak_torques[ji] = peak_torques[ji].max(tau.abs());
-                                    }
-                                    JointDrive2D::Velocity { target_vel, max_torque } => {
-                                        let step_target = cur_ang + target_vel * h;
-                                        let err = cur_ang - step_target;
-                                        let lim = match (j.max_torque, max_torque > 0.0) {
-                                            (Some(a), true) => Some(a.min(max_torque)),
-                                            (Some(a), false) => Some(a),
-                                            (None, true) => Some(max_torque),
-                                            (None, false) => None,
-                                        };
-                                        let tau = Self::solve_angular_error_clamped(
-                                            &mut self.bodies,
-                                            ip,
-                                            ic,
-                                            err,
-                                            1e-4,
-                                            h,
-                                            lim,
-                                        );
-                                        peak_torques[ji] = peak_torques[ji].max(tau.abs());
-                                    }
-                                }
-                            }
-                        }
-                        JointKind2D::Prismatic { range, .. } => {
-                            // Keep angle locked + constrain child anchor onto parent's slide line
-                            let err_a = wrap_angle_pi(
-                                self.bodies[ic].angle - self.bodies[ip].angle - j.rest_rel_angle,
-                            );
-                            Self::solve_angular_error(&mut self.bodies, ip, ic, err_a, 0.0, h);
-
-                            let ra_w = self.bodies[ip].world_r_from_com_local(r_p);
-                            let rb_w = self.bodies[ic].world_r_from_com_local(r_c);
-                            let pa = self.bodies[ip].pos + ra_w;
-                            let pb = self.bodies[ic].pos + rb_w;
-                            let axis_w = self.bodies[ip].rot().rotate(rt.axis_parent).normalize_or_zero();
-                            let perp_w = axis_w.perp();
-                            let diff = pb - pa;
-                            // Zero perpendicular offset
-                            let off_perp = diff.dot(perp_w);
-                            if off_perp.abs() > 1e-12 {
-                                let w1 = self.bodies[ip].generalized_inv_mass(ra_w, perp_w);
-                                let w2 = self.bodies[ic].generalized_inv_mass(rb_w, perp_w);
-                                if w1 + w2 > 1e-15 {
-                                    let p = perp_w * (off_perp / (w1 + w2));
-                                    self.bodies[ip].apply_positional_impulse(p, ra_w);
-                                    self.bodies[ic].apply_positional_impulse(-p, rb_w);
-                                }
-                            }
-                            let s = diff.dot(axis_w);
-                            let mut target_s: Option<(f64, f64)> = None;
-                            if let Some((lo, hi)) = range {
-                                if s < lo {
-                                    target_s = Some((lo, 0.0));
-                                } else if s > hi {
-                                    target_s = Some((hi, 0.0));
-                                }
-                            }
-                            if let Some(JointDrive2D::Position { target, compliance }) = drives.get(&j.id) {
-                                let clamped = if let Some((lo, hi)) = range {
-                                    target.clamp(lo, hi)
-                                } else {
-                                    *target
-                                };
-                                target_s = Some((clamped, *compliance));
-                            }
-                            if let Some((ts, comp)) = target_s {
-                                let es = s - ts;
-                                let w1 = self.bodies[ip].generalized_inv_mass(ra_w, axis_w);
-                                let w2 = self.bodies[ic].generalized_inv_mass(rb_w, axis_w);
-                                let denom = w1 + w2 + comp / (h * h);
-                                if denom > 1e-15 {
-                                    let p = axis_w * (es / denom);
-                                    self.bodies[ip].apply_positional_impulse(p, ra_w);
-                                    self.bodies[ic].apply_positional_impulse(-p, rb_w);
-                                }
-                            }
-                        }
-                        JointKind2D::Wheel {
-                            suspension_stiffness,
-                            range,
-                            ..
-                        } => {
-                            let ra_w = self.bodies[ip].world_r_from_com_local(r_p);
-                            let rb_w = self.bodies[ic].world_r_from_com_local(r_c);
-                            let pa = self.bodies[ip].pos + ra_w;
-                            let pb = self.bodies[ic].pos + rb_w;
-                            let axis_w = self.bodies[ip].rot().rotate(rt.axis_parent).normalize_or_zero();
-                            let perp_w = axis_w.perp();
-                            let diff = pb - pa;
-
-                            // Lock perpendicular to suspension axis
-                            let off_perp = diff.dot(perp_w);
-                            if off_perp.abs() > 1e-12 {
-                                let w1 = self.bodies[ip].generalized_inv_mass(ra_w, perp_w);
-                                let w2 = self.bodies[ic].generalized_inv_mass(rb_w, perp_w);
-                                if w1 + w2 > 1e-15 {
-                                    let p = perp_w * (off_perp / (w1 + w2));
-                                    self.bodies[ip].apply_positional_impulse(p, ra_w);
-                                    self.bodies[ic].apply_positional_impulse(-p, rb_w);
-                                }
-                            }
-
-                            // Suspension spring along axis + travel limits
-                            let s = diff.dot(axis_w);
-                            let comp = 1.0 / suspension_stiffness.max(1e-3);
-                            let w1 = self.bodies[ip].generalized_inv_mass(ra_w, axis_w);
-                            let w2 = self.bodies[ic].generalized_inv_mass(rb_w, axis_w);
-                            let denom = w1 + w2 + comp / (h * h);
-                            if denom > 1e-15 {
-                                let p = axis_w * (s / denom);
-                                self.bodies[ip].apply_positional_impulse(p, ra_w);
-                                self.bodies[ic].apply_positional_impulse(-p, rb_w);
-                            }
-                            if let Some((lo, hi)) = range {
-                                let err = if s < lo {
-                                    s - lo
-                                } else if s > hi {
-                                    s - hi
-                                } else {
-                                    0.0
-                                };
-                                if err.abs() > 1e-12 && w1 + w2 > 1e-15 {
-                                    let p = axis_w * (err / (w1 + w2));
-                                    self.bodies[ip].apply_positional_impulse(p, ra_w);
-                                    self.bodies[ic].apply_positional_impulse(-p, rb_w);
-                                }
-                            }
-                            // Optional torque-limited wheel spin motor
-                            if let Some(JointDrive2D::Velocity { target_vel, max_torque }) = drives.get(&j.id) {
-                                let cur_w = self.bodies[ic].omega - self.bodies[ip].omega;
-                                let err = (cur_w - target_vel) * h;
-                                let lim = if *max_torque > 0.0 { Some(*max_torque) } else { j.max_torque };
-                                let tau = Self::solve_angular_error_clamped(
-                                    &mut self.bodies,
-                                    ip,
-                                    ic,
-                                    err,
-                                    1e-4,
-                                    h,
-                                    lim,
-                                );
-                                peak_torques[ji] = peak_torques[ji].max(tau.abs());
-                            }
-                        }
-                        JointKind2D::Distance { min, max, compliance } => {
-                            let ra_w = self.bodies[ip].world_r_from_com_local(r_p);
-                            let rb_w = self.bodies[ic].world_r_from_com_local(r_c);
-                            let diff = (self.bodies[ip].pos + ra_w) - (self.bodies[ic].pos + rb_w);
-                            let d = diff.length();
-                            let err = if d < min {
-                                d - min
-                            } else if d > max {
-                                d - max
-                            } else {
-                                0.0
-                            };
-                            if err.abs() > 1e-12 && d > 1e-12 {
-                                let n = diff / d;
-                                let w1 = self.bodies[ip].generalized_inv_mass(ra_w, n);
-                                let w2 = self.bodies[ic].generalized_inv_mass(rb_w, n);
-                                let denom = w1 + w2 + compliance / (h * h);
-                                if denom > 1e-15 {
-                                    let p = n * (-err / denom);
-                                    self.bodies[ip].apply_positional_impulse(p, ra_w);
-                                    self.bodies[ic].apply_positional_impulse(-p, rb_w);
-                                }
-                            }
-                        }
-                        JointKind2D::Spring { rest_len, stiffness, .. } => {
-                            let ra_w = self.bodies[ip].world_r_from_com_local(r_p);
-                            let rb_w = self.bodies[ic].world_r_from_com_local(r_c);
-                            let diff = (self.bodies[ip].pos + ra_w) - (self.bodies[ic].pos + rb_w);
-                            let d = diff.length();
-                            let err = d - rest_len;
-                            if err.abs() > 1e-12 && d > 1e-12 {
-                                let n = diff / d;
-                                let w1 = self.bodies[ip].generalized_inv_mass(ra_w, n);
-                                let w2 = self.bodies[ic].generalized_inv_mass(rb_w, n);
-                                let comp = 1.0 / stiffness.max(1e-3);
-                                let denom = w1 + w2 + comp / (h * h);
-                                if denom > 1e-15 {
-                                    let p = n * (-err / denom);
-                                    self.bodies[ip].apply_positional_impulse(p, ra_w);
-                                    self.bodies[ic].apply_positional_impulse(-p, rb_w);
-                                }
-                            }
-                        }
-                    }
+                for (ji, (j, work)) in rig.joints.iter().zip(&mut joint_work).enumerate() {
+                    self.solve_joint(ji, j, drives.get(&j.id).copied(), h, work);
                 }
 
                 // 3b. Closed-loop equalities, gears, pistons
-                for eq in &rig.equalities {
+                for (eq, work) in rig.equalities.iter().zip(&mut loop_work) {
                     match eq {
                         EqualityConstraint2D::PinConnect {
                             link_a,
@@ -685,15 +576,7 @@ impl XpbdSolver2D {
                         } => {
                             let ra = *anchor_a - self.bodies[link_a.0].com_local;
                             let rb = *anchor_b - self.bodies[link_b.0].com_local;
-                            Self::solve_positional_pin(
-                                &mut self.bodies,
-                                link_a.0,
-                                ra,
-                                link_b.0,
-                                rb,
-                                *compliance,
-                                h,
-                            );
+                            Self::pin(&mut self.bodies, link_a.0, ra, link_b.0, rb, *compliance, h, &mut work.pin);
                         }
                         EqualityConstraint2D::WeldConnect {
                             link_a,
@@ -706,26 +589,12 @@ impl XpbdSolver2D {
                         } => {
                             let ra = *anchor_a - self.bodies[link_a.0].com_local;
                             let rb = *anchor_b - self.bodies[link_b.0].com_local;
-                            Self::solve_positional_pin(
-                                &mut self.bodies,
-                                link_a.0,
-                                ra,
-                                link_b.0,
-                                rb,
-                                *compliance,
-                                h,
-                            );
+                            Self::pin(&mut self.bodies, link_a.0, ra, link_b.0, rb, *compliance, h, &mut work.pin);
                             let err = wrap_angle_pi(
                                 self.bodies[link_b.0].angle - self.bodies[link_a.0].angle - *rel_angle,
                             );
-                            Self::solve_angular_error(
-                                &mut self.bodies,
-                                link_a.0,
-                                link_b.0,
-                                err,
-                                *compliance,
-                                h,
-                            );
+                            let row = Row { error: err, compliance: *compliance, ..Row::default() };
+                            Self::turn(&mut self.bodies, link_a.0, link_b.0, row, h, &mut work.turn);
                         }
                         EqualityConstraint2D::GearCouple {
                             master_joint,
@@ -755,14 +624,8 @@ impl XpbdSolver2D {
                                 + *ratio * (ang_m - rtm.initial_angle)
                                 + *phase_offset;
                             let err = ang_s - target_s;
-                            Self::solve_angular_error(
-                                &mut self.bodies,
-                                js.parent.0,
-                                js.child.0,
-                                err,
-                                *compliance,
-                                h,
-                            );
+                            let row = Row { error: err, compliance: *compliance, ..Row::default() };
+                            Self::turn(&mut self.bodies, js.parent.0, js.child.0, row, h, &mut work.turn);
                         }
                         EqualityConstraint2D::Piston {
                             base_link,
@@ -777,26 +640,11 @@ impl XpbdSolver2D {
                             let rb_c = *target_anchor - self.bodies[target_link.0].com_local;
                             let ra_w = self.bodies[base_link.0].world_r_from_com_local(ra_c);
                             let rb_w = self.bodies[target_link.0].world_r_from_com_local(rb_c);
-                            let diff = (self.bodies[base_link.0].pos + ra_w)
-                                - (self.bodies[target_link.0].pos + rb_w);
-                            let d = diff.length();
-                            let err = if d < stroke_range.0 {
-                                d - stroke_range.0
-                            } else if d > stroke_range.1 {
-                                d - stroke_range.1
-                            } else {
-                                0.0
-                            };
-                            if err.abs() > 1e-12 && d > 1e-12 {
-                                let n = diff / d;
-                                let w1 = self.bodies[base_link.0].generalized_inv_mass(ra_w, n);
-                                let w2 = self.bodies[target_link.0].generalized_inv_mass(rb_w, n);
-                                let denom = w1 + w2 + *compliance / (h * h);
-                                if denom > 1e-15 {
-                                    let p = n * (-err / denom);
-                                    self.bodies[base_link.0].apply_positional_impulse(p, ra_w);
-                                    self.bodies[target_link.0].apply_positional_impulse(-p, rb_w);
-                                }
+                            let apart = self.bodies[target_link.0].pos + rb_w - self.bodies[base_link.0].pos - ra_w;
+                            let d = apart.length();
+                            if d > 1e-12 {
+                                let row = Row { error: beyond(d, *stroke_range), compliance: *compliance, ..Row::default() };
+                                Self::shift(&mut self.bodies, base_link.0, ra_w, target_link.0, rb_w, apart / d, row, h, &mut work.along);
                             }
                         }
                     }
@@ -815,7 +663,7 @@ impl XpbdSolver2D {
                         (ac.world_b_static, Vec2::ZERO, 0.0)
                     };
                     let sep = (pa - pb).dot(ac.normal);
-                    let pen = self.config.collision_margin - sep;
+                    let pen = ac.gap - sep;
                     if pen <= 0.0 {
                         continue;
                     }
@@ -824,7 +672,7 @@ impl XpbdSolver2D {
                     if denom <= 1e-15 {
                         continue;
                     }
-                    let dlambda = pen / denom;
+                    let dlambda = (pen - alpha_c * ac.lambda_n) / denom;
                     ac.lambda_n += dlambda;
                     let pn = ac.normal * dlambda;
                     self.bodies[ac.link_a].apply_positional_impulse(pn, ra_w);
@@ -870,6 +718,10 @@ impl XpbdSolver2D {
                         }
                     }
                 }
+            }
+
+            for (peak, work) in peak_torques.iter_mut().zip(&joint_work) {
+                *peak = peak.max(work.motor.abs().max(work.limit.abs()) / (h * h));
             }
 
             // 4. Derive velocities from position/angle deltas (XPBD §3.3)
@@ -951,7 +803,7 @@ impl XpbdSolver2D {
                 }
             }
 
-            // 6. Joint viscous damping & wheel suspension damping
+            // 6. Damping of hinges
             for j in &rig.joints {
                 if j.damping <= 0.0 {
                     continue;

@@ -94,7 +94,7 @@ pub fn generate_simulate_2d(
     name: impl Into<String>,
     duration: f64,
     fps: f64,
-    mut cfg: XpbdConfig2D,
+    cfg: XpbdConfig2D,
     initial_vels: &HashMap<LinkId, (Vec2, f64)>,
     motor_drives: &HashMap<JointId, JointDrive2D>,
 ) -> Clip2D {
@@ -103,9 +103,6 @@ pub fn generate_simulate_2d(
     let n = clip.num_frames();
     let dt = duration / ((n - 1).max(1) as f64);
 
-    if cfg.gravity == Vec2::ZERO && rig.gravity != Vec2::ZERO {
-        cfg.gravity = rig.gravity;
-    }
     let mut solver = XpbdSolver2D::from_rig(rig, cfg);
     for (&lid, &(v, w)) in initial_vels {
         solver.set_link_velocity(lid, v, w);

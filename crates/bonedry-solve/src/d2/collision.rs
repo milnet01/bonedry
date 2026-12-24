@@ -527,6 +527,37 @@ fn collide_circle_poly(
     }
 }
 
+/// Contacts between a capsule from `a` to `b` and a convex polygon, both in the world. The capsule is the first shape.
+fn collide_capsule_poly(a: Vec2, b: Vec2, r: f64, poly: &[Vec2], margin: f64, out: &mut Vec<ContactPoint2D>) {
+    if a.distance_sq(b) < 1e-18 {
+        collide_circle_poly(a, r, poly, margin, true, out);
+        return;
+    }
+    // The core of the capsule is a polygon of two corners, and the radius a wider margin.
+    let mut found = Vec::new();
+    collide_convex_polys(&[a, b], poly, margin + r, &mut found);
+
+    if !closest_point_on_convex_poly(a, poly).1 {
+        let (on_core, on_poly) = (0..poly.len())
+            .map(|i| closest_points_segments(a, b, poly[i], poly[(i + 1) % poly.len()]))
+            .min_by(|p, q| p.0.distance_sq(p.1).total_cmp(&q.0.distance_sq(q.1)))
+            .unwrap_or((a, b));
+        let d = on_core.distance(on_poly);
+        if d >= margin + r {
+            return;
+        }
+        // Corner to corner: the faces that the polygons were tested by all look another way.
+        if d > 1e-9 {
+            let normal = (on_core - on_poly) / d;
+            if found.first().is_none_or(|p| p.normal.dot(normal) < 0.9999) {
+                out.push(ContactPoint2D { point_a: on_core - normal * r, point_b: on_poly, normal, penetration: margin + r - d });
+                return;
+            }
+        }
+    }
+    out.extend(found.into_iter().map(|p| ContactPoint2D { point_a: p.point_a - p.normal * r, ..p }));
+}
+
 fn collide_shapes_2d(
     sa: &Shape2D,
     tfa: &Transform2D,
@@ -626,10 +657,7 @@ fn collide_shapes_2d(
                 let poly: Vec<Vec2> = verts.iter().map(|&v| tfb.transform_point(v)).collect();
                 let wa = tfa.transform_point(*a);
                 let wb = tfa.transform_point(*b);
-                // Sample capsule endpoints and midpoint against polygon for 2-point support
-                for &pt in &[wa, wb, (wa + wb) * 0.5] {
-                    collide_circle_poly(pt, radius.abs(), &poly, margin, true, out);
-                }
+                collide_capsule_poly(wa, wb, radius.abs(), &poly, margin, out);
             }
         }
         (Shape2D::Rect { .. } | Shape2D::ConvexPoly { .. }, Shape2D::Capsule { .. }) => {

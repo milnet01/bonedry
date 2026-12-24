@@ -516,3 +516,14 @@ fn a_mark_right_on_the_hit_keeps_its_time() {
     apply_hitstop_2d(&mut clip, 1.84, 4, 0.0);
     assert!(clip.events.iter().all(|e| e.time.is_finite() && e.time <= 2.1), "{:?}", clip.events.iter().map(|e| e.time).fold(0.0, f64::max));
 }
+
+/// `gravity=(0, 0)` was taken for "not given", and the figure fell (BONEDRY-0067).
+#[test]
+fn a_2d_figure_floats_without_gravity() {
+    let rig = bonedry_bind::build_ragdoll_2d("doll");
+    let cfg = bonedry_solve::XpbdConfig2D { gravity: Vec2::ZERO, ..Default::default() };
+    let clip = bonedry_motion::generate_simulate_2d(&rig, "float", 1.0, 30.0, cfg, &Default::default(), &Default::default());
+    for tr in &clip.link_tracks {
+        assert!(tr.positions[0].distance(*tr.positions.last().unwrap()) < 1e-3, "{}", tr.link_name);
+    }
+}
