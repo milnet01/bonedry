@@ -946,10 +946,20 @@ impl<'a> Reader<'a> {
     }
 }
 
-/// A length such as `24`, `24px` or `50%`, or the whole where none is given.
+/// A length such as `24`, `24px`, `2em` or `50%`, or the whole where none is given.
 fn length(value: Option<&str>, whole: Option<f64>) -> Option<f64> {
-    let Some((v, n)) = value.and_then(|v| Some((v, *parse_f64_list(v).first()?))) else { return whole };
-    if v.trim_end().ends_with('%') { whole.map(|w| w * n / 100.0) } else { Some(n) }
+    let read = |v: &str| {
+        let number = v.trim_end().trim_end_matches(|c: char| c == '%' || c.is_ascii_alphabetic());
+        Some((*parse_f64_list(number).first()?, v[number.len()..].trim_end().to_ascii_lowercase()))
+    };
+    let Some((n, unit)) = value.and_then(read) else { return whole };
+    match unit.as_str() {
+        "%" => whole.map(|w| w * n / 100.0),
+        // Of letters as large as a viewer draws them where nothing says how large.
+        "em" | "rem" => Some(n * 16.0),
+        "ex" => Some(n * 8.0),
+        _ => Some(n),
+    }
 }
 
 /// Left, top, width and height of an element's own view.
@@ -987,7 +997,17 @@ fn applies(selector: &str, tag: &str) -> bool {
     })
 }
 
-/// The rules of the document's style sheets.
+/// The next brace of a style sheet from `at` on that is in no comment.
+fn next_brace(css: &str, mut at: usize) -> Option<usize> {
+    loop {
+        let brace = at + css[at..].find(['{', '}'])?;
+        let Some(comment) = css[at..brace].find("/*") else { return Some(brace) };
+        let text = at + comment + 2;
+        at = text + css[text..].find("*/")? + 2;
+    }
+}
+
+/// The rules of the document's style sheets. Of the at-rules, only `@media` for every medium or any screen counts.
 fn style_rules(src: &str) -> Vec<Rule<'_>> {
     let mut rules = Vec::new();
     let mut at = 0;
@@ -997,10 +1017,38 @@ fn style_rules(src: &str) -> Vec<Rule<'_>> {
             continue;
         }
         let end = src[at..].find("</style").map_or(src.len(), |e| at + e);
-        for rule in src[at..end].split('}') {
-            let Some((names, decls)) = rule.split_once('{') else { continue };
+        let css = &src[at..end];
+        let mut from = 0;
+        while let Some(open) = next_brace(css, from) {
+            let head = &css[from..open];
+            from = open + 1;
+            if css[open..].starts_with('}') {
+                // The end of an `@media` block that was gone into.
+                continue;
+            }
             // What stands before the last comment, CDATA opening or at-rule is no selector.
-            let names = names.rsplit(['/', '[', ';']).next().unwrap_or(names);
+            let names = [";", "*/", "<![CDATA["].iter().fold(head, |h, mark| h.rsplit(mark).next().unwrap_or(h)).trim();
+            if let Some(media) = names.strip_prefix("@media") {
+                if media.split(',').any(|m| matches!(m.trim(), "" | "all" | "screen" | "only screen")) {
+                    continue;
+                }
+            }
+            let mut depth = 1;
+            let close = loop {
+                let Some(brace) = next_brace(css, from) else {
+                    from = css.len();
+                    break from;
+                };
+                from = brace + 1;
+                depth = if css[brace..].starts_with('{') { depth + 1 } else { depth - 1 };
+                if depth == 0 {
+                    break brace;
+                }
+            };
+            if names.starts_with('@') {
+                continue;
+            }
+            let decls = &css[open + 1..close];
             rules.extend(names.split(',').map(str::trim).filter_map(|selector| Some(Rule { strength: strength(selector)?, selector, decls })));
         }
         at = end;

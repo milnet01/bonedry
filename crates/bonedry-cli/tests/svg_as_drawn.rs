@@ -156,3 +156,32 @@ fn a_heavy_style_sheet_or_gradient_does_not_hang() {
     let _ = parse_svg_str(&rules, &opts);
     assert!(started.elapsed().as_secs() < 20, "{:?}", started.elapsed());
 }
+
+#[test]
+fn a_rule_for_print_does_not_reach_the_screen() {
+    let red = |sheet: &str| (read(&format!("<style>{sheet}</style><rect {BOX} class=\"a\"/>"))[0].mesh.style.fill[0] * 255.0).round() as i32;
+    for (sheet, want) in [
+        (".a{fill:#010000} @media print{.a{fill:#ff0000} rect{display:none}} .b{fill:#030000}", 1),
+        ("@media print{rect{display:none}} .a{fill:#020000}", 2),
+        ("@media screen{.b{fill:#ff0000} .a{fill:#030000}}", 3),
+        ("@media all { .a{fill:#040000} }", 4),
+        ("@media print, screen { .a{fill:#050000} }", 5),
+        (".a{fill:#060000} @media screen and (max-aspect-ratio: 16/9) { .a{fill:#ff0000} rect{display:none} }", 6),
+        ("@media print{ /* } */ .a{display:none} } rect{fill:#070000}", 7),
+        ("@import url(\"x.css\"); /* art */ @font-face{font-family:x} @keyframes k{from{fill:red} to{fill:red}} .a{fill:#080000}", 8),
+        ("@supports (display:grid) { @media print{.a{display:none}} } .a{fill:#090000", 9),
+    ] {
+        assert_eq!(red(sheet), want, "{sheet}");
+    }
+}
+
+#[test]
+fn a_length_in_em_is_a_length() {
+    let icon = "<symbol id=\"i\" viewBox=\"0 0 24 24\"><rect width=\"24\" height=\"12\"/></symbol>";
+    let used = |frame: &str| boxes(&format!("{icon}<use href=\"#i\" {frame}/>"))[0];
+    assert_eq!(used("width=\"2em\" height=\"2em\""), [0, 0, 32, 16]);
+    assert_eq!(used("width=\"1.5ex\" height=\"3EX\""), [0, 6, 12, 6]);
+    assert_eq!(used("width=\"24px\" height=\"24px\""), [0, 0, 24, 12]);
+    // What nobody can read is not there.
+    assert_eq!(used("width=\"wide\" height=\"em\""), [0, 0, 100, 50]);
+}
