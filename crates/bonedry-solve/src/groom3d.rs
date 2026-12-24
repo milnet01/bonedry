@@ -6,6 +6,7 @@
 //! render strands (`num_strands`) for `UsdGeomBasisCurves` export and zero-GPU rendering.
 
 use crate::cloth3d::ClothSim3DConfig;
+use bonedry_core::cloth::gust_omega;
 use bonedry_core::{Clip, GroomCurves3D, GroomTrack3D, RigGraph, Vec3};
 
 fn solve_groom_one(
@@ -74,13 +75,7 @@ fn solve_groom_one(
     let total_frames = warm_frames + nf;
     let mut guide_frames: Vec<Vec<Vec<Vec3>>> = Vec::with_capacity(nf);
 
-    // A looping clip holds a whole number of gusts.
-    let gust_omega = std::f64::consts::TAU
-        * if clip.looped && clip.duration > 0.0 {
-            (cfg.gust_hz * clip.duration).round().max(1.0) / clip.duration
-        } else {
-            cfg.gust_hz
-        };
+    let gust_omega = gust_omega(cfg.gust_hz, clip.duration, clip.looped);
     let damp_factor = (-groom.material.damping * h).exp();
     let bend_alpha = groom.material.bend_compliance / (h * h);
 

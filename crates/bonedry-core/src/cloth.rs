@@ -513,6 +513,13 @@ pub struct GroomTrack3D {
     pub frames: Vec<Vec<Vec3>>,
 }
 
+/// How fast the gusts of a wind go round, in radians a second. A looping clip holds a whole number of them, and at
+/// least one unless none are asked for.
+pub fn gust_omega(gust_hz: f64, duration: f64, looped: bool) -> f64 {
+    let hz = if looped && gust_hz != 0.0 && duration > 0.0 { (gust_hz * duration).round().max(1.0) / duration } else { gust_hz };
+    std::f64::consts::TAU * hz
+}
+
 /// Simulation parameters for 3D XPBD cloth.
 #[derive(Debug, Clone)]
 pub struct ClothSim3DConfig {

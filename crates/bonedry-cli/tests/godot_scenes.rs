@@ -107,3 +107,26 @@ p = pack_clips([walk, hit])
     assert!(keys.iter().all(|k| k.contains("\"update\": 1")), "{keys:?}");
     assert!(keys.iter().any(|k| k.contains("\"values\": [false]")) && keys.iter().any(|k| k.contains("\"values\": [false, true, false]")), "{keys:?}");
 }
+
+/// Windows of one hit area may meet, overlap and stand in any order; the area is on in all of them.
+#[test]
+fn hit_windows_that_touch_or_overlap_all_count() {
+    let solid = r#"r = assembly() | part_box("base", size=(0.2,0.2,0.2)) | part_box("arm", size=(0.1,0.1,0.5), at=(0,0,0.4)) | rig_from_parts(root="base", name="bot") | joint("j", parent="base", child="arm")
+"#;
+    let flat = "r = biped_2d(\"bot\")\n";
+    for (windows, times, on) in [
+        ([(0.5, 0.7), (0.3, 0.5)], "0.3000, 0.5000, 0.7000", "true, true, false"),
+        ([(0.2, 0.6), (0.4, 0.8)], "0.2000, 0.4000, 0.6000, 0.8000", "true, true, true, false"),
+    ] {
+        let clip = |bone: &str, moves: &str| {
+            let hits: String = windows.iter().map(|(from, to)| format!(" | hitbox(\"bash\", bone=\"{bone}\", from={from}, to={to})")).collect();
+            format!("c = r | animate(name=\"a\", duration=1, fps=10) | {moves}{hits}\n")
+        };
+        let scene = text(&format!("{solid}{}", clip("arm", "actuate(\"j\", from=0, to=20)")), "b.godot.tscn");
+        let keys: Vec<String> = times.split(", ").zip(on.split(", ")).map(|(t, v)| format!("{t}, {v}")).collect();
+        assert!(scene.contains(&format!("/hitbox_bash\", {}]", keys.join(", "))), "wanted {keys:?} in\n{}", block(&scene, "metadata/hit_windows"));
+        let scene = text(&format!("{flat}{}", clip("head", "idle_breathe()")), "b.godot2d.tscn");
+        let keys = block(&scene, "hitbox_bash:monitoring");
+        assert!(keys.contains(&format!("PackedFloat32Array(0.0000, {times})")) && keys.contains(&format!("[false, {on}]")), "{keys}");
+    }
+}

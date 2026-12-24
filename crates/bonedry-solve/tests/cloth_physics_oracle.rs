@@ -1,6 +1,6 @@
 use bonedry_bind::{build_biped_2d, build_standard_biped_rig, GvbConfig};
-use bonedry_core::{Clip, Clip2D, ClothGarment3D, ClothMaterial, Quat, RootMotionMode, Transform, Vec2, Vec3};
-use bonedry_solve::{simulate_cloth_2d, simulate_cloth_3d, ClothSim2DConfig, ClothSim3DConfig};
+use bonedry_core::{Clip, Clip2D, ClothGarment3D, ClothMaterial, GroomCurves3D, Quat, RootMotionMode, Transform, Vec2, Vec3};
+use bonedry_solve::{simulate_cloth_2d, simulate_cloth_3d, simulate_grooms_3d, ClothSim2DConfig, ClothSim3DConfig};
 
 #[test]
 fn cloth_3d_xpbd_gravity_wind_inextensibility_and_loop_closure() {
@@ -160,4 +160,22 @@ fn cloth_feels_the_wind_of_travel_from_the_way_the_clip_goes() {
     // Extracted poses travel themselves: adding the declared speed would count it twice.
     let extracted = cape_in_travel(0.0, RootMotionMode::Extract, 4.0);
     assert!(apart(&still, &extracted) < 1e-9);
+}
+
+/// Asked for no gusts, the wind blows steadily, in a looped clip too.
+#[test]
+fn hair_in_a_wind_without_gusts_hangs_still() {
+    let mut rig = build_standard_biped_rig("hero", &GvbConfig { resolution: 16, compute_cor: false, ..GvbConfig::default() }).unwrap();
+    let head = rig.link_id("head").unwrap();
+    let at = rig.links[head.0].rest_world;
+    rig.grooms.push(GroomCurves3D::make_groom_3d("hair", head, at, at.pos + Vec3::Z * 0.1, 0.1, 0.4, 3, 3, 6, 0.0, 0.002, 0.001, [1.0; 4], ClothMaterial::cape()));
+    let clip = Clip::new("stand", 1.0, 20.0, true);
+    let blown = |gust_amp: f64, gust_hz: f64| {
+        let cfg = ClothSim3DConfig { wind: Vec3::new(4.0, 0.0, 0.0), gust_amp, gust_hz, ..ClothSim3DConfig::default() };
+        simulate_grooms_3d(&rig, &clip, &cfg).remove(0).frames
+    };
+    let apart = |a: &[Vec<Vec3>], b: &[Vec<Vec3>]| a.iter().flatten().zip(b.iter().flatten()).map(|(p, q)| p.distance(*q)).fold(0.0, f64::max);
+    let steady = blown(0.0, 1.0);
+    assert!(apart(&blown(0.8, 0.0), &steady) < 1e-9, "it swings {} m", apart(&blown(0.8, 0.0), &steady));
+    assert!(apart(&blown(0.8, 0.3), &steady) > 1e-3, "a slow gust still comes once a loop");
 }

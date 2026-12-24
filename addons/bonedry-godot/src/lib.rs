@@ -407,12 +407,8 @@ pub fn emit_godot2d_tscn(rig: &Rig2D, clip: Option<&Clip2D>) -> String {
             // Every clip says when each hit area is on, so none stays on after its own clip is cut short.
             for (hb_name, bone, _, _) in &all_hitboxes {
                 let bpath = node_path.get(bone).map(String::as_str).unwrap_or("Skeleton2D");
-                let mut keys = BTreeMap::from([(0, false)]);
-                for hb in c.hitboxes.iter().filter(|hb| hb.name == *hb_name) {
-                    let ms = |t: f64| (t.max(0.0) * 1e4).round() as u64;
-                    keys.insert(ms(hb.start_time), true);
-                    keys.entry(ms(hb.end_time)).or_insert(false);
-                }
+                let windows: Vec<_> = c.hitboxes.iter().filter(|hb| hb.name == *hb_name).map(|hb| (hb.start_time, hb.end_time)).collect();
+                let keys = hit_keys(&windows);
                 let times: Vec<String> = keys.keys().map(|&t| format!("{:.4}", t as f64 / 1e4)).collect();
                 let on: Vec<String> = keys.values().map(bool::to_string).collect();
                 let _ = writeln!(out, "tracks/{track_idx}/type = \"value\"");
@@ -704,6 +700,17 @@ fn emit_godot_state_machine_resources(out: &mut String, sm: &StateMachineSpec) {
     let _ = writeln!(out, "transitions = [{}]\n", trans_entries.join(", "));
 }
 
+/// When a hit area is switched on and off, in tenths of a millisecond, starting off. It is on in any of its windows,
+/// whether they meet, overlap or stand out of order.
+fn hit_keys(windows: &[(f64, f64)]) -> BTreeMap<u64, bool> {
+    let tick = |t: f64| (t.max(0.0) * 1e4).round() as u64;
+    let mut keys = BTreeMap::from([(0, false)]);
+    for t in windows.iter().flat_map(|w| [tick(w.0), tick(w.1)]) {
+        keys.insert(t, windows.iter().any(|w| tick(w.0) <= t && t < tick(w.1)));
+    }
+    keys
+}
+
 /// Puts each hit area's on and off times in the model's own animations, so they hold in the player and in the tree.
 /// The names come from metadata, never from the source, so a name cannot become code.
 const HIT_TIMING_GD: &str = "extends Node3D
@@ -725,8 +732,7 @@ func _ready():
 			anim.value_track_set_update_mode(t, Animation.UPDATE_DISCRETE)
 		anim.track_insert_key(t, 0.0, false)
 		for i in range(2, w.size(), 2):
-			anim.track_insert_key(t, w[i + 1], false)
-			anim.track_insert_key(t, w[i], true)
+			anim.track_insert_key(t, w[i], w[i + 1])
 ";
 
 /// Where a node that follows `link` goes, and the node to write for it first, if any.
@@ -801,7 +807,10 @@ pub fn emit_godot3d_tscn(rig: &RigGraph, clip: Option<&Clip>, glb_filename: &str
             .iter()
             .flat_map(|c| all_hitboxes.iter().map(move |h| (c, h)))
             .map(|(c, (name, bone, _, _))| {
-                let on = c.hitboxes.iter().filter(|hb| hb.name == *name).map(|hb| format!(", {:.4}, {:.4}", hb.start_time.max(0.0), hb.end_time.max(0.0)));
+                let windows: Vec<_> = c.hitboxes.iter().filter(|hb| hb.name == *name).map(|hb| (hb.start_time, hb.end_time)).collect();
+                let keys = hit_keys(&windows);
+                // The script itself starts every area off.
+                let on = keys.iter().filter(|k| k != &(&0, &false)).map(|(&t, on)| format!(", {:.4}, {on}", t as f64 / 1e4));
                 let mount = godot_mount(rig, &parents, "HitboxAttach", name, *bone).0;
                 format!("[\"{}\", \"{mount}/hitbox_{name}\"{}]", c.name, on.collect::<String>())
             })

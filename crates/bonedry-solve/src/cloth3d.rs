@@ -11,7 +11,6 @@ pub use bonedry_core::ClothSim3DConfig;
 use bonedry_core::sort::sort_items;
 use bonedry_core::{Clip, ClothGarment3D, ClothTrack3D, RigGraph, Transform, Vec3};
 use std::collections::HashMap;
-use std::f64::consts::PI;
 
 #[derive(Debug, Clone, Copy)]
 struct EdgeConstraint {
@@ -350,11 +349,7 @@ pub fn simulate_cloth_3d(rig: &RigGraph, clip: &mut Clip, cfg: &ClothSim3DConfig
             };
 
             // Ambient wind + periodic gust + travel slipstream
-            let gust_omega = if clip.looped {
-                2.0 * PI * (cfg.gust_hz * clip.duration).round().max(1.0) / clip.duration
-            } else {
-                2.0 * PI * cfg.gust_hz
-            };
+            let gust_omega = bonedry_core::cloth::gust_omega(cfg.gust_hz, clip.duration, clip.looped);
             let gust_x = cfg.gust_amp * (gust_omega * t_now).sin();
             let gust_y = 0.45 * cfg.gust_amp * (gust_omega * t_now * 1.5 + 0.9).cos();
             let v_wind = cfg.wind + travel_wind + Vec3::new(gust_x, gust_y, 0.15 * gust_x);

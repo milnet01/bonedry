@@ -8,7 +8,6 @@ pub use bonedry_core::ClothSim2DConfig;
 use bonedry_core::sort::sort_items;
 use bonedry_core::{Clip2D, ClothGarment2D, ClothTrack2D, Rig2D, RootMotionMode, Rot2, Shape2D, Transform2D, Vec2};
 use std::collections::HashMap;
-use std::f64::consts::PI;
 
 #[derive(Debug, Clone, Copy)]
 struct Edge2D {
@@ -291,11 +290,7 @@ pub fn simulate_cloth_2d(rig: &Rig2D, clip: &mut Clip2D, cfg: &ClothSim2DConfig)
                     Vec::new()
                 };
 
-                let gust_omega = if clip.looped {
-                    2.0 * PI * (cfg.gust_hz * clip.duration).round().max(1.0) / clip.duration
-                } else {
-                    2.0 * PI * cfg.gust_hz
-                };
+                let gust_omega = bonedry_core::cloth::gust_omega(cfg.gust_hz, clip.duration, clip.looped);
 
                 let prev_pos = pos.clone();
                 for i in 0..n_verts {
