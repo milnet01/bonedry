@@ -4,7 +4,7 @@ use bonedry_core::dsl::parse_program;
 use bonedry_core::{
     Axis, Clip, EqualityConstraint, JointKind, LinkTrack, Mat3, Quat, Transform, TriMesh, Vec3,
 };
-use bonedry_export::{export_glb_bytes, import_glb_bytes};
+use bonedry_export::{export_glb_bytes, import_glb_animated_bytes, import_glb_bytes};
 use bonedry_lint::{
     check_swept_collisions, lint_rig_and_clip, mesh_min_distance, LintConfig, MeshBvh,
 };
@@ -695,6 +695,80 @@ fn fuzz_glb_corrupted_bytes_and_random_roundtrips() {
         assert!(urdf.contains("<robot") && urdf.contains("</robot>"));
         // An open tree with hinges loses nothing but the exact shape of its cylinders and gears.
         assert!(loss.dropped_features.is_empty() && loss.approximated_features.iter().all(|e| e.kind == "shape_as_box"), "{loss:?}");
+    }
+}
+
+/// Models with one thing wrong inside: the header and the lengths still fit, so the reader goes on
+/// to the names, the counts and the numbers.
+#[test]
+fn a_damaged_model_is_read_or_refused() {
+    let mut engine = BoneDryEngine::new_in_memory();
+    let mut model = |script: &str| {
+        engine.eval_script(script, false, &[], None).unwrap();
+        export_glb_bytes(engine.store.current.rig.as_ref().unwrap(), engine.store.current.clips.values().next().map(|c| &**c)).unwrap()
+    };
+    let models = [
+        model("rig = biped_rig(\"hero\", res=8) | animate(name=\"walk\", duration=0.4, fps=10, loop=true) | walk_cycle()"),
+        model("rig = assembly() | part_box(\"base\", size=(0.3, 0.3, 0.1)) | part_box(\"arm\", size=(0.1, 0.1, 0.4), at=(0, 0, 0.25)) | rig_from_parts(root=\"base\")"),
+    ];
+
+    let mut rng = Rng::new(0xDA3A_6ED0);
+    for whole in &models {
+        assert!(import_glb_bytes(whole).is_ok() && import_glb_animated_bytes(whole).is_ok());
+        let text_end = 20 + u32::from_le_bytes(whole[12..16].try_into().unwrap()) as usize;
+        // Whole numbers only: they are the counts, the offsets and the part numbers.
+        let mut digits = Vec::new();
+        let mut at = 20;
+        for word in whole[20..text_end].split(|b| !b.is_ascii_alphanumeric() && !b".-+_".contains(b)) {
+            if word.iter().all(u8::is_ascii_digit) {
+                digits.extend(at..at + word.len());
+            }
+            at += word.len() + 1;
+        }
+        let (mut read, mut refused) = (0, 0);
+        for case in 0..1500 {
+            let mut bytes = whole.clone();
+            for _ in 0..1 + rng.usize(3) {
+                match case % 3 {
+                    // A number in the description: a wrong count, offset, part number or type.
+                    0 => bytes[digits[rng.usize(digits.len())]] = b'0' + rng.usize(10) as u8,
+                    // Any letter of the description.
+                    1 => bytes[20 + rng.usize(text_end - 20)] = b' ' + rng.usize(95) as u8,
+                    // The shape, weight and movement data.
+                    _ => bytes[text_end + 8 + rng.usize(whole.len() - text_end - 8)] = rng.usize(256) as u8,
+                }
+            }
+            let parts = import_glb_bytes(&bytes);
+            let figure = import_glb_animated_bytes(&bytes);
+            if let Ok(parts) = &parts {
+                for p in parts {
+                    let n = p.mesh.positions.len();
+                    assert!(p.mesh.indices.iter().flatten().all(|&i| (i as usize) < n), "case {case}: a face names a missing point");
+                }
+            }
+            if let Ok((rig, clips)) = &figure {
+                for sm in &rig.skinned_meshes {
+                    let n = sm.mesh.positions.len();
+                    assert!(sm.mesh.indices.iter().flatten().all(|&i| (i as usize) < n), "case {case}: a face names a missing point");
+                    assert!(sm.joints.len() == n && sm.weights.len() == n, "case {case}: points without weights");
+                    assert!(sm.joints.iter().flatten().all(|&j| (j as usize) < sm.joint_links.len()), "case {case}: a point follows a missing bone");
+                }
+                for clip in clips {
+                    for tr in &clip.link_tracks {
+                        assert!(tr.link_id.0 < rig.links.len() && tr.positions.len() == clip.times.len(), "case {case}: a track that does not fit");
+                    }
+                }
+                // What was read can be used.
+                let _ = lint_rig_and_clip(rig, clips.first(), &LintConfig::default(), &[]);
+                let _ = export_glb_bytes(rig, clips.first());
+            }
+            if parts.is_ok() && figure.is_ok() {
+                read += 1;
+            } else {
+                refused += 1;
+            }
+        }
+        assert!(read > 200 && refused > 200, "{read} read, {refused} refused: the damage misses the reader");
     }
 }
 
