@@ -308,6 +308,18 @@ impl RigGraph {
         tail_world: Vec3,
         tag: Option<String>,
     ) -> LinkId {
+        self.bone_world(name.into(), parent, head_world, tail_world, tag)
+    }
+
+    /// `add_bone_world` for every kind of name, so that the program holds it only once.
+    fn bone_world(
+        &mut self,
+        name: String,
+        parent: Option<LinkId>,
+        head_world: Vec3,
+        tail_world: Vec3,
+        tag: Option<String>,
+    ) -> LinkId {
         let dir = tail_world - head_world;
         let len = dir.length().max(1e-4);
         let rot = if dir.length_sq() > 1e-12 {
@@ -323,7 +335,7 @@ impl RigGraph {
         }
         self.links.push(Link {
             id,
-            name: name.into(),
+            name,
             mesh: None,
             collision_hulls: Vec::new(),
             lod_meshes: Vec::new(),
@@ -419,6 +431,21 @@ impl RigGraph {
         axis_world: Vec3,
         damping: f64,
     ) -> JointId {
+        self.joint_world(name.into(), parent, child, kind, anchor_world, axis_world, damping)
+    }
+
+    /// `add_joint_world` for every kind of name, so that the program holds it only once.
+    #[allow(clippy::too_many_arguments)]
+    fn joint_world(
+        &mut self,
+        name: String,
+        parent: LinkId,
+        child: LinkId,
+        kind: JointKind,
+        anchor_world: Vec3,
+        axis_world: Vec3,
+        damping: f64,
+    ) -> JointId {
         let p_tf = self.links[parent.0].rest_world;
         let c_tf = self.links[child.0].rest_world;
         let p_inv = p_tf.inverse_rigid();
@@ -452,7 +479,7 @@ impl RigGraph {
         let id = JointId(self.joints.len());
         self.joints.push(Joint {
             id,
-            name: name.into(),
+            name,
             parent,
             child,
             kind: kind_local,

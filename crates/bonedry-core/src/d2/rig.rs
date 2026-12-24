@@ -357,6 +357,19 @@ impl Rig2D {
         z_order: i32,
         tag: Option<String>,
     ) -> LinkId {
+        self.bone_world(name.into(), parent, head_world, tail_world, z_order, tag)
+    }
+
+    /// `add_bone_world` for every kind of name, so that the program holds it only once.
+    fn bone_world(
+        &mut self,
+        name: String,
+        parent: Option<LinkId>,
+        head_world: Vec2,
+        tail_world: Vec2,
+        z_order: i32,
+        tag: Option<String>,
+    ) -> LinkId {
         let dir = tail_world - head_world;
         let len = dir.length().max(1e-4);
         let rot = if dir.length_sq() > 1e-12 {
@@ -372,7 +385,7 @@ impl Rig2D {
         }
         self.links.push(Link2D {
             id,
-            name: name.into(),
+            name,
             mesh: None,
             colliders: Vec::new(),
             rest_world: Transform2D::from_pos_rot(head_world, rot),
@@ -477,6 +490,21 @@ impl Rig2D {
         axis_world: Vec2,
         damping: f64,
     ) -> JointId {
+        self.joint_world(name.into(), parent, child, kind, anchor_world, axis_world, damping)
+    }
+
+    /// `add_joint_world` for every kind of name, so that the program holds it only once.
+    #[allow(clippy::too_many_arguments)]
+    fn joint_world(
+        &mut self,
+        name: String,
+        parent: LinkId,
+        child: LinkId,
+        kind: JointKind2D,
+        anchor_world: Vec2,
+        axis_world: Vec2,
+        damping: f64,
+    ) -> JointId {
         let p_tf = self.links[parent.0].rest_world;
         let c_tf = self.links[child.0].rest_world;
         let p_inv = p_tf.inverse();
@@ -513,7 +541,7 @@ impl Rig2D {
         let id = JointId(self.joints.len());
         self.joints.push(Joint2D {
             id,
-            name: name.into(),
+            name,
             parent,
             child,
             kind: kind_local,

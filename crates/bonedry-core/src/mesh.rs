@@ -320,6 +320,18 @@ impl TriMesh {
         hemi_rings: usize,
         axis: Axis,
     ) -> Self {
+        Self::capsule(name.into(), radius, length, segs, hemi_rings, axis)
+    }
+
+    /// `make_capsule` for every kind of name, so that the program holds it only once.
+    fn capsule(
+        name: String,
+        radius: f64,
+        length: f64,
+        segs: usize,
+        hemi_rings: usize,
+        axis: Axis,
+    ) -> Self {
         let segs = segs.max(8);
         let hemi_rings = hemi_rings.max(3);
         let half_len = 0.5 * length.max(0.0);

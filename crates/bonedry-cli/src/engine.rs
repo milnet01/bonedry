@@ -1690,7 +1690,7 @@ impl BoneDryEngine {
                 let (_, clip_b) = clip_named(env, name_at(call, 1, "to")?, "transition")?;
                 let duration = f64_kw(&call.args, "duration", 0.25)?;
                 let name = str_kw(&call.args, "name", "transition_clip")?;
-                Ok(Moving::of(rig.clone(), transition_inertial_quintic(clip_a, clip_b, duration, name)))
+                Ok(Moving::of(rig.clone(), transition_inertial_quintic(clip_a, clip_b, duration, name.to_string())))
             }
             "ik_track" => {
                 let m = animated(input, "ik_track")?;

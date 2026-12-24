@@ -1202,7 +1202,7 @@ pub(crate) fn eval_call_2d(
             let (rig, clip_a) = clip_named_2d(env, name_at(call, 0, "a")?, &call.name)?;
             let (_, clip_b) = clip_named_2d(env, name_at(call, 1, "b")?, &call.name)?;
             let dur = f64_kw(&call.args, "duration", 0.25)?;
-            Ok(Moving2D::of(rig.clone(), transition_inertial_quintic_2d(clip_a, clip_b, "transition_2d", dur)))
+            Ok(Moving2D::of(rig.clone(), transition_inertial_quintic_2d(clip_a, clip_b, "transition_2d".to_string(), dur)))
         }
 
         "policy_rollout" | "policy_blend" => {

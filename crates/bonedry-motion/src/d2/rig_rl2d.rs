@@ -353,5 +353,6 @@ pub fn blend_rig2d_policy(
         end_effector,
         targets,
     );
+    let name: String = name.into();
     transition_inertial_quintic_2d(upstream, &rl_clip, name, blend_duration)
 }
