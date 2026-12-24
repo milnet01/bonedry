@@ -33,7 +33,7 @@ use bonedry_solve::{
 };
 use serde::Serialize;
 use std::cell::RefCell;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::hash::{DefaultHasher, Hash, Hasher};
 #[cfg(not(target_arch = "wasm32"))]
 use std::fs;
@@ -666,6 +666,7 @@ impl BoneDryEngine {
             }
             let marks = soft_marks(&cur);
             let waiting = joints_still_to_drive(&stage.name, &mut cur);
+            ASKED.take();
             cur = self.eval_call(
                 stage,
                 cur,
@@ -677,6 +678,7 @@ impl BoneDryEngine {
                 last_tel,
                 base_dir,
             )?;
+            check_arguments(stage, &ASKED.take())?;
             if let RuntimeVal::ClipBuilder { actuates, .. } = &mut cur {
                 actuates.extend(waiting);
             }
@@ -2665,7 +2667,41 @@ pub(crate) fn spin_or_swing(args: &[Arg], looped: bool, turn_deg: Option<f64>) -
     Ok((continuous, cyclic.unwrap_or(looped && !continuous)))
 }
 
+/// What a stage looks for among its arguments: the names, and how many arguments without one.
+#[derive(Default)]
+struct Asked {
+    names: BTreeSet<String>,
+    unnamed: usize,
+}
+
+thread_local! {
+    /// What the stage that runs now has looked for so far.
+    static ASKED: std::cell::RefCell<Asked> = std::cell::RefCell::default();
+}
+
+/// Refuse an argument that a stage never looked at: a misspelt setting would do nothing, without a word.
+#[inline(never)]
+fn check_arguments(call: &CallExpr, asked: &Asked) -> Result<(), String> {
+    let op = &call.name;
+    let takes = || match asked.names.iter().map(String::as_str).collect::<Vec<_>>().join(", ") {
+        names if names.is_empty() => "it takes none".to_string(),
+        names => format!("it looked for: {names}"),
+    };
+    if let Some(name) = call.args.iter().filter_map(|a| a.key.as_deref()).find(|k| !asked.names.contains(*k)) {
+        return Err(format!("{op}(): nothing uses the argument '{name}' here; {}", takes()));
+    }
+    if call.args.iter().filter(|a| a.key.is_none()).count() > asked.unnamed {
+        return Err(format!("{op}(): too many arguments without a name; {}", takes()));
+    }
+    Ok(())
+}
+
 pub(crate) fn get_kw<'a>(args: &'a [Arg], key: &str) -> Option<&'a Value> {
+    ASKED.with_borrow_mut(|a| {
+        if !a.names.contains(key) {
+            a.names.insert(key.to_string());
+        }
+    });
     args.iter()
         .find(|a| a.key.as_deref() == Some(key))
         .map(|a| &a.value)
@@ -2675,6 +2711,7 @@ pub(crate) fn get_pos_or_kw<'a>(args: &'a [Arg], pos: usize, key: &str) -> Optio
     if let Some(v) = get_kw(args, key) {
         return Some(v);
     }
+    ASKED.with_borrow_mut(|a| a.unnamed = a.unnamed.max(pos + 1));
     args.iter()
         .filter(|a| a.key.is_none())
         .nth(pos)

@@ -8,7 +8,7 @@ use std::sync::Arc;
 const HERO: &str = r##"
 skin = assembly_2d() | part_capsule("sleeve", len=0.5, r=0.06, at=(0.25, 1.0))
 r = skeleton_2d("h") | bone("body", head=(0,0.4), tail=(0,1.0), z_order=1) | bone("arm", parent="body", head=(0,1.0), tail=(0.3,1.0), z_order=2) | bone("hand", parent="arm", head=(0.3,1.0), tail=(0.5,1.0), z_order=3)
-  | bind_skin(mesh="sleeve") | cloth_cape(parent="body") | socket("grip", parent="hand", at=(0.1, 0.02), angle=30) | equip("sword", socket="grip")
+  | bind_skin(mesh="sleeve") | cloth_cape(attach="body") | socket("grip", parent="hand", at=(0.1, 0.02), angle=30) | equip("sword", socket="grip")
 a = r | animate(name="wave", duration=0.6, fps=10, loop=false) | actuate("j_arm", from=0, to=60) | event("ding", at=0.3) | hitbox("cut", bone="hand", from=0.1, to=0.4, radius=0.1)
 b = r | animate(name="nod", duration=0.4, fps=10, loop=false) | actuate("j_hand", from=0, to=30)
 c = a | mirror_clip(name="turned")

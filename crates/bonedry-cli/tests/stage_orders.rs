@@ -195,3 +195,39 @@ fn an_export_of_a_clip_that_is_not_there_is_refused() {
         assert!(err.contains(&format!("'{wrong}' is not a clip")), "{err}");
     }
 }
+
+/// A misspelt setting is named, not passed over in silence.
+#[test]
+fn a_setting_that_no_stage_knows_is_refused() {
+    for (script, want) in [
+        ("h = biped_rig(\"h\") | animate(name=\"w\") | walk_cycle(stirde=0.7)\n", "walk_cycle(): nothing uses the argument 'stirde' here"),
+        ("h = biped_2d(\"h\") | animate(name=\"w\") | walk_cycle(stirde=0.7)\n", "walk_cycle(): nothing uses the argument 'stirde' here"),
+        ("h = biped_2d(\"h\") | animate(name=\"w\") | smooth(0.05, 3)\n", "smooth(): too many arguments without a name"),
+    ] {
+        let err = run(script, false).err().unwrap_or_default();
+        assert!(err.contains(want), "{err}");
+    }
+    assert_eq!(run("h = biped_2d(\"h\") | animate(name=\"w\") | walk_cycle(stride=0.7) | smooth(halflife=0.05)\n", false).err(), None);
+}
+
+#[test]
+fn a_2d_figure_is_as_tall_as_its_script_says() {
+    let top = |make: &str| {
+        let mut engine = BoneDryEngine::new_in_memory();
+        engine.eval_script(&format!("h = {make}\n"), false, &[], None).expect(make);
+        let rig = engine.store.current.rig_2d.as_deref().unwrap().clone();
+        let points = |pick: fn(f64, f64) -> f64, from: f64| {
+            rig.links.iter().flat_map(|l| l.mesh.iter().flat_map(|m| m.positions.iter().map(|&p| l.rest_world.transform_point(p).y))).fold(from, pick)
+        };
+        assert!(rig.joints.iter().all(|j| {
+            let at = |l: bonedry_core::LinkId, p| rig.links[l.0].rest_world.transform_point(p);
+            (at(j.parent, j.anchor_parent) - at(j.child, j.anchor_child)).length() < 1e-9
+        }));
+        (points(f64::max, f64::MIN), points(f64::min, f64::MAX))
+    };
+    assert!((top("biped_2d(\"h\")").0 - bonedry_bind::BIPED_2D_HEIGHT).abs() < 1e-3);
+    assert!((top("biped_2d(\"h\", height=1.75)").0 - 1.75).abs() < 1e-3);
+    let ((high, low), (high0, low0)) = (top("ragdoll_2d(\"h\", height=3.27)"), top("ragdoll_2d(\"h\")"));
+    assert!((high - 2.0 * high0).abs() < 1e-3 && (low - 2.0 * low0).abs() < 1e-3);
+    assert!(run("h = biped_2d(\"h\", height=0)\n", false).err().unwrap_or_default().contains("height must be"));
+}

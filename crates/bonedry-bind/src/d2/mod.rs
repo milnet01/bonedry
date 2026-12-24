@@ -13,7 +13,7 @@ pub use inertia::{
     combine_mass_props_2d, compute_mesh2d_inertia, compute_polygon_inertia, compute_shape2d_inertia,
 };
 pub use presets::{
-    build_biped_2d, build_car_2d, build_plant_2d, build_quadruped_2d, build_ragdoll_2d,
+    build_biped_2d, build_car_2d, build_plant_2d, build_quadruped_2d, build_ragdoll_2d, resize_biped_2d, BIPED_2D_HEIGHT,
     limp_range_2d,
 };
 pub use props2d::{build_chest_prop_2d, build_rope_2d, build_sign_prop_2d, build_weapon_prop_2d};

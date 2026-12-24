@@ -39,7 +39,7 @@ rig = asm
 
 clip = animate(rig, duration=1.6, fps=30, loop=true, name="cycle")
   | actuate("g_master", from=0, to=90, ease="cubic", cyclic=true)
-  | smooth(mode="spring", halflife=0.04)
+  | smooth(halflife=0.04)
   | lint(swept_collision=true, ldlj=true, loop_closure=true)
 
 export(rig, clip, out=["strip_8f.png", "mech_arm.glb", "mech_arm.mjcf", "mech_arm.urdf", "mech_arm.ue.glb"])

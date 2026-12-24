@@ -7,7 +7,7 @@ use crate::engine::{
 };
 use bonedry_bind::{
     bind_rigid_2d, bind_skin_2d, build_biped_2d, build_car_2d, build_plant_2d, build_quadruped_2d,
-    build_ragdoll_2d, recompute_rig2d_inertia, PartInput2D, Skin2DConfig, Skin2DMethod,
+    build_ragdoll_2d, resize_biped_2d, BIPED_2D_HEIGHT, recompute_rig2d_inertia, PartInput2D, Skin2DConfig, Skin2DMethod,
 };
 use bonedry_core::d2::{parse_svg_str, SvgImportOptions};
 use bonedry_core::dsl::{CallExpr, Value};
@@ -213,6 +213,17 @@ pub(crate) fn ensure_clip_2d<'a>(
 }
 
 #[allow(clippy::too_many_arguments)]
+/// Give a two-legged figure the `height` its script asks for.
+fn stand_as_tall_as_asked(rig: &mut Rig2D, args: &[bonedry_core::dsl::Arg], units_scale: f64) -> Result<(), String> {
+    if let Some(height) = opt_f64(get_kw(args, "height"))?.map(|h| h * units_scale) {
+        if !(0.05..=50.0).contains(&height) {
+            return Err(format!("height must be from 0.05 to 50 m, not {height}"));
+        }
+        resize_biped_2d(rig, height / BIPED_2D_HEIGHT);
+    }
+    Ok(())
+}
+
 pub(crate) fn eval_call_2d(
     engine: &BoneDryEngine,
     call: &CallExpr,
@@ -432,6 +443,7 @@ pub(crate) fn eval_call_2d(
             let name = opt_str(get_pos_or_kw(&call.args, 0, "name"))?.unwrap_or("biped_2d");
             let style = str_kw(&call.args, "style", "side")?;
             let mut rig = build_biped_2d(name, style);
+            stand_as_tall_as_asked(&mut rig, &call.args, units_scale)?;
             rig.ppu = ppu_2d;
             Ok(RuntimeVal::Rig2D(rig))
         }
@@ -446,6 +458,7 @@ pub(crate) fn eval_call_2d(
         "ragdoll_2d" => {
             let name = opt_str(get_pos_or_kw(&call.args, 0, "name"))?.unwrap_or("ragdoll_2d");
             let mut rig = build_ragdoll_2d(name);
+            stand_as_tall_as_asked(&mut rig, &call.args, units_scale)?;
             rig.ppu = ppu_2d;
             Ok(RuntimeVal::Rig2D(rig))
         }

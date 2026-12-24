@@ -243,6 +243,40 @@ pub fn build_biped_2d(name: impl Into<String>, style: &str) -> Rig2D {
     rig
 }
 
+/// How tall [`build_biped_2d`] draws its figure, from the ground to the top of the head.
+pub const BIPED_2D_HEIGHT: f64 = 1.635;
+
+/// Resize a figure fresh from [`build_biped_2d`] or [`build_ragdoll_2d`], of the same material, about the origin.
+/// Only what those two build is resized.
+pub fn resize_biped_2d(rig: &mut Rig2D, factor: f64) {
+    let grow = Transform2D { scale: Vec2::splat(factor), ..Transform2D::IDENTITY };
+    for l in &mut rig.links {
+        l.rest_world.pos *= factor;
+        l.bone_length = l.bone_length.map(|b| b * factor);
+        l.mesh = l.mesh.as_ref().map(|m| Arc::new(m.transformed(&grow)));
+        l.colliders.iter_mut().for_each(|c| *c = c.scaled(grow.scale));
+        let body = &mut l.inertial;
+        body.mass *= factor.powi(2);
+        body.area *= factor.powi(2);
+        body.com_local *= factor;
+        body.inertia_z *= factor.powi(4);
+        body.max_radius_from_com *= factor;
+    }
+    for j in &mut rig.joints {
+        j.anchor_parent *= factor;
+        j.anchor_child *= factor;
+    }
+    for c in &mut rig.cloths {
+        c.rest_positions.iter_mut().for_each(|p| *p *= factor);
+        c.pins.iter_mut().for_each(|p| p.local_offset *= factor);
+        c.material.thickness *= factor;
+    }
+    for ik in &mut rig.ik_constraints {
+        ik.target_world *= factor;
+        ik.softness *= factor;
+    }
+}
+
 /// How far a limp two-legged figure turns the joint that holds `child`, from rest.
 #[must_use]
 pub fn limp_range_2d(child: &str) -> Option<(f64, f64)> {

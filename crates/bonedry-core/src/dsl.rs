@@ -545,7 +545,7 @@ rig = asm
   | auto_inertia(density=2700)
 clip = animate(rig, duration=2.0, fps=60, loop=true)
   | actuate("shoulder", from=-45, to=45, ease="cubic", cyclic=true)
-  | smooth(mode="spring", halflife=0.05)
+  | smooth(halflife=0.05)
 export(rig, clip, out=["strip.png", "arm.glb", "arm.mjcf", "arm.urdf"])
 "#;
         let prog = parse_program(src).expect("should parse");

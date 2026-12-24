@@ -16,7 +16,7 @@ fn files(script: &str, names: &[&str]) -> (SceneState, Vec<String>) {
     (now, names.iter().map(text).collect())
 }
 
-const KNIGHT: &str = r#"r = biped_2d("k", height=1.75) | cloth_cape("cape", parent="torso", z_order=-3) | socket("grip", parent="forearm_R", at=(0.24, 0.01), angle=12) | equip("sword", socket="grip", z_order=1)
+const KNIGHT: &str = r#"r = biped_2d("k", height=1.75) | cloth_cape("cape", attach="torso", z_order=-3) | socket("grip", parent="forearm_R", at=(0.24, 0.01), angle=12) | equip("sword", socket="grip", z_order=1)
 c = r | animate(name="go", duration=0.4, fps=10, loop=false) | actuate("j_head", from=0, to=20) | draw_order(time=0.2, order=["head", "torso"])
 "#;
 

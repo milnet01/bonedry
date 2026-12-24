@@ -101,7 +101,7 @@ clip = animate(rig, duration=2.4, fps=60, loop=true)
              solver="sdls", posture_weight=0.05)
   | explode(axis="auto", factor=1.8, ease="smoothstep")
   | turntable(turns=1, axis=z)
-  | smooth(mode="spring", halflife=0.06)    // Holden exact R3 & SO(3) spring
+  | smooth(halflife=0.06)    // Holden exact R3 & SO(3) spring
   | lint(swept_collision=true, ldlj=true, loop_closure=true)
 
 // 4. Single-Turn Export (dispatched via core + addon ExportRegistry)
