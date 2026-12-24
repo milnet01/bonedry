@@ -1,4 +1,4 @@
-use crate::engine_2d::{eval_call_2d, finalize_clip_builder_2d, is_2d_call};
+use crate::engine_2d::{eval_call_2d, is_2d_call, Moving2D};
 use bonedry_bind::{
     bake_twist_bones, bind_geodesic_voxel, bind_rigid_assembly, build_chest_prop_3d, spread_twist,
     build_door_prop_3d, build_quadruped_rig_3d, build_rootcause_tree_rig, build_rope_3d,
@@ -8,7 +8,7 @@ use bonedry_bind::{
 };
 use bonedry_core::dsl::{parse_program, Arg, CallExpr, PipeExpr, Stmt, Value};
 use bonedry_core::{
-    Axis, Clip, Clip2D, DeformMode, DrawOrderEvent2D, EqualityConstraint, EqualityConstraint2D,
+    Axis, Clip, Clip2D, DeformMode, EqualityConstraint, EqualityConstraint2D,
     EquippedProp3D, ExportArtifact, ExportContext, FaceMarks, JointKind, Link, LinkId, LinkTrack, LintReport,
     PistonSpec, Quat, Rig2D, RigGraph, SceneDomain, SkinBinding, Socket3D, TendonSpec, Transform,
     TriMesh, TxStore, Vec2, Vec3,
@@ -21,8 +21,8 @@ use bonedry_motion::{
     apply_secondary_chain, build_humanoid_balance_rig, extract_joint_state_from_clip,
     apply_actuate, generate_actuate, generate_explode, generate_ik_track, generate_turntable, generate_walk_cycle,
     generate_wind_sway, rollout_balance_policy, rollout_rig_policy, smooth_clip_spring,
-    transition_inertial_quintic, ActuateTarget, ActuateTarget2D, BalanceEpisodeTelemetry, EaseMode,
-    ExplodeAxis, IkSolver3DKind, IkTrack2DSpec, IkTrackSpec, Keyframe2DSpec, PolicyMlp, RigEpisodeTelemetry,
+    transition_inertial_quintic, ActuateTarget, BalanceEpisodeTelemetry, EaseMode,
+    ExplodeAxis, IkSolver3DKind, IkTrackSpec, PolicyMlp, RigEpisodeTelemetry,
     RigRlSpec, RigRolloutConfig, ShoveEvent, StrideWheelConfig, WindSwayConfig, BALANCE_ACT_DIM,
     BALANCE_OBS_DIM,
 };
@@ -64,29 +64,94 @@ pub(crate) enum RuntimeVal {
     Unit,
     Assembly(Vec<AssemblyPart>),
     Rig(RigGraph),
-    ClipBuilder {
-        rig: Box<RigGraph>,
-        name: String,
-        duration: f64,
-        fps: f64,
-        looped: bool,
-        actuates: Vec<ActuateTarget>,
-        clip: Option<Box<Clip>>,
-    },
+    ClipBuilder(Box<Moving>),
     Assembly2D(Vec<PartInput2D>),
     Rig2D(Rig2D),
-    ClipBuilder2D {
-        rig: Box<Rig2D>,
-        name: String,
-        duration: f64,
-        fps: f64,
-        looped: bool,
-        actuates: Vec<ActuateTarget2D>,
-        ik_tracks: Vec<IkTrack2DSpec>,
-        keyframes: Vec<Keyframe2DSpec>,
-        draw_orders: Vec<DrawOrderEvent2D>,
-        clip: Option<Box<Clip2D>>,
-    },
+    ClipBuilder2D(Box<Moving2D>),
+}
+
+/// A figure, and the movement that a script builds up for it from animate() on.
+#[derive(Debug, Clone)]
+pub(crate) struct Moving {
+    pub(crate) rig: Box<RigGraph>,
+    pub(crate) name: String,
+    pub(crate) duration: f64,
+    pub(crate) fps: f64,
+    pub(crate) looped: bool,
+    pub(crate) actuates: Vec<ActuateTarget>,
+    pub(crate) clip: Option<Box<Clip>>,
+}
+
+impl Moving {
+    /// A finished clip and the figure it moves.
+    #[inline(never)]
+    pub(crate) fn of(rig: Box<RigGraph>, clip: Clip) -> RuntimeVal {
+        RuntimeVal::ClipBuilder(Box::new(Self {
+            rig,
+            name: clip.name.clone(),
+            duration: clip.duration,
+            fps: clip.fps,
+            looped: clip.looped,
+            actuates: Vec::new(),
+            clip: Some(Box::new(clip)),
+        }))
+    }
+
+    /// The same figure with a new movement.
+    pub(crate) fn with(self: Box<Self>, clip: Clip) -> RuntimeVal {
+        Self::of(self.rig, clip)
+    }
+
+    /// Lay the joint moves that still wait over the movement, or make one of them. Each is laid once.
+    #[inline(never)]
+    fn lay(&mut self, solver: XpbdConfig) {
+        let drives = std::mem::take(&mut self.actuates);
+        match &mut self.clip {
+            Some(c) if !drives.is_empty() => apply_actuate(&self.rig, c, &drives),
+            None if !drives.is_empty() => {
+                let made = generate_actuate(&self.rig, self.name.clone(), self.duration, self.fps, self.looped, &drives, solver);
+                self.clip = Some(Box::new(made));
+            }
+            _ => {}
+        }
+    }
+
+    #[inline(never)]
+    fn finish(&mut self) {
+        self.lay(XpbdConfig::default());
+        if let Some(c) = &mut self.clip {
+            spread_twist(&self.rig, c);
+        }
+    }
+}
+
+/// The figure and its movement, for a stage that changes the movement, with every joint move laid.
+#[inline(never)]
+pub(crate) fn moving<'a>(val: &'a mut RuntimeVal, op: &str) -> Result<&'a mut Moving, String> {
+    let RuntimeVal::ClipBuilder(m) = val else {
+        return Err(format!("{op}() must follow a 3D clip stage"));
+    };
+    m.finish();
+    Ok(m)
+}
+
+/// What animate() began, for a stage that makes a new movement.
+#[inline(never)]
+pub(crate) fn animated(val: RuntimeVal, op: &str) -> Result<Box<Moving>, String> {
+    match val {
+        RuntimeVal::ClipBuilder(m) => Ok(m),
+        _ => Err(format!("{op}() must follow animate()")),
+    }
+}
+
+/// A clip that a script has given a name, and its figure.
+#[inline(never)]
+pub(crate) fn clip_named<'a>(env: &'a HashMap<String, RuntimeVal>, name: &str, op: &str) -> Result<(&'a Box<RigGraph>, &'a Clip), String> {
+    match env.get(name) {
+        Some(RuntimeVal::ClipBuilder(m)) => m.clip.as_deref().map(|c| (&m.rig, c)),
+        _ => None,
+    }
+    .ok_or_else(|| format!("{op}(): 3D clip '{name}' not found"))
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -335,36 +400,24 @@ impl BoneDryEngine {
         let mut last_tel: Option<LastTelemetry> = None;
 
         for stmt in &prog.stmts {
-            match stmt {
-                Stmt::Assign { name, expr } => {
-                    let val = self.eval_pipe(
-                        expr,
-                        &env,
-                        &mut units_scale,
-                        &mut ppu_2d,
-                        &mut lint_cfg,
-                        &mut pending_artifacts,
-                        &mut last_tel,
-                        base_dir,
-                    )?;
-                    let val = self.finish_val(val);
-                    self.commit_val(name, &val, units_scale, ppu_2d);
-                    env.insert(name.clone(), val);
-                }
-                Stmt::Expr(expr) => {
-                    let val = self.eval_pipe(
-                        expr,
-                        &env,
-                        &mut units_scale,
-                        &mut ppu_2d,
-                        &mut lint_cfg,
-                        &mut pending_artifacts,
-                        &mut last_tel,
-                        base_dir,
-                    )?;
-                    let val = self.finish_val(val);
-                    self.commit_val("_last", &val, units_scale, ppu_2d);
-                }
+            let (name, expr) = match stmt {
+                Stmt::Assign { name, expr } => (Some(name), expr),
+                Stmt::Expr(expr) => (None, expr),
+            };
+            let val = self.eval_pipe(
+                expr,
+                &env,
+                &mut units_scale,
+                &mut ppu_2d,
+                &mut lint_cfg,
+                &mut pending_artifacts,
+                &mut last_tel,
+                base_dir,
+            )?;
+            let val = self.finish_val(val);
+            self.commit_val(name.map_or("_last", |n| n), &val, units_scale, ppu_2d);
+            if let Some(name) = name {
+                env.insert(name.clone(), val);
             }
         }
         if last_tel.is_some() {
@@ -519,58 +572,34 @@ impl BoneDryEngine {
     /// `finalize_val`, then the garments and hair, which hang from the last poses.
     pub(crate) fn finish_val(&self, val: RuntimeVal) -> RuntimeVal {
         let mut val = self.finalize_val(val);
-        if let RuntimeVal::ClipBuilder { rig, clip: Some(c), .. } = &mut val {
-            hang_cloth(rig, c);
+        if let RuntimeVal::ClipBuilder(m) = &mut val {
+            if let Some(c) = &mut m.clip {
+                hang_cloth(&m.rig, c);
+            }
         }
         val
     }
 
-    pub(crate) fn finalize_val(&self, val: RuntimeVal) -> RuntimeVal {
-        match val {
-            RuntimeVal::ClipBuilder {
-                rig,
-                name,
-                duration,
-                fps,
-                looped,
-                actuates,
-                clip,
-            } => {
-                let mut final_clip = if let Some(mut c) = clip {
-                    if !actuates.is_empty() {
-                        apply_actuate(&rig, &mut c, &actuates);
-                    }
-                    Some(c)
-                } else if !actuates.is_empty() {
-                    Some(Box::new(generate_actuate(
-                        &rig,
-                        name.clone(),
-                        duration,
-                        fps,
-                        looped,
-                        &actuates,
-                        XpbdConfig::default(),
-                    )))
-                } else {
-                    None
-                };
-                if let Some(ref mut c) = final_clip {
-                    spread_twist(&rig, c);
-                }
-                RuntimeVal::ClipBuilder {
-                    rig,
-                    name,
-                    duration,
-                    fps,
-                    looped,
-                    // Each is laid once.
-                    actuates: Vec::new(),
-                    clip: final_clip,
-                }
-            }
-            RuntimeVal::ClipBuilder2D { .. } => finalize_clip_builder_2d(val),
-            other => other,
+    pub(crate) fn finalize_val(&self, mut val: RuntimeVal) -> RuntimeVal {
+        match &mut val {
+            RuntimeVal::ClipBuilder(m) => m.finish(),
+            RuntimeVal::ClipBuilder2D(m) => m.finish(),
+            _ => {}
         }
+        val
+    }
+
+    /// The policy that a stage names, and whether it is the one that keeps the balance walker on its feet.
+    #[inline(never)]
+    fn read_policy(&self, call: &CallExpr, rig: &RigGraph, base_dir: Option<&Path>) -> Result<(PolicyMlp, bool), String> {
+        let raw = self.read_input_bytes(name_at(call, 0, "policy=\"path.bdpol.json\"")?, base_dir)?;
+        let text = std::str::from_utf8(&raw).map_err(|e| format!("policy file is not valid UTF-8: {e}"))?;
+        let policy = PolicyMlp::from_json_str(text)?;
+        let balances = policy.obs_dim == BALANCE_OBS_DIM
+            && policy.act_dim == BALANCE_ACT_DIM
+            && rig.link_id("pelvis").is_some()
+            && rig.link_id("foot_L").is_some();
+        Ok((policy, balances))
     }
 
     fn commit_val(&mut self, var_name: &str, val: &RuntimeVal, units_scale: f64, ppu_2d: f64) {
@@ -587,9 +616,9 @@ impl BoneDryEngine {
                 self.store.current.parts = Arc::new(map);
             }
             RuntimeVal::Rig(rig) => self.set_rig(rig),
-            RuntimeVal::ClipBuilder { rig, clip, .. } => {
-                self.set_rig(rig);
-                if let Some(c) = clip {
+            RuntimeVal::ClipBuilder(m) => {
+                self.set_rig(&m.rig);
+                if let Some(c) = &m.clip {
                     let mut clips = (*self.store.current.clips).clone();
                     let key = if var_name == "_last" {
                         c.name.clone()
@@ -612,9 +641,9 @@ impl BoneDryEngine {
                 self.store.current.parts_2d = Arc::new(map);
             }
             RuntimeVal::Rig2D(rig) => self.set_rig_2d(rig),
-            RuntimeVal::ClipBuilder2D { rig, clip, .. } => {
-                self.set_rig_2d(rig);
-                if let Some(c) = clip {
+            RuntimeVal::ClipBuilder2D(m) => {
+                self.set_rig_2d(&m.rig);
+                if let Some(c) = &m.clip {
                     let mut clips = (*self.store.current.clips_2d).clone();
                     let key = if var_name == "_last" {
                         c.name.clone()
@@ -688,8 +717,8 @@ impl BoneDryEngine {
                 base_dir,
             )?;
             check_arguments(stage, &ASKED.take())?;
-            if let RuntimeVal::ClipBuilder { actuates, .. } = &mut cur {
-                actuates.extend(waiting);
+            if let RuntimeVal::ClipBuilder(m) = &mut cur {
+                m.actuates.extend(waiting);
             }
             check_cloth(&cur)?;
             drop_left_behind(&marks, &mut cur);
@@ -747,9 +776,7 @@ impl BoneDryEngine {
         let sc = *units_scale;
         match call.name.as_str() {
             "units" => {
-                let u = get_pos_or_kw(&call.args, 0, "unit")
-                    .ok_or("units() expects \"m\", \"mm\", \"cm\", or \"px\"")?
-                    .as_str()?;
+                let u = name_at(call, 0, "unit")?;
                 if u == "px" {
                     let ppu = f64_kw(&call.args, "ppu", 100.0)?
                         .max(1.0);
@@ -792,222 +819,85 @@ impl BoneDryEngine {
                     .collect();
                 Ok(RuntimeVal::Assembly(parts))
             }
-            "part_box" => {
-                let mut parts = match input {
-                    RuntimeVal::Assembly(p) => p,
-                    RuntimeVal::Unit => Vec::new(),
-                    _ => return Err("part_box() requires an assembly input".into()),
+            "part_box" | "part_cyl" | "part_gear" | "part_capsule" => {
+                let mut parts = assembly_input(input, &call.name)?;
+                let name = name_at(call, 0, "name")?.to_string();
+                let size = |key: &str| Ok::<f64, String>(need(call, key)?.as_f64()? * sc);
+                let segs = |default: f64| Ok::<usize, String>(f64_kw(&call.args, "segs", default)?.min(4096.0) as usize);
+                let mut mesh = match call.name.as_str() {
+                    "part_box" => {
+                        let size = need(call, "size=(sx,sy,sz)")?.as_vec3()? * sc;
+                        TriMesh::make_box(name.clone(), size.x, size.y, size.z)
+                    }
+                    "part_cyl" => TriMesh::make_cylinder(name.clone(), size("r")?, size("h")?, segs(24.0)?, parse_axis(get_kw(&call.args, "axis"))?),
+                    "part_gear" => {
+                        let teeth = need(call, "teeth")?.as_f64()? as usize;
+                        if teeth > 4096 {
+                            return Err(format!("part_gear(): {teeth} teeth, the limit is 4096"));
+                        }
+                        TriMesh::make_gear(name.clone(), teeth, size("module")?, f64_kw(&call.args, "thickness", 0.02)? * sc)
+                    }
+                    _ => {
+                        let len = if get_kw(&call.args, "len").is_none() && get_kw(&call.args, "h").is_some() { "h" } else { "len" };
+                        TriMesh::make_capsule(name.clone(), size("r")?, size(len)?, segs(16.0)?, 4, parse_axis(get_kw(&call.args, "axis"))?)
+                    }
                 };
-                let name = get_pos_or_kw(&call.args, 0, "name")
-                    .ok_or("part_box() requires name")?
-                    .as_str()?
-                    .to_string();
-                let size = get_kw(&call.args, "size")
-                    .ok_or("part_box() requires size=(sx,sy,sz)")?
-                    .as_vec3()?
-                    * sc;
-                let at = vec3_kw(&call.args, "at", Vec3::ZERO)?
-                    * sc;
-                let rot_deg = vec3_kw(&call.args, "rot", Vec3::ZERO)?;
-                let mut mesh = TriMesh::make_box(name.clone(), size.x, size.y, size.z);
+                let at = vec3_kw(&call.args, "at", Vec3::ZERO)? * sc;
+                let rot = if call.name == "part_capsule" { Quat::IDENTITY } else { turn_kw(&call.args)? };
                 if let Some(c) = opt_vec3(get_kw(&call.args, "color"))? {
                     mesh = mesh.with_color(c.x as f32, c.y as f32, c.z as f32);
                 }
-                let tf = Transform::from_pos_rot(
-                    at,
-                    Quat::from_euler_xyz(
-                        rot_deg.x.to_radians(),
-                        rot_deg.y.to_radians(),
-                        rot_deg.z.to_radians(),
-                    ),
-                );
-                parts.push(AssemblyPart::simple(PartInput { name, mesh: Arc::new(mesh), rest_world: tf, tags: Vec::new() }));
-                Ok(RuntimeVal::Assembly(parts))
-            }
-            "part_cyl" => {
-                let mut parts = match input {
-                    RuntimeVal::Assembly(p) => p,
-                    RuntimeVal::Unit => Vec::new(),
-                    _ => return Err("part_cyl() requires an assembly input".into()),
-                };
-                let name = get_pos_or_kw(&call.args, 0, "name")
-                    .ok_or("part_cyl() requires name")?
-                    .as_str()?
-                    .to_string();
-                let r = get_kw(&call.args, "r").ok_or("part_cyl() requires r")?.as_f64()? * sc;
-                let h = get_kw(&call.args, "h").ok_or("part_cyl() requires h")?.as_f64()? * sc;
-                let segs = f64_kw(&call.args, "segs", 24.0)?.min(4096.0) as usize;
-                let axis = parse_axis(get_kw(&call.args, "axis"))?;
-                let at = vec3_kw(&call.args, "at", Vec3::ZERO)?
-                    * sc;
-                let rot_deg = vec3_kw(&call.args, "rot", Vec3::ZERO)?;
-                let mut mesh = TriMesh::make_cylinder(name.clone(), r, h, segs, axis);
-                if let Some(c) = opt_vec3(get_kw(&call.args, "color"))? {
-                    mesh = mesh.with_color(c.x as f32, c.y as f32, c.z as f32);
-                }
-                let tf = Transform::from_pos_rot(
-                    at,
-                    Quat::from_euler_xyz(
-                        rot_deg.x.to_radians(),
-                        rot_deg.y.to_radians(),
-                        rot_deg.z.to_radians(),
-                    ),
-                );
-                parts.push(AssemblyPart::simple(PartInput { name, mesh: Arc::new(mesh), rest_world: tf, tags: Vec::new() }));
-                Ok(RuntimeVal::Assembly(parts))
-            }
-            "part_gear" => {
-                let mut parts = match input {
-                    RuntimeVal::Assembly(p) => p,
-                    RuntimeVal::Unit => Vec::new(),
-                    _ => return Err("part_gear() requires an assembly input".into()),
-                };
-                let name = get_pos_or_kw(&call.args, 0, "name")
-                    .ok_or("part_gear() requires name")?
-                    .as_str()?
-                    .to_string();
-                let teeth = get_kw(&call.args, "teeth")
-                    .ok_or("part_gear() requires teeth")?
-                    .as_f64()? as usize;
-                if teeth > 4096 {
-                    return Err(format!("part_gear(): {teeth} teeth, the limit is 4096"));
-                }
-                let module = get_kw(&call.args, "module")
-                    .ok_or("part_gear() requires module")?
-                    .as_f64()?
-                    * sc;
-                let thickness = f64_kw(&call.args, "thickness", 0.02)?
-                    * sc;
-                let at = vec3_kw(&call.args, "at", Vec3::ZERO)?
-                    * sc;
-                let rot_deg = vec3_kw(&call.args, "rot", Vec3::ZERO)?;
-                let mut mesh = TriMesh::make_gear(name.clone(), teeth, module, thickness);
-                if let Some(c) = opt_vec3(get_kw(&call.args, "color"))? {
-                    mesh = mesh.with_color(c.x as f32, c.y as f32, c.z as f32);
-                }
-                let tf = Transform::from_pos_rot(
-                    at,
-                    Quat::from_euler_xyz(
-                        rot_deg.x.to_radians(),
-                        rot_deg.y.to_radians(),
-                        rot_deg.z.to_radians(),
-                    ),
-                );
-                parts.push(AssemblyPart::simple(PartInput { name, mesh: Arc::new(mesh), rest_world: tf, tags: Vec::new() }));
-                Ok(RuntimeVal::Assembly(parts))
-            }
-            "part_capsule" => {
-                let mut parts = match input {
-                    RuntimeVal::Assembly(p) => p,
-                    RuntimeVal::Unit => Vec::new(),
-                    _ => return Err("part_capsule() requires an assembly input".into()),
-                };
-                let name = get_pos_or_kw(&call.args, 0, "name")
-                    .ok_or("part_capsule() requires name")?
-                    .as_str()?
-                    .to_string();
-                let r = get_kw(&call.args, "r").ok_or("part_capsule() requires r")?.as_f64()? * sc;
-                let len = get_kw(&call.args, "len")
-                    .or_else(|| get_kw(&call.args, "h"))
-                    .ok_or("part_capsule() requires len")?
-                    .as_f64()?
-                    * sc;
-                let segs = f64_kw(&call.args, "segs", 16.0)?.min(4096.0) as usize;
-                let axis = parse_axis(get_kw(&call.args, "axis"))?;
-                let at = vec3_kw(&call.args, "at", Vec3::ZERO)?
-                    * sc;
-                let mut mesh = TriMesh::make_capsule(name.clone(), r, len, segs, 4, axis);
-                if let Some(c) = opt_vec3(get_kw(&call.args, "color"))? {
-                    mesh = mesh.with_color(c.x as f32, c.y as f32, c.z as f32);
-                }
-                parts.push(AssemblyPart::simple(PartInput {
-                    name,
-                    mesh: Arc::new(mesh),
-                    rest_world: Transform::from_pos(at),
-                    tags: Vec::new(),
-                }));
+                parts.push(AssemblyPart::simple(PartInput { name, mesh: Arc::new(mesh), rest_world: Transform::from_pos_rot(at, rot), tags: Vec::new() }));
                 Ok(RuntimeVal::Assembly(parts))
             }
             "part_biped" => {
-                let mut parts = match input {
-                    RuntimeVal::Assembly(p) => p,
-                    RuntimeVal::Unit => Vec::new(),
-                    _ => return Err("part_biped() requires an assembly input".into()),
-                };
-                let name = opt_str(get_pos_or_kw(&call.args, 0, "name"))?.unwrap_or("biped_body")
-                    .to_string();
-                let mesh = TriMesh::make_biped_proxy(name.clone());
-                parts.push(AssemblyPart::simple(PartInput {
-                    name,
-                    mesh: Arc::new(mesh),
-                    rest_world: Transform::IDENTITY,
-                    tags: Vec::new(),
-                }));
+                let mut parts = assembly_input(input, "part_biped")?;
+                let name = named(call, "biped_body")?.to_string();
+                let mesh = Arc::new(TriMesh::make_biped_proxy(name.clone()));
+                parts.push(AssemblyPart::simple(PartInput { name, mesh, rest_world: Transform::IDENTITY, tags: Vec::new() }));
                 Ok(RuntimeVal::Assembly(parts))
             }
             "skeleton" => {
-                let name = opt_str(get_pos_or_kw(&call.args, 0, "name"))?.unwrap_or("skeleton");
+                let name = named(call, "skeleton")?;
                 Ok(RuntimeVal::Rig(RigGraph::new(name)))
             }
             "bone" => {
                 let mut rig = expect_rig(input, "bone()")?;
-                let bname = get_pos_or_kw(&call.args, 0, "name")
-                    .ok_or("bone() requires name")?
-                    .as_str()?
-                    .to_string();
-                let parent = match opt_str(get_kw(&call.args, "parent"))? {
-                    Some(pn) => Some(
-                        rig.link_id(pn)
-                            .ok_or_else(|| format!("bone '{bname}': unknown parent '{pn}'"))?,
-                    ),
-                    None => None,
-                };
-                let head = get_kw(&call.args, "head")
-                    .ok_or("bone() requires head=(x,y,z)")?
-                    .as_vec3()?
-                    * sc;
-                let tail = get_kw(&call.args, "tail")
-                    .ok_or("bone() requires tail=(x,y,z)")?
-                    .as_vec3()?
-                    * sc;
-                let tag = get_kw(&call.args, "tag")
-                    .map(|v| v.as_str().map(|s| s.to_string()))
-                    .transpose()?;
+                let bname = name_at(call, 0, "name")?.to_string();
+                let parent = get_kw(&call.args, "parent").map(|p| bone(&rig, call, p)).transpose()?;
+                let head = need(call, "head=(x,y,z)")?.as_vec3()? * sc;
+                let tail = need(call, "tail=(x,y,z)")?.as_vec3()? * sc;
+                let tag = opt_str(get_kw(&call.args, "tag"))?.map(str::to_string);
                 rig.add_bone_world(bname, parent, head, tail, tag);
                 Ok(RuntimeVal::Rig(rig))
             }
             "humanoid_balance_rig" => {
-                let name = opt_str(get_pos_or_kw(&call.args, 0, "name"))?.unwrap_or("balance_walker");
+                let name = named(call, "balance_walker")?;
                 Ok(RuntimeVal::Rig(build_humanoid_balance_rig(name)))
             }
             "rope_3d" => {
-                let name = opt_str(get_pos_or_kw(&call.args, 0, "name"))?.unwrap_or("rope");
-                let from = vec3_kw(&call.args, "from", Vec3::new(-1.0, 0.0, 2.0))?
-                    * sc;
-                let to = vec3_kw(&call.args, "to", Vec3::new(1.0, 0.0, 2.0))?
-                    * sc;
+                let name = named(call, "rope")?;
+                let from = vec3_kw(&call.args, "from", Vec3::new(-1.0, 0.0, 2.0))? * sc;
+                let to = vec3_kw(&call.args, "to", Vec3::new(1.0, 0.0, 2.0))? * sc;
                 let segments = count_kw(&call.args, "segments", 8, 1000)?;
-                let radius = f64_kw(&call.args, "radius", 0.028)?
-                    * sc;
+                let radius = f64_kw(&call.args, "radius", 0.028)? * sc;
                 let pin_end = bool_kw(&call.args, "pin_end", false)?;
                 Ok(RuntimeVal::Rig(build_rope_3d(name, from, to, segments, radius, pin_end)?))
             }
             "prop_chest" => {
-                let name = opt_str(get_pos_or_kw(&call.args, 0, "name"))?.unwrap_or("chest");
+                let name = named(call, "chest")?;
                 Ok(RuntimeVal::Rig(build_chest_prop_3d(name)?))
             }
             "prop_door" => {
-                let name = opt_str(get_pos_or_kw(&call.args, 0, "name"))?.unwrap_or("door");
+                let name = named(call, "door")?;
                 Ok(RuntimeVal::Rig(build_door_prop_3d(name)?))
             }
             "quadruped_rig" => {
-                let name = opt_str(get_pos_or_kw(&call.args, 0, "name"))?.unwrap_or("quadruped");
+                let name = named(call, "quadruped")?;
                 Ok(RuntimeVal::Rig(build_quadruped_rig_3d(name)?))
             }
             "load_anim" => {
-                let path_s = get_pos_or_kw(&call.args, 0, "path")
-                    .ok_or("load_anim() requires path=\"file.glb\"")?
-                    .as_str()?;
+                let path_s = name_at(call, 0, "path=\"file.glb\"")?;
                 let clip_idx = f64_kw(&call.args, "clip", 0.0)? as usize;
                 let bytes = self.read_input_bytes(path_s, base_dir)?;
                 let (rig, mut clips) = import_glb_animated_bytes(&bytes)?;
@@ -1019,24 +909,10 @@ impl BoneDryEngine {
                 } else {
                     clips.remove(0)
                 };
-                let cname = chosen.name.clone();
-                let dur = chosen.duration;
-                let fps = chosen.fps;
-                let looped = chosen.looped;
-                Ok(RuntimeVal::ClipBuilder {
-                    rig: Box::new(rig),
-                    name: cname,
-                    duration: dur,
-                    fps,
-                    looped,
-                    actuates: Vec::new(),
-                    clip: Some(Box::new(chosen)),
-                })
+                Ok(Moving::of(Box::new(rig), chosen))
             }
             "load_bvh" => {
-                let path_s = get_pos_or_kw(&call.args, 0, "path")
-                    .ok_or("load_bvh() requires path=\"file.bvh\"")?
-                    .as_str()?;
+                let path_s = name_at(call, 0, "path=\"file.bvh\"")?;
                 let scale = opt_f64(get_kw(&call.args, "scale"))?;
                 let up_s = str_kw(&call.args, "up", "y")?;
                 let up_axis = up_s.chars().next().unwrap_or('y');
@@ -1062,18 +938,7 @@ impl BoneDryEngine {
                         normalize_names,
                     },
                 )?;
-                let dur = clip.duration;
-                let fps = clip.fps;
-                let looped = clip.looped;
-                Ok(RuntimeVal::ClipBuilder {
-                    rig: Box::new(rig),
-                    name: cname,
-                    duration: dur,
-                    fps,
-                    looped,
-                    actuates: Vec::new(),
-                    clip: Some(Box::new(clip)),
-                })
+                Ok(Moving::of(Box::new(rig), clip))
             }
             "scale_rig" => {
                 let mut rig = expect_rig(input, "scale_rig()")?;
@@ -1083,14 +948,14 @@ impl BoneDryEngine {
                 Ok(RuntimeVal::Rig(rig))
             }
             "turn" => {
-                let yaw = get_pos_or_kw(&call.args, 0, "yaw").ok_or("turn() requires yaw in degrees, e.g. turn(-90)")?.as_f64()?;
+                let yaw = need_at(call, 0, "yaw in degrees, e.g. turn(-90)")?.as_f64()?;
                 let by = Transform::from_pos_rot(Vec3::ZERO, Quat::from_axis_angle(Vec3::Z, yaw.to_radians()));
                 let mut val = self.finalize_val(input);
                 match &mut val {
                     RuntimeVal::Rig(rig) => rig.turn(&by),
-                    RuntimeVal::ClipBuilder { rig, clip, .. } => {
-                        rig.turn(&by);
-                        if let Some(c) = clip {
+                    RuntimeVal::ClipBuilder(m) => {
+                        m.rig.turn(&by);
+                        if let Some(c) = &mut m.clip {
                             c.turn(&by);
                         }
                     }
@@ -1100,21 +965,14 @@ impl BoneDryEngine {
             }
             "equip" => {
                 let mut rig = rig_with_bones(input, "equip()")?;
-                let preset = get_pos_or_kw(&call.args, 0, "preset")
-                    .ok_or("equip() requires preset (sword, greatsword, axe, staff, shield, rifle)")?
-                    .as_str()?;
-                let sock_name = str_kw(&call.args, "socket", "weapon_R")?
-                    .to_string();
-                let prop_name = str_kw(&call.args, "name", preset)?
-                    .to_string();
+                let preset = name_at(call, 0, "preset (sword, greatsword, axe, staff, shield, rifle)")?;
+                let sock_name = str_kw(&call.args, "socket", "weapon_R")?.to_string();
+                let prop_name = str_kw(&call.args, "name", preset)?.to_string();
                 let scale = f64_kw(&call.args, "scale", 1.0)?;
                 let col_rgb = opt_vec3(get_kw(&call.args, "color"))?
                     .map(|c| [c.x as f32, c.y as f32, c.z as f32]);
-                let extra_off = vec3_kw(&call.args, "offset", Vec3::ZERO)?
-                    * sc;
-                let extra_rot = opt_vec3(get_kw(&call.args, "rot"))?
-                    .map(|r| Quat::from_euler_xyz(r.x.to_radians(), r.y.to_radians(), r.z.to_radians()))
-                    .unwrap_or(Quat::IDENTITY);
+                let extra_off = vec3_kw(&call.args, "offset", Vec3::ZERO)? * sc;
+                let extra_rot = turn_kw(&call.args)?;
 
                 let (parent, base_off, base_rot) = if let Some(s) =
                     rig.sockets.iter().find(|s| s.name == sock_name)
@@ -1189,28 +1047,17 @@ impl BoneDryEngine {
             }
             "socket" => {
                 let mut rig = rig_with_bones(input, "socket()")?;
-                let sname = get_pos_or_kw(&call.args, 0, "name")
-                    .ok_or("socket() requires name")?
-                    .as_str()?
-                    .to_string();
-                let parent_name = opt_str(get_kw(&call.args, "parent").or_else(|| get_kw(&call.args, "bone")))?
+                let sname = name_at(call, 0, "name")?.to_string();
+                let parent_name = opt_str(either(&call.args, "parent", "bone"))?
                     .unwrap_or(&rig.links[rig.root.0].name)
                     .to_string();
                 let parent = rig
                     .link_id(&parent_name)
                     .ok_or_else(|| format!("socket '{sname}': unknown parent '{parent_name}'"))?;
-                let local_offset = opt_vec3(get_kw(&call.args, "at").or_else(|| get_kw(&call.args, "offset")))?
+                let local_offset = opt_vec3(either(&call.args, "at", "offset"))?
                     .unwrap_or(Vec3::ZERO)
                     * sc;
-                let local_rot = opt_vec3(get_kw(&call.args, "rot"))?
-                    .map(|r| {
-                        Quat::from_euler_xyz(
-                            r.x.to_radians(),
-                            r.y.to_radians(),
-                            r.z.to_radians(),
-                        )
-                    })
-                    .unwrap_or(Quat::IDENTITY);
+                let local_rot = turn_kw(&call.args)?;
                 let scale = vec3_kw(&call.args, "scale", Vec3::ONE)?;
                 rig.sockets.retain(|s| s.name != sname);
                 rig.sockets.push(Socket3D {
@@ -1251,55 +1098,25 @@ impl BoneDryEngine {
                 Ok(RuntimeVal::Rig(rig))
             }
             "biped_rig" => {
-                let name = opt_str(get_pos_or_kw(&call.args, 0, "name"))?.unwrap_or("biped");
-                let res = f64_kw(&call.args, "res", 36.0)? as usize;
-                let stiffness = f64_kw(&call.args, "stiffness", 0.5)?;
-                let compute_cor = bool_kw(&call.args, "cor", true)?;
-                let mode = parse_deform_mode(get_kw(&call.args, "mode"))?;
-                let cfg = GvbConfig {
-                    resolution: res,
-                    stiffness,
-                    compute_cor,
-                    deform_mode: mode,
-                };
+                let name = named(call, "biped")?;
+                let cfg = skin_config(&call.args, 36.0)?;
                 let rig = build_standard_biped_rig(name, &cfg)?;
                 Ok(RuntimeVal::Rig(rig))
             }
             "tree_rig" => {
-                let name = opt_str(get_pos_or_kw(&call.args, 0, "name"))?.unwrap_or("rootcause_tree");
-                let res = f64_kw(&call.args, "res", 36.0)? as usize;
-                let stiffness = f64_kw(&call.args, "stiffness", 0.5)?;
-                let compute_cor = bool_kw(&call.args, "cor", true)?;
-                let mode = parse_deform_mode(get_kw(&call.args, "mode"))?;
-                let cfg = GvbConfig {
-                    resolution: res,
-                    stiffness,
-                    compute_cor,
-                    deform_mode: mode,
-                };
+                let name = named(call, "rootcause_tree")?;
+                let cfg = skin_config(&call.args, 36.0)?;
                 let rig = build_rootcause_tree_rig(name, &cfg)?;
                 Ok(RuntimeVal::Rig(rig))
             }
             "bind_skin" => {
                 let mut rig = expect_rig(input, "bind_skin()")?;
-                let asm_var = get_kw(&call.args, "mesh")
-                    .or_else(|| get_pos_or_kw(&call.args, 0, "mesh"))
-                    .ok_or("bind_skin() requires mesh=<assembly_var>")?
-                    .as_str()?;
+                let asm_var = name_at(call, 0, "mesh")?;
                 let parts = match env.get(asm_var) {
                     Some(RuntimeVal::Assembly(p)) => p,
                     _ => return Err(format!("bind_skin(): '{}' is not an assembly", asm_var)),
                 };
-                let res = f64_kw(&call.args, "res", 48.0)? as usize;
-                let stiffness = f64_kw(&call.args, "stiffness", 0.5)?;
-                let compute_cor = bool_kw(&call.args, "cor", true)?;
-                let mode = parse_deform_mode(get_kw(&call.args, "mode"))?;
-                let cfg = GvbConfig {
-                    resolution: res,
-                    stiffness,
-                    compute_cor,
-                    deform_mode: mode,
-                };
+                let cfg = skin_config(&call.args, 48.0)?;
                 let bones: Vec<LinkId> = rig.links.iter().map(|l| l.id).collect();
                 for ap in parts {
                     let (sm, _) = bind_geodesic_voxel(
@@ -1359,13 +1176,7 @@ impl BoneDryEngine {
             }
             "bake_twist_bones" => {
                 let mut rig = expect_rig(input, "bake_twist_bones()")?;
-                let limb_name = get_kw(&call.args, "limb")
-                    .or_else(|| get_pos_or_kw(&call.args, 0, "limb"))
-                    .ok_or("bake_twist_bones() requires limb name")?
-                    .as_str()?;
-                let limb_link = rig
-                    .link_id(limb_name)
-                    .ok_or_else(|| format!("unknown limb '{limb_name}'"))?;
+                let limb_link = bone(&rig, call, need_at(call, 0, "limb")?)?;
                 let count = f64_kw(&call.args, "count", 2.0)? as usize;
                 bake_twist_bones(&mut rig, None, &TwistBakeSpec { limb_link, count })?;
                 Ok(RuntimeVal::Rig(rig))
@@ -1390,22 +1201,9 @@ impl BoneDryEngine {
             }
             "joint" => {
                 let mut rig = expect_rig(input, "joint()")?;
-                let jname = get_pos_or_kw(&call.args, 0, "name")
-                    .ok_or("joint() requires name")?
-                    .as_str()?
-                    .to_string();
-                let p_name = get_kw(&call.args, "parent")
-                    .ok_or("joint() requires parent")?
-                    .as_str()?;
-                let c_name = get_kw(&call.args, "child")
-                    .ok_or("joint() requires child")?
-                    .as_str()?;
-                let pid = rig
-                    .link_id(p_name)
-                    .ok_or_else(|| format!("joint '{jname}': unknown parent '{p_name}'"))?;
-                let cid = rig
-                    .link_id(c_name)
-                    .ok_or_else(|| format!("joint '{jname}': unknown child '{c_name}'"))?;
+                let jname = name_at(call, 0, "name")?.to_string();
+                let pid = bone(&rig, call, need(call, "parent")?)?;
+                let cid = bone(&rig, call, need(call, "child")?)?;
                 let jtype = str_kw(&call.args, "type", "hinge")?;
                 let anchor = opt_vec3(get_kw(&call.args, "anchor"))?
                     .map(|v| v * sc)
@@ -1455,24 +1253,17 @@ impl BoneDryEngine {
             }
             "loop_connect" => {
                 let mut rig = expect_rig(input, "loop_connect()")?;
-                let cname = get_pos_or_kw(&call.args, 0, "name")
-                    .ok_or("loop_connect() requires name")?
-                    .as_str()?
-                    .to_string();
-                let a_name = get_kw(&call.args, "a").ok_or("loop_connect() requires a")?.as_str()?;
-                let b_name = get_kw(&call.args, "b").ok_or("loop_connect() requires b")?.as_str()?;
-                let la = rig.link_id(a_name).ok_or_else(|| format!("unknown link '{a_name}'"))?;
-                let lb = rig.link_id(b_name).ok_or_else(|| format!("unknown link '{b_name}'"))?;
+                let cname = name_at(call, 0, "name")?.to_string();
+                let la = bone(&rig, call, need(call, "a")?)?;
+                let lb = bone(&rig, call, need(call, "b")?)?;
                 let (anchor_a, anchor_b) = if let Some(at_val) = get_kw(&call.args, "at") {
                     let world_pin = at_val.as_vec3()? * sc;
                     let aa = rig.links[la.0].rest_world.inverse_rigid().transform_point(world_pin);
                     let ab = rig.links[lb.0].rest_world.inverse_rigid().transform_point(world_pin);
                     (aa, ab)
                 } else {
-                    let aa = vec3_kw(&call.args, "anchor_a", Vec3::ZERO)?
-                        * sc;
-                    let ab = vec3_kw(&call.args, "anchor_b", Vec3::ZERO)?
-                        * sc;
+                    let aa = vec3_kw(&call.args, "anchor_a", Vec3::ZERO)? * sc;
+                    let ab = vec3_kw(&call.args, "anchor_b", Vec3::ZERO)? * sc;
                     (aa, ab)
                 };
                 let compliance = f64_kw(&call.args, "compliance", 0.0)?;
@@ -1489,25 +1280,16 @@ impl BoneDryEngine {
             }
             "gear_couple" => {
                 let mut rig = expect_rig(input, "gear_couple()")?;
-                let gname = get_pos_or_kw(&call.args, 0, "name")
-                    .ok_or("gear_couple() requires name")?
-                    .as_str()?
-                    .to_string();
-                let m_name = get_kw(&call.args, "master")
-                    .ok_or("gear_couple() requires master")?
-                    .as_str()?;
-                let s_name = get_kw(&call.args, "slave")
-                    .ok_or("gear_couple() requires slave")?
-                    .as_str()?;
+                let gname = name_at(call, 0, "name")?.to_string();
+                let m_name = need(call, "master")?.as_str()?;
+                let s_name = need(call, "slave")?.as_str()?;
                 let mj = rig
                     .joint_id(m_name)
                     .ok_or_else(|| format!("unknown master joint '{m_name}'"))?;
                 let sj = rig
                     .joint_id(s_name)
                     .ok_or_else(|| format!("unknown slave joint '{s_name}'"))?;
-                let ratio = get_kw(&call.args, "ratio")
-                    .ok_or("gear_couple() requires ratio")?
-                    .as_f64()?;
+                let ratio = need(call, "ratio")?.as_f64()?;
                 let phase = f64_kw(&call.args, "phase", 0.0)?
                     .to_radians();
                 rig.equalities.push(EqualityConstraint::GearCouple {
@@ -1526,20 +1308,11 @@ impl BoneDryEngine {
             }
             "piston" => {
                 let mut rig = expect_rig(input, "piston()")?;
-                let pname = get_pos_or_kw(&call.args, 0, "name")
-                    .ok_or("piston() requires name")?
-                    .as_str()?
-                    .to_string();
-                let b_name = get_kw(&call.args, "base").ok_or("piston() requires base")?.as_str()?;
-                let t_name = get_kw(&call.args, "target")
-                    .ok_or("piston() requires target")?
-                    .as_str()?;
-                let base_link = rig.link_id(b_name).ok_or_else(|| format!("unknown link '{b_name}'"))?;
-                let target_link = rig.link_id(t_name).ok_or_else(|| format!("unknown link '{t_name}'"))?;
-                let base_anchor = vec3_kw(&call.args, "base_anchor", Vec3::ZERO)?
-                    * sc;
-                let target_anchor = vec3_kw(&call.args, "target_anchor", Vec3::ZERO)?
-                    * sc;
+                let pname = name_at(call, 0, "name")?.to_string();
+                let base_link = bone(&rig, call, need(call, "base")?)?;
+                let target_link = bone(&rig, call, need(call, "target")?)?;
+                let base_anchor = vec3_kw(&call.args, "base_anchor", Vec3::ZERO)? * sc;
+                let target_anchor = vec3_kw(&call.args, "target_anchor", Vec3::ZERO)? * sc;
                 let (s_lo, s_hi) = range_kw(&call.args, "stroke")?.unwrap_or((0.05, 0.50));
                 let stroke_range = (s_lo * sc, s_hi * sc);
 
@@ -1556,53 +1329,27 @@ impl BoneDryEngine {
                 let part_len = (0.72 * len)
                     .max(0.56 * stroke_range.1)
                     .min(stroke_range.0.max(0.72 * len));
-                let cyl_id = LinkId(rig.links.len());
-                let cyl_mesh = TriMesh::make_cylinder(
-                    format!("{pname}_cyl"),
-                    0.016,
-                    part_len,
-                    20,
-                    Axis::Z,
-                )
-                .with_color(0.22, 0.56, 0.82);
-                let cyl_in = bonedry_bind::compute_polyhedral_inertia(&cyl_mesh, 7850.0);
-                rig.links.push(Link {
-                    id: cyl_id,
-                    name: format!("{pname}_cyl"),
-                    mesh: Some(Arc::new(cyl_mesh)),
-                    collision_hulls: Vec::new(),
-                    lod_meshes: Vec::new(),
-                    rest_world: Transform::from_pos_rot(p_base + axis * (0.5 * part_len), rot),
-                    bone_tail_local: None,
-                    inertial: cyl_in,
-                    is_static: false,
-                    tags: vec!["piston_cylinder".into()],
-                    skin: SkinBinding::Rigid { link_id: cyl_id },
-                });
-
-                let rod_id = LinkId(rig.links.len());
-                let rod_mesh = TriMesh::make_cylinder(
-                    format!("{pname}_rod"),
-                    0.0095,
-                    part_len,
-                    20,
-                    Axis::Z,
-                )
-                .with_color(0.86, 0.89, 0.93);
-                let rod_in = bonedry_bind::compute_polyhedral_inertia(&rod_mesh, 7850.0);
-                rig.links.push(Link {
-                    id: rod_id,
-                    name: format!("{pname}_rod"),
-                    mesh: Some(Arc::new(rod_mesh)),
-                    collision_hulls: Vec::new(),
-                    lod_meshes: Vec::new(),
-                    rest_world: Transform::from_pos_rot(p_target - axis * (0.5 * part_len), rot),
-                    bone_tail_local: None,
-                    inertial: rod_in,
-                    is_static: false,
-                    tags: vec!["piston_rod".into()],
-                    skin: SkinBinding::Rigid { link_id: rod_id },
-                });
+                let mut add = |end: &str, r: f64, color: [f32; 3], at: Vec3, tag: &str| {
+                    let id = LinkId(rig.links.len());
+                    let name = format!("{pname}_{end}");
+                    let mesh = TriMesh::make_cylinder(name.clone(), r, part_len, 20, Axis::Z).with_color(color[0], color[1], color[2]);
+                    rig.links.push(Link {
+                        id,
+                        name,
+                        inertial: bonedry_bind::compute_polyhedral_inertia(&mesh, 7850.0),
+                        mesh: Some(Arc::new(mesh)),
+                        collision_hulls: Vec::new(),
+                        lod_meshes: Vec::new(),
+                        rest_world: Transform::from_pos_rot(at, rot),
+                        bone_tail_local: None,
+                        is_static: false,
+                        tags: vec![tag.into()],
+                        skin: SkinBinding::Rigid { link_id: id },
+                    });
+                    id
+                };
+                let cyl_id = add("cyl", 0.016, [0.22, 0.56, 0.82], p_base + axis * (0.5 * part_len), "piston_cylinder");
+                let rod_id = add("rod", 0.0095, [0.86, 0.89, 0.93], p_target - axis * (0.5 * part_len), "piston_rod");
 
                 // Exclude piston telescoping self/mount contacts
                 rig.add_contact_exclude(cyl_id, rod_id);
@@ -1626,10 +1373,7 @@ impl BoneDryEngine {
             }
             "tendon" => {
                 let mut rig = expect_rig(input, "tendon()")?;
-                let tname = get_pos_or_kw(&call.args, 0, "name")
-                    .ok_or("tendon() requires name")?
-                    .as_str()?
-                    .to_string();
+                let tname = name_at(call, 0, "name")?.to_string();
                 let stiffness = f64_kw(&call.args, "stiffness", 500.0)?;
                 let damping = f64_kw(&call.args, "damping", 1.0)?;
                 let mut via_sites = Vec::new();
@@ -1652,14 +1396,8 @@ impl BoneDryEngine {
             }
             "contact_exclude" => {
                 let mut rig = expect_rig(input, "contact_exclude()")?;
-                let a = get_pos_or_kw(&call.args, 0, "a")
-                    .ok_or("contact_exclude() expects 2 link names")?
-                    .as_str()?;
-                let b = get_pos_or_kw(&call.args, 1, "b")
-                    .ok_or("contact_exclude() expects 2 link names")?
-                    .as_str()?;
-                let la = rig.link_id(a).ok_or_else(|| format!("unknown link '{a}'"))?;
-                let lb = rig.link_id(b).ok_or_else(|| format!("unknown link '{b}'"))?;
+                let la = bone(&rig, call, need_at(call, 0, "a")?)?;
+                let lb = bone(&rig, call, need_at(call, 1, "b")?)?;
                 rig.add_contact_exclude(la, lb);
                 Ok(RuntimeVal::Rig(rig))
             }
@@ -1671,8 +1409,7 @@ impl BoneDryEngine {
             }
             "animate" => {
                 let (rig, pos_clip_name) = if let RuntimeVal::Rig(r) = input {
-                    let cname = opt_str(get_pos_or_kw(&call.args, 0, "name"))?
-                        .map(|s| s.to_string());
+                    let cname = opt_str(get_pos_or_kw(&call.args, 0, "name"))?.map(str::to_string);
                     (r, cname)
                 } else if let Some(arg0) = get_pos_or_kw(&call.args, 0, "rig") {
                     let rname = arg0.as_str()?;
@@ -1704,36 +1441,15 @@ impl BoneDryEngine {
                     .map(|s| s.to_string())
                     .or(pos_clip_name)
                     .unwrap_or_else(|| "clip".to_string());
-                Ok(RuntimeVal::ClipBuilder {
-                    rig: Box::new(rig),
-                    name,
-                    duration,
-                    fps,
-                    looped,
-                    actuates: Vec::new(),
-                    clip: None,
-                })
+                Ok(RuntimeVal::ClipBuilder(Box::new(Moving { rig: Box::new(rig), name, duration, fps, looped, actuates: Vec::new(), clip: None })))
             }
             "actuate" => {
-                let RuntimeVal::ClipBuilder {
-                    rig,
-                    name,
-                    duration,
-                    fps,
-                    looped,
-                    mut actuates,
-                    clip,
-                } = input
-                else {
-                    return Err("actuate() must follow animate()".into());
-                };
-                let jname = get_pos_or_kw(&call.args, 0, "joint")
-                    .ok_or("actuate() requires joint name")?
-                    .as_str()?;
-                let jid = rig
+                let mut m = animated(input, "actuate")?;
+                let jname = name_at(call, 0, "joint")?;
+                let jid = m.rig
                     .joint_id(jname)
                     .ok_or_else(|| format!("actuate(): unknown joint '{jname}'"))?;
-                let kind = match rig.joints[jid.0].kind {
+                let kind = match m.rig.joints[jid.0].kind {
                     JointKind::Hinge { .. } | JointKind::Slider { .. } => None,
                     JointKind::Ball { .. } => Some("a ball joint, which turns every way"),
                     JointKind::Fixed => Some("fixed"),
@@ -1741,11 +1457,9 @@ impl BoneDryEngine {
                 if let Some(kind) = kind {
                     return Err(format!("actuate(): joint '{jname}' is {kind}; only a hinge or a slider can be driven"));
                 }
-                let is_slider = matches!(rig.joints[jid.0].kind, JointKind::Slider { .. });
+                let is_slider = matches!(m.rig.joints[jid.0].kind, JointKind::Slider { .. });
                 let from_raw = f64_kw(&call.args, "from", 0.0)?;
-                let to_raw = get_kw(&call.args, "to")
-                    .ok_or("actuate() requires to=<val>")?
-                    .as_f64()?;
+                let to_raw = need(call, "to=<val>")?.as_f64()?;
                 let (from, to) = if is_slider {
                     (from_raw * sc, to_raw * sc)
                 } else {
@@ -1754,9 +1468,9 @@ impl BoneDryEngine {
                 let ease = opt_str(get_kw(&call.args, "ease"))?
                     .map(EaseMode::parse)
                     .unwrap_or(EaseMode::Cubic);
-                let (continuous, cyclic) = spin_or_swing(&call.args, looped, (!is_slider).then_some(to_raw - from_raw))?;
+                let (continuous, cyclic) = spin_or_swing(&call.args, m.looped, (!is_slider).then_some(to_raw - from_raw))?;
 
-                actuates.push(ActuateTarget {
+                m.actuates.push(ActuateTarget {
                     joint_id: jid,
                     from,
                     to,
@@ -1764,28 +1478,10 @@ impl BoneDryEngine {
                     cyclic,
                     continuous,
                 });
-                Ok(RuntimeVal::ClipBuilder {
-                    rig,
-                    name,
-                    duration,
-                    fps,
-                    looped,
-                    actuates,
-                    clip,
-                })
+                Ok(RuntimeVal::ClipBuilder(m))
             }
             "explode" => {
-                let RuntimeVal::ClipBuilder {
-                    rig,
-                    name,
-                    duration,
-                    fps,
-                    looped,
-                    ..
-                } = input
-                else {
-                    return Err("explode() must follow animate()".into());
-                };
+                let m = animated(input, "explode")?;
                 let axis = match opt_str(get_kw(&call.args, "axis"))? {
                     None | Some("auto") => ExplodeAxis::Auto,
                     Some("x") => ExplodeAxis::Axis(Axis::X),
@@ -1797,259 +1493,90 @@ impl BoneDryEngine {
                 let ease = opt_str(get_kw(&call.args, "ease"))?
                     .map(EaseMode::parse)
                     .unwrap_or(EaseMode::Smoothstep);
-                let clip = generate_explode(&rig, name.clone(), duration, fps, looped, axis, factor, ease);
-                Ok(RuntimeVal::ClipBuilder {
-                    rig,
-                    name,
-                    duration,
-                    fps,
-                    looped,
-                    actuates: Vec::new(),
-                    clip: Some(Box::new(clip)),
-                })
+                let clip = generate_explode(&m.rig, m.name.clone(), m.duration, m.fps, m.looped, axis, factor, ease);
+                Ok(m.with(clip))
             }
             "turntable" => {
-                let RuntimeVal::ClipBuilder {
-                    rig,
-                    name,
-                    duration,
-                    fps,
-                    ..
-                } = input
-                else {
-                    return Err("turntable() must follow animate()".into());
-                };
+                let m = animated(input, "turntable")?;
                 let turns = f64_kw(&call.args, "turns", 1.0)?;
                 let axis = parse_axis(get_kw(&call.args, "axis"))?;
-                let clip = generate_turntable(&rig, name.clone(), duration, fps, turns, axis);
-                let looped = clip.looped;
-                Ok(RuntimeVal::ClipBuilder {
-                    rig,
-                    name,
-                    duration,
-                    fps,
-                    looped,
-                    actuates: Vec::new(),
-                    clip: Some(Box::new(clip)),
-                })
+                let clip = generate_turntable(&m.rig, m.name.clone(), m.duration, m.fps, turns, axis);
+                Ok(m.with(clip))
             }
             "policy_rollout" => {
-                let RuntimeVal::ClipBuilder {
-                    rig,
-                    name,
-                    duration: req_dur,
-                    fps,
-                    ..
-                } = input
-                else {
-                    return Err("policy_rollout() must follow animate()".into());
-                };
-                let pol_path = get_pos_or_kw(&call.args, 0, "policy")
-                    .ok_or("policy_rollout() requires policy=\"path.bdpol.json\"")?
-                    .as_str()?;
-                let raw = self.read_input_bytes(pol_path, base_dir)?;
-                let pol_str = std::str::from_utf8(&raw)
-                    .map_err(|e| format!("policy file is not valid UTF-8: {e}"))?;
-                let policy = PolicyMlp::from_json_str(pol_str)?;
-
+                let m = animated(input, "policy_rollout")?;
+                let (policy, balances) = self.read_policy(call, &m.rig, base_dir)?;
                 let seed = f64_kw(&call.args, "seed", 42.0)? as u64;
-                let is_balance_policy = policy.obs_dim == BALANCE_OBS_DIM
-                    && policy.act_dim == BALANCE_ACT_DIM
-                    && rig.link_id("pelvis").is_some()
-                    && rig.link_id("foot_L").is_some();
-
-                if is_balance_policy {
+                let mut clip = if balances {
                     let shove_scale = f64_kw(&call.args, "shove_scale", 0.65)?;
                     let label = str_kw(&call.args, "label", "4 Hits")?;
+                    let hits = [(1.10, 1.55, 0.35), (3.10, -1.45, 0.65), (4.53, 1.30, -0.95), (6.10, -1.25, -0.85)];
+                    let (clip, primary_tel) = rollout_balance_policy(&m.rig, &policy, label, seed, shove_scale, Some(scaled_shoves(&hits, shove_scale)));
 
-                    let shoves_4 = vec![
-                        ShoveEvent { time_s: 1.10, dv_xy: [1.55 * shove_scale / 0.65, 0.35 * shove_scale / 0.65], strength: shove_scale },
-                        ShoveEvent { time_s: 3.10, dv_xy: [-1.45 * shove_scale / 0.65, 0.65 * shove_scale / 0.65], strength: shove_scale },
-                        ShoveEvent { time_s: 4.53, dv_xy: [1.30 * shove_scale / 0.65, -0.95 * shove_scale / 0.65], strength: shove_scale },
-                        ShoveEvent { time_s: 6.10, dv_xy: [-1.25 * shove_scale / 0.65, -0.85 * shove_scale / 0.65], strength: shove_scale },
-                    ];
-                    let (mut clip, primary_tel) =
-                        rollout_balance_policy(&rig, &policy, label, seed, shove_scale, Some(shoves_4));
-
-                    let shoves_5 = vec![
-                        ShoveEvent { time_s: 0.95, dv_xy: [1.35, 0.70], strength: 0.65 },
-                        ShoveEvent { time_s: 2.30, dv_xy: [0.85, 1.35], strength: 0.65 },
-                        ShoveEvent { time_s: 3.65, dv_xy: [-1.20, 0.95], strength: 0.65 },
-                        ShoveEvent { time_s: 5.00, dv_xy: [1.45, 0.40], strength: 0.65 },
-                        ShoveEvent { time_s: 6.35, dv_xy: [-0.90, 1.25], strength: 0.65 },
-                    ];
-                    let shoves_fall = vec![
-                        ShoveEvent { time_s: 1.00, dv_xy: [1.75, 0.40], strength: 0.80 },
-                        ShoveEvent { time_s: 2.45, dv_xy: [1.85, -0.60], strength: 0.85 },
-                        ShoveEvent { time_s: 3.90, dv_xy: [-2.10, 0.95], strength: 0.95 },
-                        ShoveEvent { time_s: 5.10, dv_xy: [2.75, 1.35], strength: 1.15 },
-                    ];
-                    let shoves_heavy = vec![
-                        ShoveEvent { time_s: 1.05, dv_xy: [2.20, 0.85], strength: 1.00 },
-                        ShoveEvent { time_s: 2.45, dv_xy: [-2.45, 1.10], strength: 1.05 },
-                        ShoveEvent { time_s: 3.75, dv_xy: [2.95, -1.35], strength: 1.20 },
-                    ];
-                    let (_, tel2) = rollout_balance_policy(&rig, &policy, "5 Hits", 123, 0.65, Some(shoves_5));
-                    let (_, tel3) = rollout_balance_policy(&rig, &policy, "4 Hits->Fall", 7, 0.85, Some(shoves_fall));
-                    let (_, tel4) = rollout_balance_policy(&rig, &policy, "3 Heavy Shoves", 1, 1.05, Some(shoves_heavy));
-                    *last_tel = Some(LastTelemetry::Balance(
-                        primary_tel.clone(),
-                        vec![primary_tel, tel2, tel3, tel4],
-                    ));
-
-                    let duration = clip.duration;
-                    clip.name = name.clone();
-                    Ok(RuntimeVal::ClipBuilder {
-                        rig,
-                        name,
-                        duration,
-                        fps,
-                        looped: false,
-                        actuates: Vec::new(),
-                        clip: Some(Box::new(clip)),
-                    })
-                } else {
-                    let end_effector = get_kw(&call.args, "end_effector")
-                        .map(|v| v.as_str().map(|s| s.to_string()))
-                        .transpose()?;
-                    let task = get_kw(&call.args, "task")
-                        .map(|v| v.as_str().map(|s| s.to_string()))
-                        .transpose()?;
-                    let label = str_kw(&call.args, "label", "Rig RL")?
-                        .to_string();
-                    let waypoints = parse_vec3_list(get_kw(&call.args, "targets"), sc)?;
-                    let cfg = RigRolloutConfig {
-                        label: label.clone(),
-                        seed,
-                        duration: req_dur.max(1.0),
-                        fps,
-                        end_effector: end_effector.clone(),
-                        task: task.clone(),
-                        waypoints,
-                        q_init: None,
-                        dq_init: None,
-                    };
-                    let (mut clip, primary_tel) = rollout_rig_policy(&rig, &policy, &cfg)?;
-                    let mut scenarios = vec![primary_tel.clone()];
-                    for (idx, off) in [(2usize, 101u64), (3, 202), (4, 303)] {
-                        let sc_cfg = RigRolloutConfig {
-                            label: format!("Run #{idx}"),
-                            seed: seed.wrapping_add(off),
-                            duration: req_dur.max(1.0),
-                            fps,
-                            end_effector: end_effector.clone(),
-                            task: task.clone(),
-                            waypoints: Vec::new(),
-                            q_init: None,
-                            dq_init: None,
-                        };
-                        if let Ok((_, t)) = rollout_rig_policy(&rig, &policy, &sc_cfg) {
-                            scenarios.push(t);
-                        }
+                    let mut runs = vec![primary_tel.clone()];
+                    for (label, seed, scale, hits) in [
+                        ("5 Hits", 123, 0.65, &[(0.95, 1.35, 0.70, 0.65), (2.30, 0.85, 1.35, 0.65), (3.65, -1.20, 0.95, 0.65), (5.00, 1.45, 0.40, 0.65), (6.35, -0.90, 1.25, 0.65)][..]),
+                        ("4 Hits->Fall", 7, 0.85, &[(1.00, 1.75, 0.40, 0.80), (2.45, 1.85, -0.60, 0.85), (3.90, -2.10, 0.95, 0.95), (5.10, 2.75, 1.35, 1.15)][..]),
+                        ("3 Heavy Shoves", 1, 1.05, &[(1.05, 2.20, 0.85, 1.00), (2.45, -2.45, 1.10, 1.05), (3.75, 2.95, -1.35, 1.20)][..]),
+                    ] {
+                        let shoves = hits.iter().map(|&(time_s, x, y, strength)| ShoveEvent { time_s, dv_xy: [x, y], strength }).collect();
+                        runs.push(rollout_balance_policy(&m.rig, &policy, label, seed, scale, Some(shoves)).1);
                     }
-                    *last_tel = Some(LastTelemetry::Rig(primary_tel, scenarios));
-                    let duration = clip.duration;
-                    clip.name = name.clone();
-                    Ok(RuntimeVal::ClipBuilder {
-                        rig,
-                        name,
-                        duration,
-                        fps,
-                        looped: false,
-                        actuates: Vec::new(),
-                        clip: Some(Box::new(clip)),
-                    })
-                }
+                    *last_tel = Some(LastTelemetry::Balance(primary_tel, runs));
+                    clip
+                } else {
+                    let cfg = RigRolloutConfig {
+                        label: str_kw(&call.args, "label", "Rig RL")?.to_string(),
+                        seed,
+                        duration: m.duration.max(1.0),
+                        fps: m.fps,
+                        ..rollout_config(&call.args, sc)?
+                    };
+                    let (clip, primary_tel) = rollout_rig_policy(&m.rig, &policy, &cfg)?;
+                    let runs = more_runs(&m.rig, &policy, &cfg, primary_tel.clone(), false);
+                    *last_tel = Some(LastTelemetry::Rig(primary_tel, runs));
+                    clip
+                };
+                clip.name = m.name.clone();
+                Ok(m.with(clip))
             }
             "policy_blend" => {
                 // Smoothly splice an upstream procedural clip into a live `.bdpol.json` RL policy
                 // using Bollo non-overshooting quintic inertialization + warm-start state handoff.
-                let finalized = self.finalize_val(input);
-                let RuntimeVal::ClipBuilder {
-                    rig,
-                    name,
-                    fps,
-                    clip: Some(proc_clip),
-                    ..
-                } = finalized
-                else {
+                let mut val = input;
+                let Moving { rig, name, fps, clip: Some(proc_clip), .. } = moving(&mut val, "policy_blend")? else {
                     return Err("policy_blend() must follow an animated/procedural clip".into());
                 };
-                let pol_path = get_pos_or_kw(&call.args, 0, "policy")
-                    .ok_or("policy_blend() requires policy=\"path.bdpol.json\"")?
-                    .as_str()?;
-                let raw = self.read_input_bytes(pol_path, base_dir)?;
-                let pol_str = std::str::from_utf8(&raw)
-                    .map_err(|e| format!("policy file is not valid UTF-8: {e}"))?;
-                let policy = PolicyMlp::from_json_str(pol_str)?;
+                let fps = *fps;
+                let (policy, balances) = self.read_policy(call, rig, base_dir)?;
 
-                let at_t = f64_kw(&call.args, "at", proc_clip.duration)?
-                    .clamp(0.05, proc_clip.duration.max(0.05));
-                let blend_dur = f64_kw(&call.args, "blend", 0.25)?
-                    .max(0.04);
-                let rl_dur = f64_kw(&call.args, "duration", 3.0)?
-                    .max(0.5);
+                let at_t = f64_kw(&call.args, "at", proc_clip.duration)?.clamp(0.05, proc_clip.duration.max(0.05));
+                let blend_dur = f64_kw(&call.args, "blend", 0.25)?.max(0.04);
+                let rl_dur = f64_kw(&call.args, "duration", 3.0)?.max(0.5);
                 // The rollout runs at 10 fps or more.
                 check_frames(rl_dur, fps.max(10.0))?;
                 let seed = f64_kw(&call.args, "seed", 42.0)? as u64;
                 let return_home = bool_kw(&call.args, "return_home", false)?;
-                let label = str_kw(&call.args, "label", "Proc->RL Blend")?
-                    .to_string();
+                let label = str_kw(&call.args, "label", "Proc->RL Blend")?.to_string();
 
-                let proc_head = slice_clip_head(&proc_clip, at_t, fps);
-
-                let is_balance_policy = policy.obs_dim == BALANCE_OBS_DIM
-                    && policy.act_dim == BALANCE_ACT_DIM
-                    && rig.link_id("pelvis").is_some()
-                    && rig.link_id("foot_L").is_some();
-
-                let merged_clip = if is_balance_policy {
+                let proc_head = slice_clip_head(proc_clip, at_t, fps);
+                let merged_clip = if balances {
                     let shove_scale = f64_kw(&call.args, "shove_scale", 0.65)?;
-                    let shoves = vec![
-                        ShoveEvent { time_s: 0.45, dv_xy: [1.50 * shove_scale / 0.65, 0.35 * shove_scale / 0.65], strength: shove_scale },
-                        ShoveEvent { time_s: 2.10, dv_xy: [-1.40 * shove_scale / 0.65, 0.60 * shove_scale / 0.65], strength: shove_scale },
-                    ];
-                    let (rl_clip, primary_tel) =
-                        rollout_balance_policy(&rig, &policy, &label, seed, shove_scale, Some(shoves));
+                    let shoves = scaled_shoves(&[(0.45, 1.50, 0.35), (2.10, -1.40, 0.60)], shove_scale);
+                    let (rl_clip, primary_tel) = rollout_balance_policy(rig, &policy, &label, seed, shove_scale, Some(shoves));
                     *last_tel = Some(LastTelemetry::Balance(primary_tel.clone(), vec![primary_tel]));
                     transition_inertial_quintic(&proc_head, &rl_clip, blend_dur, name.clone())
                 } else {
-                    let end_effector = get_kw(&call.args, "end_effector")
-                        .map(|v| v.as_str().map(|s| s.to_string()))
-                        .transpose()?;
-                    let task = get_kw(&call.args, "task")
-                        .map(|v| v.as_str().map(|s| s.to_string()))
-                        .transpose()?;
-                    let waypoints = parse_vec3_list(get_kw(&call.args, "targets"), sc)?;
-                    let ee_opt = end_effector.as_deref().or_else(|| {
-                        if policy.metadata.end_effector.is_empty() {
-                            None
-                        } else {
-                            Some(policy.metadata.end_effector.as_str())
-                        }
-                    });
-                    let spec = RigRlSpec::from_rig(&rig, ee_opt, task.as_deref())?;
-                    let (q_init, dq_init) =
-                        extract_joint_state_from_clip(&rig, &spec, &proc_head, proc_head.duration);
-
-                    let cfg = RigRolloutConfig {
-                        label: label.clone(),
-                        seed,
-                        duration: rl_dur,
-                        fps,
-                        end_effector: end_effector.clone(),
-                        task: task.clone(),
-                        waypoints,
-                        q_init: Some(q_init),
-                        dq_init: Some(dq_init),
-                    };
-                    let (rl_clip, mut primary_tel) = rollout_rig_policy(&rig, &policy, &cfg)?;
-                    let mut blended =
-                        transition_inertial_quintic(&proc_head, &rl_clip, blend_dur, name.clone());
+                    let asked = rollout_config(&call.args, sc)?;
+                    let ee_opt = asked.end_effector.as_deref().or(Some(policy.metadata.end_effector.as_str()).filter(|n| !n.is_empty()));
+                    let spec = RigRlSpec::from_rig(rig, ee_opt, asked.task.as_deref())?;
+                    let (q_init, dq_init) = extract_joint_state_from_clip(rig, &spec, &proc_head, proc_head.duration);
+                    let cfg = RigRolloutConfig { label, seed, duration: rl_dur, fps, q_init: Some(q_init), dq_init: Some(dq_init), ..asked };
+                    let (rl_clip, mut primary_tel) = rollout_rig_policy(rig, &policy, &cfg)?;
+                    let mut blended = transition_inertial_quintic(&proc_head, &rl_clip, blend_dur, name.clone());
                     if return_home {
-                        let home = build_rest_hold_clip(&rig, 0.9, fps);
-                        blended =
-                            transition_inertial_quintic(&blended, &home, blend_dur, name.clone());
+                        let home = build_rest_hold_clip(rig, 0.9, fps);
+                        blended = transition_inertial_quintic(&blended, &home, blend_dur, name.clone());
                     }
 
                     // Shift primary telemetry timestamps by `proc_head.duration` and mark blend seam
@@ -2060,53 +1587,19 @@ impl BoneDryEngine {
                     primary_tel.duration_s = blended.duration;
                     primary_tel.blend_time_s = Some(offset);
 
-                    let mut scenarios = vec![primary_tel.clone()];
-                    for (idx, off) in [(2usize, 101u64), (3, 202), (4, 303)] {
-                        let sc_cfg = RigRolloutConfig {
-                            label: format!("Seed #{}", seed.wrapping_add(off)),
-                            seed: seed.wrapping_add(off),
-                            duration: rl_dur,
-                            fps,
-                            end_effector: end_effector.clone(),
-                            task: task.clone(),
-                            waypoints: Vec::new(),
-                            q_init: None,
-                            dq_init: None,
-                        };
-                        if let Ok((_, t)) = rollout_rig_policy(&rig, &policy, &sc_cfg) {
-                            scenarios.push(t);
-                        }
-                        let _ = idx;
-                    }
-                    *last_tel = Some(LastTelemetry::Rig(primary_tel, scenarios));
+                    let runs = more_runs(rig, &policy, &cfg, primary_tel.clone(), true);
+                    *last_tel = Some(LastTelemetry::Rig(primary_tel, runs));
                     blended
                 };
-
-                let total_d = merged_clip.duration;
-                let out_fps = merged_clip.fps;
-                Ok(RuntimeVal::ClipBuilder {
-                    rig,
-                    name,
-                    duration: total_d,
-                    fps: out_fps,
-                    looped: false,
-                    actuates: Vec::new(),
-                    clip: Some(Box::new(merged_clip)),
-                })
+                Ok(Moving::of(rig.clone(), merged_clip))
             }
             "walk_cycle" => {
-                let RuntimeVal::ClipBuilder { rig, name, fps, .. } = input else {
-                    return Err("walk_cycle() must follow animate()".into());
-                };
-                let stride = f64_kw(&call.args, "stride", 0.90)?
-                    * sc;
-                let speed = f64_kw(&call.args, "speed", 1.20)?
-                    * sc;
-                let step_height = f64_kw(&call.args, "step_height", 0.11)?
-                    * sc;
+                let m = animated(input, "walk_cycle")?;
+                let stride = f64_kw(&call.args, "stride", 0.90)? * sc;
+                let speed = f64_kw(&call.args, "speed", 1.20)? * sc;
+                let step_height = f64_kw(&call.args, "step_height", 0.11)? * sc;
                 let lean = f64_kw(&call.args, "lean", 0.10)?;
-                let bounce = f64_kw(&call.args, "bounce", 0.032)?
-                    * sc;
+                let bounce = f64_kw(&call.args, "bounce", 0.032)? * sc;
                 let sec_hl = f64_kw(&call.args, "secondary_halflife", 0.09)?;
                 let cfg = StrideWheelConfig {
                     stride_length_m: stride,
@@ -2119,159 +1612,57 @@ impl BoneDryEngine {
                     forward: forward_kw(&call.args, "walk_cycle")?,
                     stance_fraction: 0.5,
                 };
-                let clip = generate_walk_cycle(&rig, name.clone(), fps, &cfg);
-                let duration = clip.duration;
-                Ok(RuntimeVal::ClipBuilder {
-                    rig,
-                    name,
-                    duration,
-                    fps,
-                    looped: true,
-                    actuates: Vec::new(),
-                    clip: Some(Box::new(clip)),
-                })
+                let clip = generate_walk_cycle(&m.rig, m.name.clone(), m.fps, &cfg);
+                Ok(m.with(clip))
             }
             "wind_sway" => {
-                let RuntimeVal::ClipBuilder {
-                    rig,
-                    name,
-                    duration,
-                    fps,
-                    looped,
-                    ..
-                } = input
-                else {
-                    return Err("wind_sway() must follow animate()".into());
-                };
+                let m = animated(input, "wind_sway")?;
                 let direction = vec3_kw(&call.args, "dir", Vec3::X)?;
                 let speed_mps = f64_kw(&call.args, "speed", 6.0)?;
                 let gust_hz = f64_kw(&call.args, "gust_hz", 1.0)?;
                 let stiffness = f64_kw(&call.args, "stiffness", 1.0)?;
                 let cfg = WindSwayConfig { direction, speed_mps, gust_hz, stiffness };
-                let clip = generate_wind_sway(&rig, name.clone(), duration, fps, looped, &cfg);
-                Ok(RuntimeVal::ClipBuilder {
-                    rig,
-                    name,
-                    duration,
-                    fps,
-                    looped,
-                    actuates: Vec::new(),
-                    clip: Some(Box::new(clip)),
-                })
+                let clip = generate_wind_sway(&m.rig, m.name.clone(), m.duration, m.fps, m.looped, &cfg);
+                Ok(m.with(clip))
             }
             name if crate::engine_gamedev::is_gamedev_3d_op(name) => {
                 self.eval_gamedev_call_3d(call, input, env, sc)
             }
 
             "secondary_chain" => {
-                let finalized = self.finalize_val(input);
-                let RuntimeVal::ClipBuilder {
-                    rig,
-                    name,
-                    duration,
-                    fps,
-                    looped,
-                    actuates,
-                    mut clip,
-                } = finalized
-                else {
-                    return Err("secondary_chain() must follow a clip stage".into());
-                };
+                let mut val = input;
+                let Moving { rig, clip, .. } = moving(&mut val, "secondary_chain")?;
                 let halflife = f64_kw(&call.args, "halflife", 0.08)?;
-                let bone_vals = get_kw(&call.args, "bones")
-                    .ok_or("secondary_chain() requires bones=[...]")?
-                    .as_list()?;
-                let mut ids = Vec::with_capacity(bone_vals.len());
-                for bv in bone_vals {
-                    let bname = bv.as_str()?;
-                    ids.push(
-                        rig.link_id(bname)
-                            .ok_or_else(|| format!("secondary_chain: unknown bone '{bname}'"))?,
-                    );
+                let ids = need(call, "bones=[...]")?.as_list()?.iter().map(|b| bone(rig, call, b)).collect::<Result<Vec<_>, _>>()?;
+                if let Some(c) = clip {
+                    apply_secondary_chain(rig, c, &ids, halflife);
                 }
-                if let Some(ref mut c) = clip {
-                    apply_secondary_chain(&rig, c, &ids, halflife);
-                }
-                Ok(RuntimeVal::ClipBuilder {
-                    rig,
-                    name,
-                    duration,
-                    fps,
-                    looped,
-                    actuates,
-                    clip,
-                })
+                Ok(val)
             }
             "transition" => {
-                let a_name = get_pos_or_kw(&call.args, 0, "from")
-                    .ok_or("transition() requires clip_a")?
-                    .as_str()?;
-                let b_name = get_pos_or_kw(&call.args, 1, "to")
-                    .ok_or("transition() requires clip_b")?
-                    .as_str()?;
-                let (rig, clip_a) = match env.get(a_name) {
-                    Some(RuntimeVal::ClipBuilder { rig, clip: Some(c), .. }) => (rig.clone(), c.clone()),
-                    _ => return Err(format!("transition(): '{}' is not a finalized clip", a_name)),
-                };
-                let clip_b = match env.get(b_name) {
-                    Some(RuntimeVal::ClipBuilder { clip: Some(c), .. }) => c.clone(),
-                    _ => return Err(format!("transition(): '{}' is not a finalized clip", b_name)),
-                };
+                let (rig, clip_a) = clip_named(env, name_at(call, 0, "from")?, "transition")?;
+                let (_, clip_b) = clip_named(env, name_at(call, 1, "to")?, "transition")?;
                 let duration = f64_kw(&call.args, "duration", 0.25)?;
-                let name = str_kw(&call.args, "name", "transition_clip")?
-                    .to_string();
-                let out_clip = transition_inertial_quintic(&clip_a, &clip_b, duration, name.clone());
-                let total_d = out_clip.duration;
-                let fps = out_clip.fps;
-                Ok(RuntimeVal::ClipBuilder {
-                    rig,
-                    name,
-                    duration: total_d,
-                    fps,
-                    looped: false,
-                    actuates: Vec::new(),
-                    clip: Some(Box::new(out_clip)),
-                })
+                let name = str_kw(&call.args, "name", "transition_clip")?;
+                Ok(Moving::of(rig.clone(), transition_inertial_quintic(clip_a, clip_b, duration, name)))
             }
             "ik_track" => {
-                let RuntimeVal::ClipBuilder {
-                    rig,
-                    name,
-                    duration,
-                    fps,
-                    looped,
-                    ..
-                } = input
-                else {
-                    return Err("ik_track() must follow animate()".into());
-                };
-                let link_name = get_pos_or_kw(&call.args, 0, "link")
-                    .ok_or("ik_track() requires effector link name")?
-                    .as_str()?;
-                let lid = rig
-                    .link_id(link_name)
-                    .ok_or_else(|| format!("ik_track(): unknown link '{link_name}'"))?;
-                let tip = vec3_kw(&call.args, "tip", Vec3::ZERO)?
-                    * sc;
-                let path_vals = get_kw(&call.args, "path")
-                    .ok_or("ik_track() requires path=[(x,y,z), ...]")?
-                    .as_list()?;
-                let mut waypoints = Vec::with_capacity(path_vals.len());
-                for pv in path_vals {
-                    waypoints.push(pv.as_vec3()? * sc);
-                }
+                let m = animated(input, "ik_track")?;
+                let link = need_at(call, 0, "link")?;
+                let lid = bone(&m.rig, call, link)?;
+                let tip = vec3_kw(&call.args, "tip", Vec3::ZERO)? * sc;
+                let waypoints = parse_vec3_list(Some(need(call, "path=[(x,y,z), ...]")?), sc)?;
                 let posture_weight = f64_kw(&call.args, "posture_weight", 0.05)?;
                 let avoid_col = bool_kw(&call.args, "avoid_collisions", false)?;
-                let margin = f64_kw(&call.args, "margin", 0.004)?
-                    * sc;
+                let margin = f64_kw(&call.args, "margin", 0.004)? * sc;
                 let solver = match opt_str(get_kw(&call.args, "solver"))? {
                     None | Some("sdls") => IkSolver3DKind::Sdls,
                     Some("2bone" | "two_bone") => IkSolver3DKind::TwoBone,
                     Some("fabrik") => IkSolver3DKind::Fabrik,
                     Some(other) => return Err(format!("invalid IK solver '{other}' (expected sdls, 2bone, or fabrik)")),
                 };
-                if movable_joints_above(&rig, lid).is_empty() {
-                    return Err(nothing_moves(link_name));
+                if movable_joints_above(&m.rig, lid).is_empty() {
+                    return Err(nothing_moves(link.as_str()?));
                 }
                 let mut sdls_config = SdlsConfig::default();
                 sdls_config.avoid_collisions = avoid_col;
@@ -2284,61 +1675,33 @@ impl BoneDryEngine {
                     posture_weight,
                     sdls_config,
                 };
-                let clip = generate_ik_track(&rig, name.clone(), duration, fps, looped, &spec);
-                Ok(RuntimeVal::ClipBuilder {
-                    rig,
-                    name,
-                    duration,
-                    fps,
-                    looped,
-                    actuates: Vec::new(),
-                    clip: Some(Box::new(clip)),
-                })
+                let clip = generate_ik_track(&m.rig, m.name.clone(), m.duration, m.fps, m.looped, &spec);
+                Ok(m.with(clip))
             }
             "avoid_collisions" => {
                 // Ultra-fast active self-collision & geometry penetration prevention:
                 // - mode="solver": native Müller unilateral GJK/EPA contact projection inside XPBD
                 // - mode="project": joint-space FK Jacobian GJK/EPA + swept interval bisection
                 // - mode="auto" (default): XPBD unilateral contacts (for actuate) + swept project guard
-                let margin = f64_kw(&call.args, "margin", 0.004)?
-                    * sc;
+                let margin = f64_kw(&call.args, "margin", 0.004)? * sc;
                 let mode = str_kw(&call.args, "mode", "auto")?;
                 let swept_guard = bool_kw(&call.args, "swept", true)?;
                 let smooth_passes = f64_kw(&call.args, "smooth", 2.0)?
                     .clamp(0.0, 8.0) as usize;
 
-                let RuntimeVal::ClipBuilder {
-                    rig,
-                    name,
-                    duration,
-                    fps,
-                    looped,
-                    actuates,
-                    clip,
-                } = input
-                else {
-                    return Err("avoid_collisions() must follow animate()/actuate()/clip stage".into());
-                };
-
-                let base_clip = if let Some(mut c) = clip {
-                    if !actuates.is_empty() {
-                        apply_actuate(&rig, &mut c, &actuates);
-                    }
-                    c
-                } else if !actuates.is_empty() {
-                    let mut xpbd_cfg = XpbdConfig::default();
-                    if mode == "solver" || mode == "auto" {
-                        xpbd_cfg.avoid_collisions = true;
-                        xpbd_cfg.collision_margin = margin.max(0.0);
-                        xpbd_cfg.contact_compliance = 0.0;
-                    }
-                    Box::new(generate_actuate(&rig, name.clone(), duration, fps, looped, &actuates, xpbd_cfg))
-                } else {
+                let mut m = animated(input, "avoid_collisions")?;
+                let mut solver = XpbdConfig::default();
+                if mode == "solver" || mode == "auto" {
+                    solver.avoid_collisions = true;
+                    solver.collision_margin = margin.max(0.0);
+                    solver.contact_compliance = 0.0;
+                }
+                m.lay(solver);
+                let Some(clip) = m.clip.take() else {
                     return Err("avoid_collisions() has no motion clip or actuations to guard".into());
                 };
-
-                let resolved_clip = if mode == "solver" {
-                    base_clip
+                let resolved = if mode == "solver" {
+                    *clip
                 } else {
                     let rcfg = CollisionResolveConfig {
                         margin: margin.max(0.0),
@@ -2346,105 +1709,51 @@ impl BoneDryEngine {
                         swept_guard,
                         smooth_passes,
                     };
-                    let (c_out, _rep) = resolve_clip_collisions(&rig, &base_clip, &rcfg);
-                    Box::new(c_out)
+                    resolve_clip_collisions(&m.rig, &clip, &rcfg).0
                 };
-
-                Ok(RuntimeVal::ClipBuilder {
-                    rig,
-                    name,
-                    duration: resolved_clip.duration,
-                    fps: resolved_clip.fps,
-                    looped,
-                    actuates: Vec::new(),
-                    clip: Some(resolved_clip),
-                })
+                Ok(m.with(resolved))
             }
             "smooth" => {
-                let finalized = self.finalize_val(input);
-                let RuntimeVal::ClipBuilder {
-                    rig,
-                    name,
-                    duration,
-                    fps,
-                    looped,
-                    actuates,
-                    clip,
-                } = finalized
-                else {
-                    return Err("smooth() must follow a clip stage".into());
-                };
+                let mut val = input;
+                let m = moving(&mut val, "smooth")?;
                 let halflife = f64_kw(&call.args, "halflife", 0.06)?;
-                let smoothed = clip.map(|c| smooth_clip_spring(&c, halflife));
-                Ok(RuntimeVal::ClipBuilder {
-                    rig,
-                    name,
-                    duration,
-                    fps,
-                    looped,
-                    actuates,
-                    clip: smoothed.map(Box::new),
-                })
+                if let Some(c) = &mut m.clip {
+                    **c = smooth_clip_spring(c, halflife);
+                }
+                Ok(val)
             }
             "lint" => {
-                if let Some(v) = get_kw(&call.args, "swept_collision") {
-                    lint_cfg.check_swept_collision = v.as_bool()?;
-                }
-                if let Some(v) = get_kw(&call.args, "ldlj") {
-                    lint_cfg.check_ldlj = v.as_bool()?;
-                }
-                if let Some(v) = get_kw(&call.args, "loop_closure") {
-                    lint_cfg.check_loops = v.as_bool()?;
-                }
-                if let Some(v) = get_kw(&call.args, "foot_slide") {
-                    lint_cfg.check_foot_slide = v.as_bool()?;
-                }
-                if let Some(v) = get_kw(&call.args, "skin_collapse") {
-                    lint_cfg.check_skin_collapse = v.as_bool()?;
-                }
+                lint_kw(&call.args, lint_cfg, get_kw(&call.args, "skin_collapse"))?;
                 Ok(self.finalize_val(input))
             }
             "export" => {
-                let rig = if let Some(arg0) = get_pos_or_kw(&call.args, 0, "rig") {
-                    let rname = arg0.as_str()?;
-                    match env.get(rname) {
-                        Some(RuntimeVal::Rig(r)) => r.clone(),
-                        _ => return Err(format!("export(): '{}' is not a rig", rname)),
-                    }
-                } else {
-                    return Err("export() requires rig argument".into());
+                let rname = name_at(call, 0, "rig")?;
+                let Some(RuntimeVal::Rig(rig)) = env.get(rname) else {
+                    return Err(format!("export(): '{rname}' is not a rig"));
                 };
-                let clip_opt = if let Some(arg1) = get_pos_or_kw(&call.args, 1, "clip") {
-                    let cname = arg1.as_str()?;
-                    match env.get(cname) {
-                        Some(RuntimeVal::ClipBuilder { clip, .. }) => clip.clone(),
+                let clip_opt = match opt_str(get_pos_or_kw(&call.args, 1, "clip"))? {
+                    Some(cname) => match env.get(cname) {
+                        Some(RuntimeVal::ClipBuilder(m)) => m.clip.as_deref(),
                         _ => return Err(format!("export(): '{cname}' is not a clip")),
-                    }
-                } else {
-                    None
+                    },
+                    None => None,
                 };
 
                 let lint_rep =
-                    lint_rig_and_clip(&rig, clip_opt.as_deref(), lint_cfg, self.registry.lint_rules());
+                    lint_rig_and_clip(rig, clip_opt, lint_cfg, self.registry.lint_rules());
 
-                let out_list = get_kw(&call.args, "out")
-                    .ok_or("export() requires out=[...]")?
-                    .as_list()?;
+                let out_list = need(call, "out=[...]")?.as_list()?;
                 for ov in out_list {
                     let rel = ov.as_str()?;
-                    let p = Path::new(rel);
-                    let full = match base_dir {
-                        Some(bd) if p.is_relative() => bd.join(p),
-                        _ => p.to_path_buf(),
-                    };
+                    let full = join_base(Path::new(rel), base_dir);
                     if full.to_string_lossy().ends_with(".telemetry.png") {
-                        if let (Some(c), Some(tel)) = (clip_opt.as_ref(), last_tel.as_ref().or(self.last_telemetry.as_ref())) {
+                        if let (Some(c), Some(tel)) = (clip_opt, last_tel.as_ref().or(self.last_telemetry.as_ref())) {
                             let bytes = match tel {
                                 LastTelemetry::Balance(pt, sc) => {
-                                    render_balance_telemetry_sheet_png(&rig, c, pt, sc)
+                                    render_balance_telemetry_sheet_png(rig, c, pt, sc)
                                 }
                                 LastTelemetry::Rig(pt, sc) => {
-                                    render_rig_telemetry_sheet_png(&rig, c, pt, sc)
+                                    render_rig_telemetry_sheet_png(rig, c, pt, sc)
                                 }
                             };
                             pending_artifacts.push(ExportArtifact {
@@ -2456,8 +1765,8 @@ impl BoneDryEngine {
                         }
                     }
                     let ctx = ExportContext {
-                        rig: &rig,
-                        clip: clip_opt.as_deref(),
+                        rig,
+                        clip: clip_opt,
                         lint: Some(&lint_rep),
                         requested_path: full,
                     };
@@ -2514,11 +1823,11 @@ pub(crate) fn check_frames(duration: f64, fps: f64) -> Result<(), String> {
 fn check_cloth(val: &RuntimeVal) -> Result<(), String> {
     const MAX_CLOTH_POINTS: f64 = 50e6;
     let (points, frames) = match val {
-        RuntimeVal::ClipBuilder { rig, duration, fps, .. } => {
-            let hair = rig.grooms.iter().map(|g| g.num_strands * g.cvs_per_strand);
-            (rig.cloths.iter().map(|c| c.rest_positions.len()).chain(hair).sum::<usize>(), frames_of(*duration, *fps))
+        RuntimeVal::ClipBuilder(m) => {
+            let hair = m.rig.grooms.iter().map(|g| g.num_strands * g.cvs_per_strand);
+            (m.rig.cloths.iter().map(|c| c.rest_positions.len()).chain(hair).sum::<usize>(), frames_of(m.duration, m.fps))
         }
-        RuntimeVal::ClipBuilder2D { rig, duration, fps, .. } => (rig.cloths.iter().map(|c| c.rest_positions.len()).sum(), frames_of(*duration, *fps)),
+        RuntimeVal::ClipBuilder2D(m) => (m.rig.cloths.iter().map(|c| c.rest_positions.len()).sum(), frames_of(m.duration, m.fps)),
         _ => return Ok(()),
     };
     if points as f64 * frames <= MAX_CLOTH_POINTS {
@@ -2535,7 +1844,7 @@ fn joints_still_to_drive(stage: &str, val: &mut RuntimeVal) -> Vec<ActuateTarget
             | "swing_attack" | "hit_react" | "jump_arc" | "dodge_roll" | "crouch_walk" | "strafe_pack" | "quadruped_gait"
     );
     match val {
-        RuntimeVal::ClipBuilder { actuates, .. } if makes_a_movement => std::mem::take(actuates),
+        RuntimeVal::ClipBuilder(m) if makes_a_movement => std::mem::take(&mut m.actuates),
         _ => Vec::new(),
     }
 }
@@ -2547,10 +1856,20 @@ fn mark(numbers: impl Iterator<Item = f64>) -> u64 {
     h.finish()
 }
 
+/// The 3D or the 2D clip of a value.
+fn clips_of(val: &RuntimeVal) -> (Option<&Clip>, Option<&Clip2D>) {
+    match val {
+        RuntimeVal::ClipBuilder(m) => (m.clip.as_deref(), None),
+        RuntimeVal::ClipBuilder2D(m) => (None, m.clip.as_deref()),
+        _ => (None, None),
+    }
+}
+
 /// For each clip of a value, a mark of its poses, its garments and its hair; none when nothing hangs from it yet.
 fn soft_marks(val: &RuntimeVal) -> Vec<[u64; 3]> {
-    match val {
-        RuntimeVal::ClipBuilder { clip: Some(c), .. } if !(c.cloth_tracks.is_empty() && c.groom_tracks.is_empty()) => {
+    let (solid, flat) = clips_of(val);
+    match (solid, flat) {
+        (Some(c), _) if !(c.cloth_tracks.is_empty() && c.groom_tracks.is_empty()) => {
             let flat = |v: &Vec3| [v.x, v.y, v.z];
             let marks = |c: &Clip| {
                 let poses = c.link_tracks.iter().flat_map(|t| {
@@ -2563,7 +1882,7 @@ fn soft_marks(val: &RuntimeVal) -> Vec<[u64; 3]> {
             };
             c.all_clips().into_iter().map(marks).collect()
         }
-        RuntimeVal::ClipBuilder2D { clip: Some(c), .. } if !c.cloth_tracks.is_empty() => {
+        (_, Some(c)) if !c.cloth_tracks.is_empty() => {
             let flat = |v: &Vec2| [v.x, v.y];
             let marks = |c: &Clip2D| {
                 let poses = c.link_tracks.iter().flat_map(|t| {
@@ -2587,7 +1906,8 @@ fn drop_left_behind(before: &[[u64; 3]], val: &mut RuntimeVal) {
     let now = soft_marks(val);
     let left: Vec<[bool; 2]> = before.iter().zip(&now).map(|(a, b)| [1, 2].map(|k| a[0] != b[0] && a[k] == b[k])).collect();
     match val {
-        RuntimeVal::ClipBuilder { clip: Some(c), .. } => {
+        RuntimeVal::ClipBuilder(m) => {
+            let Some(c) = &mut m.clip else { return };
             let drop = |c: &mut Clip, [cape, hair]: [bool; 2]| {
                 if cape { c.cloth_tracks.clear() }
                 if hair { c.groom_tracks.clear() }
@@ -2595,7 +1915,8 @@ fn drop_left_behind(before: &[[u64; 3]], val: &mut RuntimeVal) {
             left.first().into_iter().for_each(|&l| drop(c, l));
             c.packed_clips.iter_mut().zip(left.iter().skip(1)).for_each(|(c, &l)| drop(c, l));
         }
-        RuntimeVal::ClipBuilder2D { clip: Some(c), .. } => {
+        RuntimeVal::ClipBuilder2D(m) => {
+            let Some(c) = &mut m.clip else { return };
             if left.first().is_some_and(|l| l[0]) {
                 c.cloth_tracks.clear();
             }
@@ -2615,6 +1936,69 @@ pub(crate) fn hang_cloth(rig: &RigGraph, clip: &mut Clip) {
         clip.groom_tracks = simulate_grooms_3d(rig, clip, &cfg);
     }
     clip.packed_clips.iter_mut().for_each(|c| hang_cloth(rig, c));
+}
+
+/// The lint switches that both kinds of rig have.
+#[inline(never)]
+pub(crate) fn lint_kw(args: &[Arg], cfg: &mut LintConfig, skin: Option<&Value>) -> Result<(), String> {
+    for (given, switch) in [
+        (get_kw(args, "swept_collision"), &mut cfg.check_swept_collision),
+        (get_kw(args, "ldlj"), &mut cfg.check_ldlj),
+        (get_kw(args, "loop_closure"), &mut cfg.check_loops),
+        (get_kw(args, "foot_slide"), &mut cfg.check_foot_slide),
+        (skin, &mut cfg.check_skin_collapse),
+    ] {
+        *switch = opt_bool(given)?.unwrap_or(*switch);
+    }
+    Ok(())
+}
+
+fn assembly_input(val: RuntimeVal, op: &str) -> Result<Vec<AssemblyPart>, String> {
+    match val {
+        RuntimeVal::Assembly(p) => Ok(p),
+        RuntimeVal::Unit => Ok(Vec::new()),
+        _ => Err(format!("{op}() requires an assembly input")),
+    }
+}
+
+#[inline(never)]
+fn skin_config(args: &[Arg], resolution: f64) -> Result<GvbConfig, String> {
+    Ok(GvbConfig {
+        resolution: f64_kw(args, "res", resolution)? as usize,
+        stiffness: f64_kw(args, "stiffness", 0.5)?,
+        compute_cor: bool_kw(args, "cor", true)?,
+        deform_mode: parse_deform_mode(get_kw(args, "mode"))?,
+    })
+}
+
+/// The settings of a rollout that come from the script: what reaches, for what task, and where to.
+#[inline(never)]
+fn rollout_config(args: &[Arg], sc: f64) -> Result<RigRolloutConfig, String> {
+    Ok(RigRolloutConfig {
+        end_effector: opt_str(get_kw(args, "end_effector"))?.map(str::to_string),
+        task: opt_str(get_kw(args, "task"))?.map(str::to_string),
+        waypoints: parse_vec3_list(get_kw(args, "targets"), sc)?,
+        q_init: None,
+        dq_init: None,
+        ..RigRolloutConfig::default()
+    })
+}
+
+/// The first run and three more with other seeds, from rest and to the policy's own targets, for the telemetry sheet.
+fn more_runs(rig: &RigGraph, policy: &PolicyMlp, cfg: &RigRolloutConfig, first: RigEpisodeTelemetry, by_seed: bool) -> Vec<RigEpisodeTelemetry> {
+    let mut runs = vec![first];
+    for (idx, off) in [(2u64, 101u64), (3, 202), (4, 303)] {
+        let seed = cfg.seed.wrapping_add(off);
+        let label = if by_seed { format!("Seed #{seed}") } else { format!("Run #{idx}") };
+        let run = RigRolloutConfig { label, seed, waypoints: Vec::new(), q_init: None, dq_init: None, ..cfg.clone() };
+        runs.extend(rollout_rig_policy(rig, policy, &run).ok().map(|(_, t)| t));
+    }
+    runs
+}
+
+/// Shoves of `(time, x, y)`, given for a scale of 0.65.
+fn scaled_shoves(hits: &[(f64, f64, f64)], scale: f64) -> Vec<ShoveEvent> {
+    hits.iter().map(|&(time_s, x, y)| ShoveEvent { time_s, dv_xy: [x * scale / 0.65, y * scale / 0.65], strength: scale }).collect()
 }
 
 fn expect_rig(val: RuntimeVal, op: &str) -> Result<RigGraph, String> {
@@ -2655,6 +2039,58 @@ argument!(opt_f64, f64_kw, as_f64, f64);
 argument!(opt_bool, bool_kw, as_bool, bool);
 argument!(opt_vec3, vec3_kw, as_vec3, Vec3);
 argument!(opt_vec2, vec2_kw, as_vec2, Vec2);
+
+/// An argument, by its name, that a stage cannot do without. `what` is the name, and after it what it looks like.
+#[inline(never)]
+pub(crate) fn need<'a>(call: &'a CallExpr, what: &str) -> Result<&'a Value, String> {
+    needed(call, what, get_kw(&call.args, name_in(what)))
+}
+
+/// `need` for an argument that may also stand at place `pos` without its name.
+#[inline(never)]
+pub(crate) fn need_at<'a>(call: &'a CallExpr, pos: usize, what: &str) -> Result<&'a Value, String> {
+    needed(call, what, get_pos_or_kw(&call.args, pos, name_in(what)))
+}
+
+fn name_in(what: &str) -> &str {
+    what.split(['=', ' ']).next().unwrap_or(what)
+}
+
+fn needed<'a>(call: &CallExpr, what: &str, found: Option<&'a Value>) -> Result<&'a Value, String> {
+    found.ok_or_else(|| format!("{}() requires {what}", call.name))
+}
+
+/// `need_at` for a word.
+#[inline(never)]
+pub(crate) fn name_at<'a>(call: &'a CallExpr, pos: usize, what: &str) -> Result<&'a str, String> {
+    need_at(call, pos, what)?.as_str()
+}
+
+/// The name that a stage gives to what it makes.
+#[inline(never)]
+pub(crate) fn named<'a>(call: &'a CallExpr, default: &'a str) -> Result<&'a str, String> {
+    Ok(opt_str(get_pos_or_kw(&call.args, 0, "name"))?.unwrap_or(default))
+}
+
+/// An argument that goes by two names.
+#[inline(never)]
+pub(crate) fn either<'a>(args: &'a [Arg], key: &str, other: &str) -> Option<&'a Value> {
+    get_kw(args, key).or_else(|| get_kw(args, other))
+}
+
+/// The bone or part that an argument names.
+#[inline(never)]
+pub(crate) fn bone(rig: &RigGraph, call: &CallExpr, name: &Value) -> Result<LinkId, String> {
+    let name = name.as_str()?;
+    rig.link_id(name).ok_or_else(|| format!("{}(): unknown bone '{name}'", call.name))
+}
+
+/// A turn given in degrees round X, Y and Z.
+#[inline(never)]
+fn turn_kw(args: &[Arg]) -> Result<Quat, String> {
+    let deg = vec3_kw(args, "rot", Vec3::ZERO)?;
+    Ok(Quat::from_euler_xyz(deg.x.to_radians(), deg.y.to_radians(), deg.z.to_radians()))
+}
 
 #[inline(never)]
 pub(crate) fn opt_str(v: Option<&Value>) -> Result<Option<&str>, String> {

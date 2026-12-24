@@ -1,10 +1,7 @@
 //! 2D BoneDry-Pipe DSL evaluator (`engine_2d`), cleanly decoupled from 3D `engine.rs` while
 //! sharing `RuntimeVal`, `TxStore`, `AddonRegistry`, and polymorphic operator dispatch.
 
-use crate::engine::{
-    bool_kw, check_frames, count_kw, f64_kw, frames_of, get_kw, get_pos_or_kw, opt_bool, opt_f64,
-    opt_str, opt_vec2, range_kw, spin_or_swing, str_kw, vec2_kw, BoneDryEngine, RuntimeVal,
-};
+use crate::engine::{bool_kw, check_frames, count_kw, either, f64_kw, frames_of, get_kw, get_pos_or_kw, join_base, lint_kw, name_at, named, need, need_at, opt_f64, opt_str, opt_vec2, range_kw, spin_or_swing, str_kw, vec2_kw, BoneDryEngine, Moving, RuntimeVal};
 use bonedry_bind::{
     bind_rigid_2d, bind_skin_2d, build_biped_2d, build_car_2d, build_plant_2d, build_quadruped_2d,
     build_ragdoll_2d, resize_biped_2d, BIPED_2D_HEIGHT, recompute_rig2d_inertia, PartInput2D, Skin2DConfig, Skin2DMethod,
@@ -30,7 +27,7 @@ use bonedry_solve::{
     JointDrive2D, XpbdConfig2D,
 };
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 
 fn parse_vec2_list(v: Option<&Value>, scale: f64) -> Result<Vec<Vec2>, String> {
@@ -91,7 +88,7 @@ pub(crate) fn is_2d_call(
 ) -> bool {
     if matches!(
         input,
-        RuntimeVal::Assembly2D(_) | RuntimeVal::Rig2D(_) | RuntimeVal::ClipBuilder2D { .. }
+        RuntimeVal::Assembly2D(_) | RuntimeVal::Rig2D(_) | RuntimeVal::ClipBuilder2D(_)
     ) {
         return true;
     }
@@ -111,7 +108,7 @@ pub(crate) fn is_2d_call(
                 _ => val.as_str().ok(),
             };
             if let Some(cname) = name_opt {
-                if matches!(env.get(cname), Some(RuntimeVal::ClipBuilder2D { .. })) {
+                if matches!(env.get(cname), Some(RuntimeVal::ClipBuilder2D(_))) {
                     return true;
                 }
             }
@@ -153,66 +150,138 @@ pub(crate) fn hang_cloth_2d(rig: &Rig2D, clip: &mut Clip2D) {
     clip.packed_clips.iter_mut().for_each(|c| hang_cloth_2d(rig, c));
 }
 
-pub(crate) fn finalize_clip_builder_2d(mut val: RuntimeVal) -> RuntimeVal {
-    if let RuntimeVal::ClipBuilder2D { rig, name, duration, fps, looped, actuates, ik_tracks, keyframes, draw_orders, clip, .. } = &mut val {
-        if clip.is_some() || !(actuates.is_empty() && ik_tracks.is_empty() && keyframes.is_empty() && draw_orders.is_empty()) {
-            ensure_clip_2d(rig, name, *duration, *fps, *looped, actuates, ik_tracks, keyframes, draw_orders, clip);
+/// A 2D figure, and the movement that a script builds up for it from animate() on.
+#[derive(Debug, Clone)]
+pub(crate) struct Moving2D {
+    pub(crate) rig: Box<Rig2D>,
+    pub(crate) name: String,
+    pub(crate) duration: f64,
+    pub(crate) fps: f64,
+    pub(crate) looped: bool,
+    pub(crate) actuates: Vec<ActuateTarget2D>,
+    pub(crate) ik_tracks: Vec<IkTrack2DSpec>,
+    pub(crate) keyframes: Vec<Keyframe2DSpec>,
+    pub(crate) draw_orders: Vec<DrawOrderEvent2D>,
+    pub(crate) clip: Option<Box<Clip2D>>,
+}
+
+impl Moving2D {
+    /// A finished clip and the figure it moves.
+    #[inline(never)]
+    pub(crate) fn of(rig: Box<Rig2D>, clip: Clip2D) -> RuntimeVal {
+        let empty = Self {
+            rig,
+            name: String::new(),
+            duration: 0.0,
+            fps: 0.0,
+            looped: false,
+            actuates: Vec::new(),
+            ik_tracks: Vec::new(),
+            keyframes: Vec::new(),
+            draw_orders: Vec::new(),
+            clip: None,
+        };
+        Box::new(empty).with(clip)
+    }
+
+    /// The same figure with a new movement, over which what still waits is laid.
+    #[inline(never)]
+    pub(crate) fn with(mut self: Box<Self>, clip: Clip2D) -> RuntimeVal {
+        self.name = clip.name.clone();
+        self.duration = clip.duration;
+        self.fps = clip.fps;
+        self.looped = clip.looped;
+        self.clip = Some(Box::new(clip));
+        RuntimeVal::ClipBuilder2D(self)
+    }
+
+    /// `with`, and a later ik_track() starts afresh.
+    pub(crate) fn anew(mut self: Box<Self>, clip: Clip2D) -> RuntimeVal {
+        self.ik_tracks.clear();
+        self.with(clip)
+    }
+
+    /// Make the movement if there is none yet, then lay the joint moves, keyframes and draw orders over it that still
+    /// wait. Each is laid once, so the lists come back empty.
+    #[inline(never)]
+    pub(crate) fn lay(&mut self) -> &mut Clip2D {
+        let Self { rig, name, duration, fps, looped, actuates, ik_tracks, keyframes, draw_orders, clip } = self;
+        let clip = clip.get_or_insert_with(|| {
+            if !ik_tracks.is_empty() {
+                Box::new(generate_ik_track_multi_2d(rig, &*name, *duration, *fps, *looped, ik_tracks))
+            } else if !actuates.is_empty() {
+                Box::new(generate_actuate_2d(rig, &*name, *duration, *fps, *looped, &std::mem::take(actuates), XpbdConfig2D::default()))
+            } else {
+                let mut c = Clip2D::new(&**name, *duration, *fps, *looped);
+                apply_keyframes_2d(rig, &mut c, &[], &[]);
+                Box::new(c)
+            }
+        });
+        if !(actuates.is_empty() && keyframes.is_empty()) {
+            // The garments hung from the poses that change now.
+            clip.cloth_tracks.clear();
         }
-        if let Some(c) = clip {
-            hang_cloth_2d(rig, c);
+        if !actuates.is_empty() {
+            apply_actuate_2d(rig, clip, &std::mem::take(actuates));
+        }
+        apply_keyframes_2d(rig, clip, &std::mem::take(keyframes), &std::mem::take(draw_orders));
+        clip
+    }
+
+    #[inline(never)]
+    pub(crate) fn finish(&mut self) {
+        if self.clip.is_some() || !(self.actuates.is_empty() && self.ik_tracks.is_empty() && self.keyframes.is_empty() && self.draw_orders.is_empty()) {
+            self.lay();
+        }
+        if let Some(c) = &mut self.clip {
+            hang_cloth_2d(&self.rig, c);
         }
     }
-    val
 }
 
 /// The figure and its movement, for a stage that changes the movement.
 #[inline(never)]
 pub(crate) fn moving_2d<'a>(val: &'a mut RuntimeVal, op: &str) -> Result<(&'a Rig2D, &'a mut Clip2D), String> {
-    let RuntimeVal::ClipBuilder2D { rig, name, duration, fps, looped, actuates, ik_tracks, keyframes, draw_orders, clip } = val else {
+    let RuntimeVal::ClipBuilder2D(m) = val else {
         return Err(format!("{op} requires a 2D animate() pipeline"));
     };
-    let clip = ensure_clip_2d(rig, name, *duration, *fps, *looped, actuates, ik_tracks, keyframes, draw_orders, clip);
-    Ok((&**rig, clip))
+    m.lay();
+    let m = &mut **m;
+    Ok((&*m.rig, m.clip.as_deref_mut().expect("lay() makes a clip")))
 }
 
-/// Make the movement if there is none yet, then lay the joint moves, keyframes and draw orders over it that still
-/// wait. Each is laid once, so the lists come back empty.
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn ensure_clip_2d<'a>(
-    rig: &Rig2D,
-    name: &str,
-    duration: f64,
-    fps: f64,
-    looped: bool,
-    actuates: &mut Vec<ActuateTarget2D>,
-    ik_tracks: &[IkTrack2DSpec],
-    keyframes: &mut Vec<Keyframe2DSpec>,
-    draw_orders: &mut Vec<DrawOrderEvent2D>,
-    clip: &'a mut Option<Box<Clip2D>>,
-) -> &'a mut Clip2D {
-    let clip = clip.get_or_insert_with(|| {
-        if !ik_tracks.is_empty() {
-            Box::new(generate_ik_track_multi_2d(rig, name, duration, fps, looped, ik_tracks))
-        } else if !actuates.is_empty() {
-            Box::new(generate_actuate_2d(rig, name, duration, fps, looped, &std::mem::take(actuates), XpbdConfig2D::default()))
-        } else {
-            let mut c = Clip2D::new(name, duration, fps, looped);
-            apply_keyframes_2d(rig, &mut c, &[], &[]);
-            Box::new(c)
-        }
-    });
-    if !(actuates.is_empty() && keyframes.is_empty()) {
-        // The garments hung from the poses that change now.
-        clip.cloth_tracks.clear();
+/// What animate() began, for a stage that makes a new movement.
+#[inline(never)]
+pub(crate) fn animated_2d(val: RuntimeVal, op: &str) -> Result<Box<Moving2D>, String> {
+    match val {
+        RuntimeVal::ClipBuilder2D(m) => Ok(m),
+        _ => Err(format!("{op}() requires a 2D animate() pipeline")),
     }
-    if !actuates.is_empty() {
-        apply_actuate_2d(rig, clip, &std::mem::take(actuates));
-    }
-    apply_keyframes_2d(rig, clip, &std::mem::take(keyframes), &std::mem::take(draw_orders));
-    clip
 }
 
-#[allow(clippy::too_many_arguments)]
+/// A clip that a script has given a name, and its figure.
+#[inline(never)]
+pub(crate) fn clip_named_2d<'a>(env: &'a HashMap<String, RuntimeVal>, name: &str, op: &str) -> Result<(&'a Box<Rig2D>, &'a Clip2D), String> {
+    match env.get(name) {
+        Some(RuntimeVal::ClipBuilder2D(m)) => m.clip.as_deref().map(|c| (&m.rig, c)),
+        _ => None,
+    }
+    .ok_or_else(|| format!("{op}(): 2D clip '{name}' not found"))
+}
+
+/// The bone or part that an argument names.
+#[inline(never)]
+pub(crate) fn bone_2d(rig: &Rig2D, call: &CallExpr, name: &Value) -> Result<LinkId, String> {
+    let name = name.as_str()?;
+    rig.link_id(name).ok_or_else(|| format!("{}(): unknown bone '{name}'", call.name))
+}
+
+/// The bones that a list names; none if it is not given.
+#[inline(never)]
+pub(crate) fn bones_2d(rig: &Rig2D, call: &CallExpr, names: Option<&Value>) -> Result<Vec<LinkId>, String> {
+    names.map_or(Ok(&[][..]), Value::as_list)?.iter().map(|n| bone_2d(rig, call, n)).collect()
+}
+
 /// Give a two-legged figure the `height` its script asks for.
 fn stand_as_tall_as_asked(rig: &mut Rig2D, args: &[bonedry_core::dsl::Arg], units_scale: f64) -> Result<(), String> {
     if let Some(height) = opt_f64(get_kw(args, "height"))?.map(|h| h * units_scale) {
@@ -224,6 +293,7 @@ fn stand_as_tall_as_asked(rig: &mut Rig2D, args: &[bonedry_core::dsl::Arg], unit
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn eval_call_2d(
     engine: &BoneDryEngine,
     call: &CallExpr,
@@ -240,9 +310,7 @@ pub(crate) fn eval_call_2d(
         "assembly_2d" => Ok(RuntimeVal::Assembly2D(Vec::new())),
 
         "load_svg" => {
-            let raw_path = get_pos_or_kw(&call.args, 0, "path")
-                .ok_or("load_svg() expects a path or inline SVG string")?
-                .as_str()?;
+            let raw_path = name_at(call, 0, "path")?;
             let ppu = f64_kw(&call.args, "ppu", ppu_2d)?;
             let refine = opt_f64(get_kw(&call.args, "refine"))?
                 .map(|e| e * sc);
@@ -291,11 +359,9 @@ pub(crate) fn eval_call_2d(
             };
             let name = get_pos_or_kw(&call.args, 0, "name")
                 .ok_or_else(|| format!("{} expects part name", call.name))?
-                .as_str()?
-                .to_string();
-            let at = vec2_kw(&call.args, "at", Vec2::ZERO)?
-                * sc;
-            let angle_deg = opt_f64(get_kw(&call.args, "angle").or_else(|| get_kw(&call.args, "rot")))?
+                .as_str()?.to_string();
+            let at = vec2_kw(&call.args, "at", Vec2::ZERO)? * sc;
+            let angle_deg = opt_f64(either(&call.args, "angle", "rot"))?
                 .unwrap_or(0.0);
             let z_order = f64_kw(&call.args, "z_order", parts.len() as f64)?
                 .round() as i32;
@@ -309,21 +375,15 @@ pub(crate) fn eval_call_2d(
 
             let (mesh_opt, colliders, static_force) = match call.name.as_str() {
                 "part_rect" => {
-                    let sz = get_kw(&call.args, "size")
-                        .ok_or("part_rect requires size=(w,h)")?
-                        .as_vec2()?
-                        * sc;
+                    let sz = need(call, "size=(w,h)")?.as_vec2()? * sc;
                     let mut m = Mesh2D::make_rect(&name, sz.x, sz.y);
                     if let Some(c) = color { m = m.with_color(c[0], c[1], c[2]); }
                     let col = Shape2D::Rect { center: Vec2::ZERO, half_extents: sz * 0.5 };
                     (Some(Arc::new(m)), vec![col], false)
                 }
                 "part_rounded_rect" => {
-                    let sz = get_kw(&call.args, "size")
-                        .ok_or("part_rounded_rect requires size=(w,h)")?
-                        .as_vec2()?
-                        * sc;
-                    let r = opt_f64(get_kw(&call.args, "r").or_else(|| get_kw(&call.args, "radius")))?
+                    let sz = need(call, "size=(w,h)")?.as_vec2()? * sc;
+                    let r = opt_f64(either(&call.args, "r", "radius"))?
                         .unwrap_or(0.02)
                         * sc;
                     let mut m = Mesh2D::make_rounded_rect(&name, sz.x, sz.y, r, 4);
@@ -332,11 +392,9 @@ pub(crate) fn eval_call_2d(
                     (Some(Arc::new(m)), vec![col], false)
                 }
                 "part_circle" => {
-                    let r = get_kw(&call.args, "r")
-                        .or_else(|| get_kw(&call.args, "radius"))
+                    let r = either(&call.args, "r", "radius")
                         .ok_or("part_circle requires r=R")?
-                        .as_f64()?
-                        * sc;
+                        .as_f64()? * sc;
                     let segs = f64_kw(&call.args, "segs", 28.0)? as usize;
                     let mut m = Mesh2D::make_circle(&name, r, segs);
                     if let Some(c) = color { m = m.with_color(c[0], c[1], c[2]); }
@@ -344,14 +402,8 @@ pub(crate) fn eval_call_2d(
                     (Some(Arc::new(m)), vec![col], false)
                 }
                 "part_capsule" | "part_capsule_2d" => {
-                    let r = get_kw(&call.args, "r")
-                        .ok_or("part_capsule requires r=R")?
-                        .as_f64()?
-                        * sc;
-                    let len = get_kw(&call.args, "len")
-                        .ok_or("part_capsule requires len=L")?
-                        .as_f64()?
-                        * sc;
+                    let r = need(call, "r=R")?.as_f64()? * sc;
+                    let len = need(call, "len=L")?.as_f64()? * sc;
                     let vert = bool_kw(&call.args, "vertical", false)?;
                     let mut m = Mesh2D::make_capsule(&name, r, len, vert, 12);
                     if let Some(c) = color { m = m.with_color(c[0], c[1], c[2]); }
@@ -365,8 +417,7 @@ pub(crate) fn eval_call_2d(
                 }
                 "part_gear_2d" | "part_gear" => {
                     let teeth = f64_kw(&call.args, "teeth", 16.0)? as usize;
-                    let module = f64_kw(&call.args, "module", 0.01)?
-                        * sc;
+                    let module = f64_kw(&call.args, "module", 0.01)? * sc;
                     let mut m = Mesh2D::make_gear(&name, teeth, module);
                     if let Some(c) = color { m = m.with_color(c[0], c[1], c[2]); }
                     let pitch_r = 0.5 * (teeth as f64) * module;
@@ -431,7 +482,7 @@ pub(crate) fn eval_call_2d(
         }
 
         "skeleton_2d" => {
-            let name = opt_str(get_pos_or_kw(&call.args, 0, "name"))?.unwrap_or("skeleton_2d");
+            let name = named(call, "skeleton_2d")?;
             let mut rig = Rig2D::new(name);
             rig.ppu = f64_kw(&call.args, "ppu", ppu_2d)?;
             rig.ground_y = opt_f64(get_kw(&call.args, "ground_y"))?
@@ -440,7 +491,7 @@ pub(crate) fn eval_call_2d(
         }
 
         "biped_2d" => {
-            let name = opt_str(get_pos_or_kw(&call.args, 0, "name"))?.unwrap_or("biped_2d");
+            let name = named(call, "biped_2d")?;
             let style = str_kw(&call.args, "style", "side")?;
             let mut rig = build_biped_2d(name, style);
             stand_as_tall_as_asked(&mut rig, &call.args, units_scale)?;
@@ -449,14 +500,14 @@ pub(crate) fn eval_call_2d(
         }
 
         "quadruped_2d" => {
-            let name = opt_str(get_pos_or_kw(&call.args, 0, "name"))?.unwrap_or("quadruped_2d");
+            let name = named(call, "quadruped_2d")?;
             let mut rig = build_quadruped_2d(name);
             rig.ppu = ppu_2d;
             Ok(RuntimeVal::Rig2D(rig))
         }
 
         "ragdoll_2d" => {
-            let name = opt_str(get_pos_or_kw(&call.args, 0, "name"))?.unwrap_or("ragdoll_2d");
+            let name = named(call, "ragdoll_2d")?;
             let mut rig = build_ragdoll_2d(name);
             stand_as_tall_as_asked(&mut rig, &call.args, units_scale)?;
             rig.ppu = ppu_2d;
@@ -464,14 +515,14 @@ pub(crate) fn eval_call_2d(
         }
 
         "car_2d" => {
-            let name = opt_str(get_pos_or_kw(&call.args, 0, "name"))?.unwrap_or("car_2d");
+            let name = named(call, "car_2d")?;
             let mut rig = build_car_2d(name);
             rig.ppu = ppu_2d;
             Ok(RuntimeVal::Rig2D(rig))
         }
 
         "plant_2d" => {
-            let name = opt_str(get_pos_or_kw(&call.args, 0, "name"))?.unwrap_or("plant_2d");
+            let name = named(call, "plant_2d")?;
             let mut rig = build_plant_2d(name);
             rig.ppu = ppu_2d;
             Ok(RuntimeVal::Rig2D(rig))
@@ -479,23 +530,10 @@ pub(crate) fn eval_call_2d(
 
         "bone" | "bone_2d" => {
             let mut rig = expect_rig_2d(input, &call.name)?;
-            let name = get_pos_or_kw(&call.args, 0, "name")
-                .ok_or("bone() expects name")?
-                .as_str()?
-                .to_string();
-            let parent_id = if let Some(pn) = opt_str(get_kw(&call.args, "parent"))? {
-                Some(rig.link_id(pn).ok_or_else(|| format!("unknown parent bone '{pn}'"))?)
-            } else {
-                None
-            };
-            let head = get_kw(&call.args, "head")
-                .ok_or("bone() requires head=(x,y)")?
-                .as_vec2()?
-                * sc;
-            let tail = get_kw(&call.args, "tail")
-                .ok_or("bone() requires tail=(x,y)")?
-                .as_vec2()?
-                * sc;
+            let name = name_at(call, 0, "name")?.to_string();
+            let parent_id = get_kw(&call.args, "parent").map(|p| bone_2d(&rig, call, p)).transpose()?;
+            let head = need(call, "head=(x,y)")?.as_vec2()? * sc;
+            let tail = need(call, "tail=(x,y)")?.as_vec2()? * sc;
             let z_order = f64_kw(&call.args, "z_order", 0.0)?
                 .round() as i32;
             let tag = opt_str(get_kw(&call.args, "tag"))?
@@ -515,9 +553,7 @@ pub(crate) fn eval_call_2d(
 
         "bind_skin_2d" | "bind_skin" => {
             let mut rig = expect_rig_2d(input, &call.name)?;
-            let mesh_name = get_pos_or_kw(&call.args, 0, "mesh")
-                .ok_or("bind_skin_2d() requires mesh=\"part_name\"")?
-                .as_str()?;
+            let mesh_name = name_at(call, 0, "mesh=\"part_name\"")?;
             let (mesh_arc, mesh_rest_world, default_z) = env
                 .values()
                 .find_map(|v| match v {
@@ -547,16 +583,10 @@ pub(crate) fn eval_call_2d(
             let z_order = opt_f64(get_kw(&call.args, "z_order"))?
                 .map(|z| z as i32)
                 .unwrap_or(default_z);
-            let bone_filter = parse_str_list(get_kw(&call.args, "bones"))?;
-            let joint_links: Vec<LinkId> = if bone_filter.is_empty() {
-                rig.links.iter().map(|l| l.id).collect()
-            } else {
-                let mut ids = Vec::with_capacity(bone_filter.len());
-                for bn in bone_filter {
-                    ids.push(rig.link_id(&bn).ok_or_else(|| format!("unknown bone '{bn}'"))?);
-                }
-                ids
-            };
+            let mut joint_links = bones_2d(&rig, call, get_kw(&call.args, "bones"))?;
+            if joint_links.is_empty() {
+                joint_links = rig.links.iter().map(|l| l.id).collect();
+            }
             let sm = bind_skin_2d(
                 &rig,
                 mesh_arc,
@@ -577,20 +607,11 @@ pub(crate) fn eval_call_2d(
 
         "joint" | "joint_2d" => {
             let mut rig = expect_rig_2d(input, &call.name)?;
-            let name = get_pos_or_kw(&call.args, 0, "name")
-                .ok_or("joint() requires name")?
-                .as_str()?
-                .to_string();
-            let parent_n = get_kw(&call.args, "parent")
-                .ok_or("joint() requires parent")?
-                .as_str()?;
-            let child_n = get_kw(&call.args, "child")
-                .ok_or("joint() requires child")?
-                .as_str()?;
-            let parent = rig.link_id(parent_n).ok_or_else(|| format!("unknown link '{parent_n}'"))?;
-            let child = rig.link_id(child_n).ok_or_else(|| format!("unknown link '{child_n}'"))?;
+            let name = name_at(call, 0, "name")?.to_string();
+            let parent = bone_2d(&rig, call, need(call, "parent")?)?;
+            let child = bone_2d(&rig, call, need(call, "child")?)?;
             let jtype = str_kw(&call.args, "type", "revolute")?;
-            let anchor = opt_vec2(get_kw(&call.args, "at").or_else(|| get_kw(&call.args, "anchor")))?
+            let anchor = opt_vec2(either(&call.args, "at", "anchor"))?
                 .map(|v| v * sc)
                 .unwrap_or(rig.links[child.0].rest_world.pos);
             let axis = vec2_kw(&call.args, "axis", Vec2::X)?;
@@ -648,14 +669,9 @@ pub(crate) fn eval_call_2d(
 
         "loop_pin" | "loop_pin_2d" | "loop_connect" | "loop_weld" => {
             let mut rig = expect_rig_2d(input, &call.name)?;
-            let name = get_pos_or_kw(&call.args, 0, "name")
-                .ok_or("loop_pin requires name")?
-                .as_str()?
-                .to_string();
-            let an = get_kw(&call.args, "a").ok_or("loop_pin requires a=\"link\"")?.as_str()?;
-            let bn = get_kw(&call.args, "b").ok_or("loop_pin requires b=\"link\"")?.as_str()?;
-            let la = rig.link_id(an).ok_or_else(|| format!("unknown link '{an}'"))?;
-            let lb = rig.link_id(bn).ok_or_else(|| format!("unknown link '{bn}'"))?;
+            let name = name_at(call, 0, "name")?.to_string();
+            let la = bone_2d(&rig, call, need(call, "a")?)?;
+            let lb = bone_2d(&rig, call, need(call, "b")?)?;
             let (anchor_a, anchor_b) = if let Some(at_v) = get_kw(&call.args, "at") {
                 let w = at_v.as_vec2()? * sc;
                 (
@@ -663,10 +679,8 @@ pub(crate) fn eval_call_2d(
                     rig.links[lb.0].rest_world.inverse().transform_point(w),
                 )
             } else {
-                let aa = vec2_kw(&call.args, "anchor_a", Vec2::ZERO)?
-                    * sc;
-                let ab = vec2_kw(&call.args, "anchor_b", Vec2::ZERO)?
-                    * sc;
+                let aa = vec2_kw(&call.args, "anchor_a", Vec2::ZERO)? * sc;
+                let ab = vec2_kw(&call.args, "anchor_b", Vec2::ZERO)? * sc;
                 (aa, ab)
             };
             let compliance = f64_kw(&call.args, "compliance", 0.0)?;
@@ -700,12 +714,9 @@ pub(crate) fn eval_call_2d(
 
         "gear_couple" => {
             let mut rig = expect_rig_2d(input, &call.name)?;
-            let name = get_pos_or_kw(&call.args, 0, "name")
-                .ok_or("gear_couple requires name")?
-                .as_str()?
-                .to_string();
-            let mn = get_kw(&call.args, "master").ok_or("gear_couple requires master")?.as_str()?;
-            let sn = get_kw(&call.args, "slave").ok_or("gear_couple requires slave")?.as_str()?;
+            let name = name_at(call, 0, "name")?.to_string();
+            let mn = need(call, "master")?.as_str()?;
+            let sn = need(call, "slave")?.as_str()?;
             let mj = rig.joint_id(mn).ok_or_else(|| format!("unknown joint '{mn}'"))?;
             let sj = rig.joint_id(sn).ok_or_else(|| format!("unknown joint '{sn}'"))?;
             let ratio = f64_kw(&call.args, "ratio", -1.0)?;
@@ -724,18 +735,11 @@ pub(crate) fn eval_call_2d(
 
         "piston" => {
             let mut rig = expect_rig_2d(input, &call.name)?;
-            let name = get_pos_or_kw(&call.args, 0, "name")
-                .ok_or("piston requires name")?
-                .as_str()?
-                .to_string();
-            let bn = get_kw(&call.args, "base").ok_or("piston requires base")?.as_str()?;
-            let tn = get_kw(&call.args, "target").ok_or("piston requires target")?.as_str()?;
-            let bl = rig.link_id(bn).ok_or_else(|| format!("unknown link '{bn}'"))?;
-            let tl = rig.link_id(tn).ok_or_else(|| format!("unknown link '{tn}'"))?;
-            let ba = vec2_kw(&call.args, "base_anchor", Vec2::ZERO)?
-                * sc;
-            let ta = vec2_kw(&call.args, "target_anchor", Vec2::ZERO)?
-                * sc;
+            let name = name_at(call, 0, "name")?.to_string();
+            let bl = bone_2d(&rig, call, need(call, "base")?)?;
+            let tl = bone_2d(&rig, call, need(call, "target")?)?;
+            let ba = vec2_kw(&call.args, "base_anchor", Vec2::ZERO)? * sc;
+            let ta = vec2_kw(&call.args, "target_anchor", Vec2::ZERO)? * sc;
             let stroke = get_kw(&call.args, "stroke")
                 .map(|v| v.as_pair_f64())
                 .transpose()?
@@ -757,17 +761,9 @@ pub(crate) fn eval_call_2d(
 
         "ik_constraint" | "ik_2d" | "ik_constraint_2d" => {
             let mut rig = expect_rig_2d(input, &call.name)?;
-            let name = get_pos_or_kw(&call.args, 0, "name")
-                .ok_or("ik_constraint requires name")?
-                .as_str()?
-                .to_string();
-            let bnames = parse_str_list(get_kw(&call.args, "bones"))?;
-            let mut bones = Vec::with_capacity(bnames.len());
-            for bn in bnames {
-                bones.push(rig.link_id(&bn).ok_or_else(|| format!("unknown bone '{bn}'"))?);
-            }
-            let target_world = vec2_kw(&call.args, "target", Vec2::ZERO)?
-                * sc;
+            let name = name_at(call, 0, "name")?.to_string();
+            let bones = bones_2d(&rig, call, get_kw(&call.args, "bones"))?;
+            let target_world = vec2_kw(&call.args, "target", Vec2::ZERO)? * sc;
             let bend_dir = match get_kw(&call.args, "bend") {
                 Some(Value::Str(s)) => {
                     if s.eq_ignore_ascii_case("cw") || s == "-1" {
@@ -785,8 +781,7 @@ pub(crate) fn eval_call_2d(
                 }
                 None => 1,
             };
-            let softness = f64_kw(&call.args, "soft", 0.0)?
-                * sc;
+            let softness = f64_kw(&call.args, "soft", 0.0)? * sc;
             let stretch = bool_kw(&call.args, "stretch", false)?;
             let max_stretch = f64_kw(&call.args, "max_stretch", 1.35)?;
             let mix = f64_kw(&call.args, "mix", 1.0)?;
@@ -807,19 +802,11 @@ pub(crate) fn eval_call_2d(
 
         "path_constraint" => {
             let mut rig = expect_rig_2d(input, &call.name)?;
-            let name = get_pos_or_kw(&call.args, 0, "name")
-                .ok_or("path_constraint requires name")?
-                .as_str()?
-                .to_string();
-            let bnames = parse_str_list(get_kw(&call.args, "bones"))?;
-            let mut bones = Vec::with_capacity(bnames.len());
-            for bn in bnames {
-                bones.push(rig.link_id(&bn).ok_or_else(|| format!("unknown bone '{bn}'"))?);
-            }
+            let name = name_at(call, 0, "name")?.to_string();
+            let bones = bones_2d(&rig, call, get_kw(&call.args, "bones"))?;
             let points = parse_vec2_list(get_kw(&call.args, "pts"), sc)?;
             let closed = bool_kw(&call.args, "closed", false)?;
-            let offset = f64_kw(&call.args, "offset", 0.0)?
-                * sc;
+            let offset = f64_kw(&call.args, "offset", 0.0)? * sc;
             let mix = f64_kw(&call.args, "mix", 1.0)?;
             rig.path_constraints.push(PathConstraint2D {
                 name,
@@ -835,14 +822,9 @@ pub(crate) fn eval_call_2d(
 
         "aim_constraint" | "transform_constraint" => {
             let mut rig = expect_rig_2d(input, &call.name)?;
-            let name = get_pos_or_kw(&call.args, 0, "name")
-                .ok_or("aim_constraint requires name")?
-                .as_str()?
-                .to_string();
-            let bn = get_kw(&call.args, "bone").ok_or("requires bone")?.as_str()?;
-            let tn = get_kw(&call.args, "target").ok_or("requires target")?.as_str()?;
-            let bone = rig.link_id(bn).ok_or_else(|| format!("unknown bone '{bn}'"))?;
-            let target = rig.link_id(tn).ok_or_else(|| format!("unknown target '{tn}'"))?;
+            let name = name_at(call, 0, "name")?.to_string();
+            let bone = bone_2d(&rig, call, need(call, "bone")?)?;
+            let target = bone_2d(&rig, call, need(call, "target")?)?;
             let mix = f64_kw(&call.args, "mix", 1.0)?;
             let offset_angle = f64_kw(&call.args, "offset", 0.0)?
                 .to_radians();
@@ -861,10 +843,8 @@ pub(crate) fn eval_call_2d(
 
         "contact_exclude" => {
             let mut rig = expect_rig_2d(input, &call.name)?;
-            let an = get_pos_or_kw(&call.args, 0, "a").ok_or("contact_exclude requires a")?.as_str()?;
-            let bn = get_pos_or_kw(&call.args, 1, "b").ok_or("contact_exclude requires b")?.as_str()?;
-            let la = rig.link_id(an).ok_or_else(|| format!("unknown link '{an}'"))?;
-            let lb = rig.link_id(bn).ok_or_else(|| format!("unknown link '{bn}'"))?;
+            let la = bone_2d(&rig, call, need_at(call, 0, "a")?)?;
+            let lb = bone_2d(&rig, call, need_at(call, 1, "b")?)?;
             rig.add_contact_exclude(la, lb);
             Ok(RuntimeVal::Rig2D(rig))
         }
@@ -878,36 +858,13 @@ pub(crate) fn eval_call_2d(
 
         // 2D <-> 3D Bridge operators
         "extrude_3d" => {
-            let depth = f64_kw(&call.args, "depth", 0.05)?
-                * sc;
+            let depth = f64_kw(&call.args, "depth", 0.05)? * sc;
             match input {
                 RuntimeVal::Rig2D(r2) => Ok(RuntimeVal::Rig(extrude_rig_2d_to_3d(&r2, depth))),
-                RuntimeVal::ClipBuilder2D {
-                    rig,
-                    name,
-                    duration,
-                    fps,
-                    looped,
-                    mut actuates,
-                    ik_tracks,
-                    mut keyframes,
-                    mut draw_orders,
-                    mut clip,
-                } => {
-                    ensure_clip_2d(&rig, &name, duration, fps, looped, &mut actuates, &ik_tracks, &mut keyframes, &mut draw_orders, &mut clip);
-                    let rig3 = extrude_rig_2d_to_3d(&rig, depth);
-                    let clip3 = clip.map(|c| extrude_clip_2d_to_3d(&rig, &c, depth));
-                    Ok(RuntimeVal::ClipBuilder {
-                        rig: Box::new(rig3),
-                        name,
-                        duration,
-                        fps,
-                        looped,
-                        actuates: Vec::new(),
-                        clip: clip3.map(Box::new),
-                    })
+                mut val => {
+                    let (rig, c) = moving_2d(&mut val, "extrude_3d()")?;
+                    Ok(Moving::of(Box::new(extrude_rig_2d_to_3d(rig, depth)), extrude_clip_2d_to_3d(rig, c, depth)))
                 }
-                _ => Err("extrude_3d expects a 2D rig or 2D clip input".into()),
             }
         }
 
@@ -926,13 +883,12 @@ pub(crate) fn eval_call_2d(
         // 2D Animation Pipeline
         "animate" | "animate_2d" => {
             let rig = rig_with_bones_2d(input, &call.name)?;
-            let name = str_kw(&call.args, "name", "clip_2d")?
-                .to_string();
+            let name = str_kw(&call.args, "name", "clip_2d")?.to_string();
             let duration = f64_kw(&call.args, "duration", 2.0)?;
             let fps = f64_kw(&call.args, "fps", 30.0)?;
             check_frames(duration, fps)?;
             let looped = bool_kw(&call.args, "loop", true)?;
-            Ok(RuntimeVal::ClipBuilder2D {
+            Ok(RuntimeVal::ClipBuilder2D(Box::new(Moving2D {
                 rig: Box::new(rig),
                 name,
                 duration,
@@ -943,33 +899,20 @@ pub(crate) fn eval_call_2d(
                 keyframes: Vec::new(),
                 draw_orders: Vec::new(),
                 clip: None,
-            })
+            })))
         }
 
         "simulate" | "simulate_2d" => {
-            let RuntimeVal::ClipBuilder2D {
-                rig,
-                name,
-                duration,
-                fps,
-                actuates,
-                ik_tracks,
-                keyframes,
-                draw_orders,
-                ..
-            } = input
-            else {
-                return Err("simulate_2d requires a 2D animate() pipeline".into());
-            };
+            let m = animated_2d(input, &call.name)?;
             let substeps = count_kw(&call.args, "substeps", 12, 1000)?;
             let iters = count_kw(&call.args, "iterations", 6, 1000)?;
-            let passes = frames_of(duration, fps) * (substeps * iters) as f64;
+            let passes = frames_of(m.duration, m.fps) * (substeps * iters) as f64;
             if passes > 1e8 {
-                return Err(format!("{duration} s with {substeps} substeps of {iters} iterations is {passes:.0} solver passes: the limit is 100000000"));
+                return Err(format!("{} s with {substeps} substeps of {iters} iterations is {passes:.0} solver passes: the limit is 100000000", m.duration));
             }
             let damping = f64_kw(&call.args, "damping", 0.02)?;
             let contacts = bool_kw(&call.args, "contacts", true)?;
-            let gravity = vec2_kw(&call.args, "gravity", rig.gravity)?;
+            let gravity = vec2_kw(&call.args, "gravity", m.rig.gravity)?;
 
             // Optional motor speed for wheel/revolute joints (e.g. `drive="j_wheel_rear"`, `speed=-12`)
             let mut drives = HashMap::new();
@@ -977,20 +920,20 @@ pub(crate) fn eval_call_2d(
             if let Some(jname) = opt_str(get_kw(&call.args, "drive"))? {
                 let spd = f64_kw(&call.args, "speed", -10.0)?;
                 if jname == "wheels" {
-                    for j in &rig.joints {
+                    for j in &m.rig.joints {
                         if matches!(j.kind, JointKind2D::Wheel { .. }) {
                             drives.insert(j.id, JointDrive2D::Velocity { target_vel: spd, max_torque });
                         }
                     }
-                } else if let Some(jid) = rig.joint_id(jname) {
+                } else if let Some(jid) = m.rig.joint_id(jname) {
                     drives.insert(jid, JointDrive2D::Velocity { target_vel: spd, max_torque });
                 }
             }
             let mut init_vels = HashMap::new();
             if let Some(push_v) = opt_vec2(get_kw(&call.args, "impulse"))? {
                 let target_link = opt_str(get_kw(&call.args, "target"))?
-                    .and_then(|n| rig.link_id(n))
-                    .unwrap_or(rig.root);
+                    .and_then(|n| m.rig.link_id(n))
+                    .unwrap_or(m.rig.root);
                 init_vels.insert(target_link, (push_v, 0.0));
             }
 
@@ -1005,45 +948,18 @@ pub(crate) fn eval_call_2d(
                 contact_compliance: 0.0,
             };
             let sim_clip =
-                generate_simulate_2d(&rig, &name, duration, fps, cfg, &init_vels, &drives);
-            Ok(RuntimeVal::ClipBuilder2D {
-                rig,
-                name,
-                duration,
-                fps,
-                looped: false,
-                actuates,
-                ik_tracks,
-                keyframes,
-                draw_orders,
-                clip: Some(Box::new(sim_clip)),
-            })
+                generate_simulate_2d(&m.rig, &m.name, m.duration, m.fps, cfg, &init_vels, &drives);
+            Ok(m.with(sim_clip))
         }
 
         "actuate" | "actuate_2d" => {
-            let RuntimeVal::ClipBuilder2D {
-                rig,
-                name,
-                duration,
-                fps,
-                looped,
-                mut actuates,
-                ik_tracks,
-                keyframes,
-                draw_orders,
-                clip,
-            } = input
-            else {
-                return Err("actuate() requires a 2D animate() pipeline".into());
-            };
-            let jname = get_pos_or_kw(&call.args, 0, "joint")
-                .ok_or("actuate() requires joint name")?
-                .as_str()?;
-            let jid = rig
+            let mut m = animated_2d(input, &call.name)?;
+            let jname = name_at(call, 0, "joint")?;
+            let jid = m.rig
                 .joint_id(jname)
                 .ok_or_else(|| format!("unknown 2D joint '{jname}'"))?;
             let is_linear = matches!(
-                rig.joints[jid.0].kind,
+                m.rig.joints[jid.0].kind,
                 JointKind2D::Prismatic { .. } | JointKind2D::Wheel { .. }
             );
             let raw_from = f64_kw(&call.args, "from", 0.0)?;
@@ -1056,8 +972,8 @@ pub(crate) fn eval_call_2d(
             let ease = opt_str(get_kw(&call.args, "ease"))?
                 .map(EaseMode::parse)
                 .unwrap_or(EaseMode::Smoothstep);
-            let (continuous, cyclic) = spin_or_swing(&call.args, looped, (!is_linear).then_some(raw_to - raw_from))?;
-            actuates.push(ActuateTarget2D {
+            let (continuous, cyclic) = spin_or_swing(&call.args, m.looped, (!is_linear).then_some(raw_to - raw_from))?;
+            m.actuates.push(ActuateTarget2D {
                 joint_id: jid,
                 from,
                 to,
@@ -1065,44 +981,17 @@ pub(crate) fn eval_call_2d(
                 cyclic,
                 continuous,
             });
-            Ok(RuntimeVal::ClipBuilder2D {
-                rig,
-                name,
-                duration,
-                fps,
-                looped,
-                actuates,
-                ik_tracks,
-                keyframes,
-                draw_orders,
-                clip,
-            })
+            Ok(RuntimeVal::ClipBuilder2D(m))
         }
 
         "ik_track" | "ik_track_2d" => {
-            let RuntimeVal::ClipBuilder2D {
-                rig,
-                name,
-                duration,
-                fps,
-                looped,
-                actuates,
-                mut ik_tracks,
-                keyframes,
-                draw_orders,
-                ..
-            } = input
-            else {
-                return Err("ik_track() requires a 2D animate() pipeline".into());
-            };
-            let lname = get_pos_or_kw(&call.args, 0, "link")
-                .ok_or("ik_track requires link name")?
-                .as_str()?;
-            let lid = rig.link_id(lname).ok_or_else(|| format!("unknown link '{lname}'"))?;
-            if bonedry_solve::active_chain_dofs_2d(&rig, lid).is_empty() {
-                return Err(crate::engine::nothing_moves(lname));
+            let mut m = animated_2d(input, &call.name)?;
+            let link = need_at(call, 0, "link")?;
+            let lid = bone_2d(&m.rig, call, link)?;
+            if bonedry_solve::active_chain_dofs_2d(&m.rig, lid).is_empty() {
+                return Err(crate::engine::nothing_moves(link.as_str()?));
             }
-            let default_tip = Vec2::new(rig.links[lid.0].bone_length.unwrap_or(0.0), 0.0);
+            let default_tip = Vec2::new(m.rig.links[lid.0].bone_length.unwrap_or(0.0), 0.0);
             let tip_local = opt_vec2(get_kw(&call.args, "tip"))?
                 .map(|v| v * sc)
                 .unwrap_or(default_tip);
@@ -1114,14 +1003,13 @@ pub(crate) fn eval_call_2d(
             let bend_dir = opt_f64(get_kw(&call.args, "bend"))?
                 .map(|b| if b < 0.0 { -1 } else { 1 })
                 .unwrap_or(1);
-            let softness = f64_kw(&call.args, "soft", 0.0)?
-                * sc;
+            let softness = f64_kw(&call.args, "soft", 0.0)? * sc;
             let stretch = bool_kw(&call.args, "stretch", false)?;
             let max_stretch = f64_kw(&call.args, "max_stretch", 1.35)?;
             let posture_weight = f64_kw(&call.args, "posture_weight", 0.04)?;
             let avoid = bool_kw(&call.args, "avoid_collisions", false)?;
 
-            ik_tracks.push(IkTrack2DSpec {
+            m.ik_tracks.push(IkTrack2DSpec {
                 link: lid,
                 tip_local,
                 path,
@@ -1133,44 +1021,19 @@ pub(crate) fn eval_call_2d(
                 posture_weight,
             });
             let mut clip =
-                generate_ik_track_multi_2d(&rig, &name, duration, fps, looped, &ik_tracks);
+                generate_ik_track_multi_2d(&m.rig, &m.name, m.duration, m.fps, m.looped, &m.ik_tracks);
             if avoid {
                 let _ = resolve_clip_collisions_2d(
-                    &rig,
+                    &m.rig,
                     &mut clip,
                     &CollisionResolveConfig2D::default(),
                 );
             }
-            Ok(RuntimeVal::ClipBuilder2D {
-                rig,
-                name,
-                duration,
-                fps,
-                looped,
-                actuates,
-                ik_tracks,
-                keyframes,
-                draw_orders,
-                clip: Some(Box::new(clip)),
-            })
+            Ok(m.with(clip))
         }
 
         "walk_cycle" | "walk_cycle_2d" => {
-            let RuntimeVal::ClipBuilder2D {
-                rig,
-                name,
-                duration,
-                fps,
-                looped,
-                actuates,
-                ik_tracks,
-                keyframes,
-                draw_orders,
-                ..
-            } = input
-            else {
-                return Err("walk_cycle() requires a 2D animate() pipeline".into());
-            };
+            let m = animated_2d(input, &call.name)?;
             let mut wcfg = WalkCycle2DConfig::default();
             if let Some(v) = opt_f64(get_kw(&call.args, "stride"))? {
                 wcfg.stride_m = v * sc;
@@ -1190,86 +1053,25 @@ pub(crate) fn eval_call_2d(
             if let Some(v) = opt_f64(get_kw(&call.args, "soft"))? {
                 wcfg.softness = v * sc;
             }
-            let clip = generate_walk_cycle_2d(&rig, &name, duration, fps, looped, &wcfg);
-            Ok(RuntimeVal::ClipBuilder2D {
-                rig,
-                name,
-                duration,
-                fps,
-                looped,
-                actuates,
-                ik_tracks,
-                keyframes,
-                draw_orders,
-                clip: Some(Box::new(clip)),
-            })
+            let clip = generate_walk_cycle_2d(&m.rig, &m.name, m.duration, m.fps, m.looped, &wcfg);
+            Ok(m.with(clip))
         }
 
         "jump_cycle" | "jump_cycle_2d" => {
-            let RuntimeVal::ClipBuilder2D {
-                rig,
-                name,
-                duration,
-                fps,
-                actuates,
-                ik_tracks,
-                keyframes,
-                draw_orders,
-                ..
-            } = input
-            else {
-                return Err("jump_cycle() requires a 2D animate() pipeline".into());
-            };
-            let h = f64_kw(&call.args, "height", 0.65)?
-                * sc;
-            let clip = generate_jump_cycle_2d(&rig, &name, duration, fps, h);
-            Ok(RuntimeVal::ClipBuilder2D {
-                rig,
-                name,
-                duration,
-                fps,
-                looped: false,
-                actuates,
-                ik_tracks,
-                keyframes,
-                draw_orders,
-                clip: Some(Box::new(clip)),
-            })
+            let m = animated_2d(input, &call.name)?;
+            let h = f64_kw(&call.args, "height", 0.65)? * sc;
+            let clip = generate_jump_cycle_2d(&m.rig, &m.name, m.duration, m.fps, h);
+            Ok(m.with(clip))
         }
 
         "wind_sway" | "wind_sway_2d" => {
-            let RuntimeVal::ClipBuilder2D {
-                rig,
-                name,
-                duration,
-                fps,
-                looped,
-                actuates,
-                ik_tracks,
-                keyframes,
-                draw_orders,
-                ..
-            } = input
-            else {
-                return Err("wind_sway() requires a 2D animate() pipeline".into());
-            };
+            let m = animated_2d(input, &call.name)?;
             let speed = f64_kw(&call.args, "speed", 5.0)?;
             let gust_hz = f64_kw(&call.args, "gust_hz", 1.0)?;
             let stiffness = f64_kw(&call.args, "stiffness", 1.0)?;
             let clip =
-                generate_wind_sway_2d(&rig, &name, duration, fps, looped, speed, gust_hz, stiffness);
-            Ok(RuntimeVal::ClipBuilder2D {
-                rig,
-                name,
-                duration,
-                fps,
-                looped,
-                actuates,
-                ik_tracks,
-                keyframes,
-                draw_orders,
-                clip: Some(Box::new(clip)),
-            })
+                generate_wind_sway_2d(&m.rig, &m.name, m.duration, m.fps, m.looped, speed, gust_hz, stiffness);
+            Ok(m.with(clip))
         }
 
         name if crate::engine_2d_gamedev::is_gamedev_2d_op(name) => {
@@ -1279,9 +1081,7 @@ pub(crate) fn eval_call_2d(
         "secondary_chain" | "secondary_chain_2d" => {
             let mut val = input;
             let (rig, c) = moving_2d(&mut val, "secondary_chain()")?;
-            let bnames = parse_str_list(
-                get_kw(&call.args, "bones").or_else(|| get_kw(&call.args, "links")),
-            )?;
+            let bnames = parse_str_list(either(&call.args, "bones", "links"))?;
             let mut chain = Vec::with_capacity(bnames.len());
             let mut legacy_cape_only = !bnames.is_empty();
             for bn in &bnames {
@@ -1314,41 +1114,16 @@ pub(crate) fn eval_call_2d(
         "squash_stretch" => {
             let mut val = input;
             let (rig, c) = moving_2d(&mut val, "squash_stretch()")?;
-            let bnames = parse_str_list(get_kw(&call.args, "bones"))?;
-            let mut ids = Vec::with_capacity(bnames.len());
-            for bn in bnames {
-                ids.push(rig.link_id(&bn).ok_or_else(|| format!("unknown bone '{bn}'"))?);
-            }
+            let ids = bones_2d(rig, call, get_kw(&call.args, "bones"))?;
             let amount = f64_kw(&call.args, "amount", 0.15)?;
             apply_squash_stretch_2d(rig, c, &ids, amount);
             Ok(val)
         }
 
         "keyframe" | "keyframe_2d" => {
-            let RuntimeVal::ClipBuilder2D {
-                rig,
-                name,
-                duration,
-                fps,
-                looped,
-                actuates,
-                ik_tracks,
-                mut keyframes,
-                draw_orders,
-                clip,
-            } = input
-            else {
-                return Err("keyframe() requires a 2D animate() pipeline".into());
-            };
-            let time = get_kw(&call.args, "time")
-                .or_else(|| get_kw(&call.args, "t"))
-                .ok_or("keyframe requires time=T")?
-                .as_f64()?;
-            let lname = get_kw(&call.args, "link")
-                .or_else(|| get_kw(&call.args, "bone"))
-                .ok_or("keyframe requires link=\"name\"")?
-                .as_str()?;
-            let lid = rig.link_id(lname).ok_or_else(|| format!("unknown link '{lname}'"))?;
+            let mut m = animated_2d(input, &call.name)?;
+            let time = either(&call.args, "time", "t").ok_or("keyframe() requires time=T")?.as_f64()?;
+            let lid = bone_2d(&m.rig, call, either(&call.args, "link", "bone").ok_or("keyframe() requires link=\"name\"")?)?;
             let pos = opt_vec2(get_kw(&call.args, "at"))?
                 .map(|v| v * sc);
             let angle = opt_f64(get_kw(&call.args, "angle"))?
@@ -1359,7 +1134,7 @@ pub(crate) fn eval_call_2d(
             let ease = opt_str(get_kw(&call.args, "ease"))?
                 .map(EaseMode::parse)
                 .unwrap_or(EaseMode::Smoothstep);
-            keyframes.push(Keyframe2DSpec {
+            m.keyframes.push(Keyframe2DSpec {
                 time,
                 link: lid,
                 pos,
@@ -1368,56 +1143,16 @@ pub(crate) fn eval_call_2d(
                 shear,
                 ease,
             });
-            Ok(RuntimeVal::ClipBuilder2D {
-                rig,
-                name,
-                duration,
-                fps,
-                looped,
-                actuates,
-                ik_tracks,
-                keyframes,
-                draw_orders,
-                clip,
-            })
+            Ok(RuntimeVal::ClipBuilder2D(m))
         }
 
         "draw_order" => {
-            let RuntimeVal::ClipBuilder2D {
-                rig,
-                name,
-                duration,
-                fps,
-                looped,
-                actuates,
-                ik_tracks,
-                keyframes,
-                mut draw_orders,
-                clip,
-            } = input
-            else {
-                return Err("draw_order() requires a 2D animate() pipeline".into());
-            };
-            let time = opt_f64(get_kw(&call.args, "time").or_else(|| get_kw(&call.args, "t")))?
+            let mut m = animated_2d(input, &call.name)?;
+            let time = opt_f64(either(&call.args, "time", "t"))?
                 .unwrap_or(0.0);
-            let names = parse_str_list(get_kw(&call.args, "order"))?;
-            let mut order = Vec::with_capacity(names.len());
-            for ln in names {
-                order.push(rig.link_id(&ln).ok_or_else(|| format!("unknown link '{ln}'"))?);
-            }
-            draw_orders.push(DrawOrderEvent2D { time, order });
-            Ok(RuntimeVal::ClipBuilder2D {
-                rig,
-                name,
-                duration,
-                fps,
-                looped,
-                actuates,
-                ik_tracks,
-                keyframes,
-                draw_orders,
-                clip,
-            })
+            let order = bones_2d(&m.rig, call, get_kw(&call.args, "order"))?;
+            m.draw_orders.push(DrawOrderEvent2D { time, order });
+            Ok(RuntimeVal::ClipBuilder2D(m))
         }
 
         "smooth" => {
@@ -1429,166 +1164,58 @@ pub(crate) fn eval_call_2d(
         }
 
         "transition" | "transition_2d" => {
-            let a_name = get_pos_or_kw(&call.args, 0, "a")
-                .ok_or("transition expects clip A name")?
-                .as_str()?;
-            let b_name = get_pos_or_kw(&call.args, 1, "b")
-                .ok_or("transition expects clip B name")?
-                .as_str()?;
+            let (rig, clip_a) = clip_named_2d(env, name_at(call, 0, "a")?, &call.name)?;
+            let (_, clip_b) = clip_named_2d(env, name_at(call, 1, "b")?, &call.name)?;
             let dur = f64_kw(&call.args, "duration", 0.25)?;
-            let (rig, clip_a) = match env.get(a_name) {
-                Some(RuntimeVal::ClipBuilder2D { rig, clip: Some(c), .. }) => (rig.clone(), c.clone()),
-                _ => return Err(format!("2D clip '{a_name}' not found")),
-            };
-            let clip_b = match env.get(b_name) {
-                Some(RuntimeVal::ClipBuilder2D { clip: Some(c), .. }) => c.clone(),
-                _ => return Err(format!("2D clip '{b_name}' not found")),
-            };
-            let merged = transition_inertial_quintic_2d(&clip_a, &clip_b, "transition_2d", dur);
-            Ok(RuntimeVal::ClipBuilder2D {
-                rig,
-                name: merged.name.clone(),
-                duration: merged.duration,
-                fps: merged.fps,
-                looped: false,
-                actuates: Vec::new(),
-                ik_tracks: Vec::new(),
-                keyframes: Vec::new(),
-                draw_orders: Vec::new(),
-                clip: Some(Box::new(merged)),
-            })
+            Ok(Moving2D::of(rig.clone(), transition_inertial_quintic_2d(clip_a, clip_b, "transition_2d", dur)))
         }
 
         "policy_rollout" | "policy_blend" => {
-            let RuntimeVal::ClipBuilder2D {
-                rig,
-                name,
-                duration,
-                fps,
-                looped,
-                mut actuates,
-                ik_tracks,
-                mut keyframes,
-                mut draw_orders,
-                mut clip,
-            } = input
-            else {
-                return Err(format!("{} requires a 2D animate() pipeline", call.name));
-            };
-            let pol_path = get_pos_or_kw(&call.args, 0, "policy")
-                .ok_or("policy_rollout/policy_blend requires .bdpol.json path")?
-                .as_str()?;
-            let bytes = engine.read_input_bytes_pub(pol_path, base_dir)?;
-            let pol_str = String::from_utf8(bytes).map_err(|e| e.to_string())?;
-            let policy = PolicyMlp::from_json_str(&pol_str)?;
+            let mut m = animated_2d(input, &call.name)?;
+            let bytes = engine.read_input_bytes_pub(name_at(call, 0, "policy=\"path.bdpol.json\"")?, base_dir)?;
+            let policy = PolicyMlp::from_json_str(std::str::from_utf8(&bytes).map_err(|e| e.to_string())?)?;
             let seed = f64_kw(&call.args, "seed", 42.0)? as u64;
-            let ee = opt_str(get_kw(&call.args, "end_effector"))?
-                .and_then(|n| rig.link_id(n));
+            let ee = opt_str(get_kw(&call.args, "end_effector"))?.and_then(|n| m.rig.link_id(n));
             let targets = parse_vec2_list(get_kw(&call.args, "targets"), sc)?;
 
             let out_clip = if call.name == "policy_blend" {
-                ensure_clip_2d(&rig, &name, duration, fps, looped, &mut actuates, &ik_tracks, &mut keyframes, &mut draw_orders, &mut clip);
+                m.lay();
                 let rl_dur = f64_kw(&call.args, "duration", 2.0)?;
-                check_frames(rl_dur, fps)?;
+                check_frames(rl_dur, m.fps)?;
                 let blend = f64_kw(&call.args, "blend", 0.25)?;
-                let up = clip.as_ref().expect("ensure_clip_2d initialized clip");
-                blend_rig2d_policy(&rig, up, &policy, &name, rl_dur, blend, seed, ee, &targets)
+                let up = m.clip.as_ref().expect("lay() makes a clip");
+                blend_rig2d_policy(&m.rig, up, &policy, &m.name, rl_dur, blend, seed, ee, &targets)
             } else {
-                rollout_rig2d_policy(&rig, &policy, &name, duration, fps, seed, ee, &targets)
+                rollout_rig2d_policy(&m.rig, &policy, &m.name, m.duration, m.fps, seed, ee, &targets)
             };
-            Ok(RuntimeVal::ClipBuilder2D {
-                rig,
-                name: out_clip.name.clone(),
-                duration: out_clip.duration,
-                fps: out_clip.fps,
-                looped: false,
-                actuates,
-                ik_tracks,
-                keyframes,
-                draw_orders,
-                clip: Some(Box::new(out_clip)),
-            })
+            Ok(m.with(out_clip))
         }
 
         "avoid_collisions" | "avoid_collisions_2d" => {
-            let RuntimeVal::ClipBuilder2D {
-                rig,
-                name,
-                duration,
-                fps,
-                looped,
-                mut actuates,
-                ik_tracks,
-                mut keyframes,
-                mut draw_orders,
-                mut clip,
-            } = input
-            else {
-                return Err("avoid_collisions requires a 2D animate() pipeline".into());
-            };
-            ensure_clip_2d(&rig, &name, duration, fps, looped, &mut actuates, &ik_tracks, &mut keyframes, &mut draw_orders, &mut clip);
-            let margin = f64_kw(&call.args, "margin", 0.004)?
-                * sc;
-            if let Some(ref mut c) = clip {
-                let _ = resolve_clip_collisions_2d(
-                    &rig,
-                    c,
-                    &CollisionResolveConfig2D {
-                        margin,
-                        ..CollisionResolveConfig2D::default()
-                    },
-                );
-            }
-            Ok(RuntimeVal::ClipBuilder2D {
-                rig,
-                name,
-                duration,
-                fps,
-                looped,
-                actuates,
-                ik_tracks,
-                keyframes,
-                draw_orders,
-                clip,
-            })
+            let mut val = input;
+            let (rig, c) = moving_2d(&mut val, "avoid_collisions()")?;
+            let margin = f64_kw(&call.args, "margin", 0.004)? * sc;
+            let _ = resolve_clip_collisions_2d(rig, c, &CollisionResolveConfig2D { margin, ..CollisionResolveConfig2D::default() });
+            Ok(val)
         }
 
         "lint" | "lint_2d" => {
-            if let Some(v) = opt_bool(get_kw(&call.args, "swept_collision"))? {
-                lint_cfg.check_swept_collision = v;
-            }
-            if let Some(v) = opt_bool(get_kw(&call.args, "ldlj"))? {
-                lint_cfg.check_ldlj = v;
-            }
-            if let Some(v) = opt_bool(get_kw(&call.args, "loop_closure"))? {
-                lint_cfg.check_loops = v;
-            }
-            if let Some(v) = opt_bool(get_kw(&call.args, "foot_slide"))? {
-                lint_cfg.check_foot_slide = v;
-            }
-            if let Some(v) = opt_bool(get_kw(&call.args, "skin_fold").or_else(|| get_kw(&call.args, "skin_collapse")))?
-            {
-                lint_cfg.check_skin_collapse = v;
-            }
+            lint_kw(&call.args, lint_cfg, either(&call.args, "skin_fold", "skin_collapse"))?;
             Ok(input)
         }
 
         "export" => {
             // Handed on as it was exported, so the strict check and any later stage see the same clip.
-            let done = finalize_clip_builder_2d(input);
+            let done = engine.finalize_val(input);
             let (rig, clip_opt) = match &done {
                 RuntimeVal::Rig2D(r) => (r, None),
-                RuntimeVal::ClipBuilder2D { rig, clip, .. } => (&**rig, clip.as_deref()),
+                RuntimeVal::ClipBuilder2D(m) => (&*m.rig, m.clip.as_deref()),
                 _ => return Err("export() requires a 2D rig or clip".into()),
             };
             let out_list = parse_str_list(get_kw(&call.args, "out"))?;
             let lint_rep = lint_rig_and_clip_2d(rig, clip_opt, lint_cfg, engine.registry.lint_rules());
             for raw in out_list {
-                let p = PathBuf::from(&raw);
-                let full = match base_dir {
-                    Some(bd) if p.is_relative() => bd.join(&p),
-                    _ => p,
-                };
+                let full = join_base(Path::new(&raw), base_dir);
                 let ctx = ExportContext2D {
                     rig,
                     clip: clip_opt,
