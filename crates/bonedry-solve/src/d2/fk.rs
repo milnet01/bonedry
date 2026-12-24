@@ -31,13 +31,15 @@ pub fn evaluate_fk_2d(
 
     let (tree_joints, _) = rig.partition_spanning_tree();
     let mut children_of: Vec<Vec<JointId>> = vec![Vec::new(); n];
+    let mut held = vec![false; n];
     for jid in tree_joints {
         let j = &rig.joints[jid.0];
         children_of[j.parent.0].push(jid);
+        held[j.child.0] = true;
     }
 
-    let mut queue = VecDeque::new();
-    queue.push_back(rig.root);
+    // The root, and the root of any further figure.
+    let mut queue: VecDeque<LinkId> = rig.links.iter().map(|l| l.id).filter(|l| !held[l.0]).collect();
 
     while let Some(u) = queue.pop_front() {
         let p_pose = poses[u.0];

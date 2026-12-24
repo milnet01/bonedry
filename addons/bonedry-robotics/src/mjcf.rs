@@ -1,5 +1,5 @@
 use bonedry_core::{
-    EqualityConstraint, ExportArtifact, ExportContext, ExporterAddon, JointId, JointKind, LinkId,
+    EqualityConstraint, ExportArtifact, ExportContext, ExporterAddon, Joint, JointId, JointKind, LinkId,
     RigGraph, Transform, Vec3,
 };
 use std::collections::HashMap;
@@ -84,28 +84,52 @@ pub fn emit_mjcf_xml(rig: &RigGraph) -> String {
 
     // Build spanning tree adjacency for nested <body> emission
     let (tree_joints, loop_joints) = rig.partition_spanning_tree();
-    let mut children_map: HashMap<LinkId, Vec<(LinkId, JointId)>> = HashMap::new();
-    for jid in tree_joints {
+    let mut children_map: HashMap<LinkId, Vec<(LinkId, String)>> = HashMap::new();
+    for jid in &tree_joints {
         let j = &rig.joints[jid.0];
-        children_map.entry(j.parent).or_default().push((j.child, jid));
+        children_map.entry(j.parent).or_default().push((j.child, joint_xml(j)));
     }
+    // A piston's cylinder turns about its mount and its rod slides in the cylinder; the rod's far end is pinned below.
+    for p in &rig.pistons {
+        let [base, target, cyl, rod] = [p.base_link, p.target_link, p.cylinder_link, p.rod_link].map(|l| rig.links[l.0].rest_world);
+        let from = base.transform_point(p.base_anchor);
+        let along = target.transform_point(p.target_anchor) - from;
+        let name = xml_escape(&p.name);
+        let mount = format!("<joint name=\"{name}_mount\" type=\"ball\" pos=\"{}\" damping=\"0.01\"/>", fmt_vec3(cyl.inverse_rigid().transform_point(from)));
+        let slide = format!(
+            "<joint name=\"{name}_slide\" type=\"slide\" axis=\"{}\" limited=\"true\" range=\"{} {}\"/>",
+            fmt_vec3(if along.length() > 1e-9 { rod.rot.conjugate().rotate_vec3(along.normalize_or_zero()) } else { Vec3::Z }),
+            fmt_f(p.stroke_range.0 - along.length()),
+            fmt_f(p.stroke_range.1 - along.length())
+        );
+        children_map.entry(p.base_link).or_default().push((p.cylinder_link, mount));
+        children_map.entry(p.cylinder_link).or_default().push((p.rod_link, slide));
+    }
+    // What no joint holds stands where it rests, as the root does, unless a constraint can move it.
+    let mut held = vec![false; rig.links.len()];
+    children_map.values().flatten().for_each(|c| held[c.0 .0] = true);
+    let mut pulled = vec![false; rig.links.len()];
+    for eq in &rig.equalities {
+        if let EqualityConstraint::Connect { link_a, link_b, .. } | EqualityConstraint::Weld { link_a, link_b, .. } = eq {
+            (pulled[link_a.0], pulled[link_b.0]) = (true, true);
+        }
+    }
+    loop_joints.iter().map(|j| &rig.joints[j.0]).for_each(|j| (pulled[j.parent.0], pulled[j.child.0]) = (true, true));
+    rig.tendons.iter().flat_map(|t| &t.via_sites).for_each(|s| pulled[s.0 .0] = true);
+    rig.pistons.iter().for_each(|p| (pulled[p.base_link.0], pulled[p.target_link.0]) = (true, true));
 
     let _ = writeln!(xml, "  <worldbody>");
-    if !rig.links.is_empty() {
-        emit_body_rec(
-            &mut xml,
-            rig,
-            rig.root,
-            None,
-            &Transform::IDENTITY,
-            &children_map,
-            2,
-        );
+    for l in rig.links.iter().filter(|l| !held[l.id.0]) {
+        let free = pulled[l.id.0] && !l.is_static && l.id != rig.root;
+        emit_body_rec(&mut xml, rig, l.id, if free { "<freejoint/>" } else { "" }, &Transform::IDENTITY, &children_map, 2);
     }
     let _ = writeln!(xml, "  </worldbody>");
 
     // Equality constraints: closed-loop joints + Connect/Weld + GearCouple
-    let has_eq = !loop_joints.is_empty() || !rig.equalities.is_empty();
+    // MuJoCo refuses a file that names a joint it does not hold; a loop joint is a <connect>, a fixed one is nothing.
+    let drivable = |j: JointId| tree_joints.contains(&j) && matches!(rig.joints[j.0].kind, JointKind::Hinge { .. } | JointKind::Slider { .. });
+    let left_out = |what: &str, name: &str, why: &str| format!("    <!-- {what} '{}' left out: {} -->", xml_escape(name).replace('-', "_"), xml_escape(why).replace("--", "__"));
+    let has_eq = !loop_joints.is_empty() || !rig.equalities.is_empty() || !rig.pistons.is_empty();
     if has_eq {
         let _ = writeln!(xml, "  <equality>");
         for jid in &loop_joints {
@@ -121,8 +145,22 @@ pub fn emit_mjcf_xml(rig: &RigGraph) -> String {
                 fmt_vec3(j.anchor_parent)
             );
         }
+        for p in &rig.pistons {
+            let pin = rig.links[p.target_link.0].rest_world.transform_point(p.target_anchor);
+            let _ = writeln!(
+                xml,
+                "    <connect name=\"{}\" body1=\"{}\" body2=\"{}\" anchor=\"{}\"/>",
+                xml_escape(&p.name),
+                xml_escape(&rig.links[p.rod_link.0].name),
+                xml_escape(&rig.links[p.target_link.0].name),
+                fmt_vec3(rig.links[p.rod_link.0].rest_world.inverse_rigid().transform_point(pin))
+            );
+        }
         for eq in &rig.equalities {
             match eq {
+                EqualityConstraint::GearCouple { name, master_joint, slave_joint, .. } if !drivable(*master_joint) || !drivable(*slave_joint) => {
+                    let _ = writeln!(xml, "{}", left_out("gear", name, "one of its joints is fixed, a ball or closes a loop"));
+                }
                 EqualityConstraint::Connect { name, link_a, anchor_a, link_b, .. } => {
                     let _ = writeln!(
                         xml,
@@ -172,6 +210,10 @@ pub fn emit_mjcf_xml(rig: &RigGraph) -> String {
     if !rig.tendons.is_empty() {
         let _ = writeln!(xml, "  <tendon>");
         for td in &rig.tendons {
+            if td.via_sites.len() < 2 {
+                let _ = writeln!(xml, "{}", left_out("tendon", &td.name, "it needs two points"));
+                continue;
+            }
             let _ = writeln!(
                 xml,
                 "    <spatial name=\"{}\" stiffness=\"{:.4}\" damping=\"{:.4}\">",
@@ -198,6 +240,10 @@ pub fn emit_mjcf_xml(rig: &RigGraph) -> String {
     if !rig.actuators.is_empty() {
         for act in &rig.actuators {
             let jname = &rig.joints[act.joint.0].name;
+            if !drivable(act.joint) {
+                let _ = writeln!(xml, "{}", left_out("motor", &act.name, &format!("joint '{jname}' is fixed, a ball or closes a loop")));
+                continue;
+            }
             let ctrl = act
                 .ctrl_range
                 .map(|(lo, hi)| format!(" ctrlrange=\"{:.6} {:.6}\"", lo, hi))
@@ -214,7 +260,7 @@ pub fn emit_mjcf_xml(rig: &RigGraph) -> String {
         }
     } else {
         for j in &rig.joints {
-            if !j.is_loop_closure && matches!(j.kind, JointKind::Hinge { .. } | JointKind::Slider { .. }) {
+            if drivable(j.id) {
                 let _ = writeln!(
                     xml,
                     "    <motor name=\"act_{}\" joint=\"{}\" gear=\"1\"/>",
@@ -229,9 +275,7 @@ pub fn emit_mjcf_xml(rig: &RigGraph) -> String {
     // Parent/child & explicit contact exclusions
     if !rig.contact_excludes.is_empty() {
         let _ = writeln!(xml, "  <contact>");
-        // MuJoCo refuses a file that names a body it does not hold.
-        let placed = |l: LinkId| l == rig.root || children_map.values().flatten().any(|c| c.0 == l);
-        for &(a, b) in rig.contact_excludes.iter().filter(|&&(a, b)| placed(a) && placed(b)) {
+        for &(a, b) in &rig.contact_excludes {
             let _ = writeln!(
                 xml,
                 "    <exclude body1=\"{}\" body2=\"{}\"/>",
@@ -246,13 +290,27 @@ pub fn emit_mjcf_xml(rig: &RigGraph) -> String {
     xml
 }
 
+/// The element that lets a body move in its parent; empty for a fixed joint.
+fn joint_xml(j: &Joint) -> String {
+    let limits = |range: Option<(f64, f64)>| range.map(|(lo, hi)| format!(" limited=\"true\" range=\"{} {}\"", fmt_f(lo), fmt_f(hi))).unwrap_or_default();
+    let (kind, lim) = match j.kind {
+        JointKind::Fixed => return String::new(),
+        JointKind::Hinge { range, .. } => ("hinge", limits(range)),
+        JointKind::Slider { range, .. } => ("slide", limits(range)),
+        JointKind::Ball { swing_limit, .. } => ("ball", swing_limit.map(|s| format!(" limited=\"true\" range=\"0 {s:.6}\"")).unwrap_or_default()),
+    };
+    let axis = if kind == "ball" { String::new() } else { format!(" axis=\"{}\"", fmt_vec3(j.axis_child)) };
+    let arm = if j.armature > 0.0 { format!(" armature=\"{:.6}\"", j.armature) } else { String::new() };
+    format!("<joint name=\"{}\" type=\"{kind}\" pos=\"{}\"{axis}{lim} damping=\"{:.4}\"{arm}/>", xml_escape(&j.name), fmt_vec3(j.anchor_child), j.damping)
+}
+
 fn emit_body_rec(
     xml: &mut String,
     rig: &RigGraph,
     link_id: LinkId,
-    incoming_joint: Option<JointId>,
+    joint: &str,
     parent_world: &Transform,
-    children_map: &HashMap<LinkId, Vec<(LinkId, JointId)>>,
+    children_map: &HashMap<LinkId, Vec<(LinkId, String)>>,
     depth: usize,
 ) {
     let ind = "  ".repeat(depth);
@@ -277,49 +335,8 @@ fn emit_body_rec(
         fmt_vec3(mp.diag_inertia)
     );
 
-    if let Some(jid) = incoming_joint {
-        let j = &rig.joints[jid.0];
-        let j_pos = fmt_vec3(j.anchor_child);
-        let j_axis = fmt_vec3(j.axis_child);
-        let arm = if j.armature > 0.0 {
-            format!(" armature=\"{:.6}\"", j.armature)
-        } else {
-            String::new()
-        };
-        let damp = format!(" damping=\"{:.4}\"", j.damping);
-        match j.kind {
-            JointKind::Fixed => {}
-            JointKind::Hinge { range, .. } => {
-                let lim = range
-                    .map(|(lo, hi)| format!(" limited=\"true\" range=\"{} {}\"", fmt_f(lo), fmt_f(hi)))
-                    .unwrap_or_default();
-                let _ = writeln!(
-                    xml,
-                    "{ind}  <joint name=\"{}\" type=\"hinge\" pos=\"{j_pos}\" axis=\"{j_axis}\"{lim}{damp}{arm}/>",
-                    xml_escape(&j.name)
-                );
-            }
-            JointKind::Slider { range, .. } => {
-                let lim = range
-                    .map(|(lo, hi)| format!(" limited=\"true\" range=\"{} {}\"", fmt_f(lo), fmt_f(hi)))
-                    .unwrap_or_default();
-                let _ = writeln!(
-                    xml,
-                    "{ind}  <joint name=\"{}\" type=\"slide\" pos=\"{j_pos}\" axis=\"{j_axis}\"{lim}{damp}{arm}/>",
-                    xml_escape(&j.name)
-                );
-            }
-            JointKind::Ball { swing_limit, .. } => {
-                let lim = swing_limit
-                    .map(|s| format!(" limited=\"true\" range=\"0 {:.6}\"", s))
-                    .unwrap_or_default();
-                let _ = writeln!(
-                    xml,
-                    "{ind}  <joint name=\"{}\" type=\"ball\" pos=\"{j_pos}\"{lim}{damp}{arm}/>",
-                    xml_escape(&j.name)
-                );
-            }
-        }
+    if !joint.is_empty() {
+        let _ = writeln!(xml, "{ind}  {joint}");
     }
 
     if let Some(ref mesh) = link.mesh {
@@ -371,8 +388,8 @@ fn emit_body_rec(
     }
 
     if let Some(children) = children_map.get(&link_id) {
-        for &(cid, jid) in children {
-            emit_body_rec(xml, rig, cid, Some(jid), &link.rest_world, children_map, depth + 1);
+        for (cid, joint) in children {
+            emit_body_rec(xml, rig, *cid, joint, &link.rest_world, children_map, depth + 1);
         }
     }
 

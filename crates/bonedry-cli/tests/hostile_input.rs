@@ -288,17 +288,64 @@ p = pack_clips([a, b]) | state_machine(name="SM", entry="a", transitions=[("a", 
     assert!(scene.contains("tree_root = SubResource(\"StateMachine_1\")"));
 }
 
+/// MuJoCo refuses a file that names a body, joint, site or mesh it does not hold (BONEDRY-0048).
 #[test]
-fn a_mujoco_file_names_only_bodies_it_holds() {
-    let script = r#"
-r = assembly() | part_box("a", size=(0.2,0.2,0.2)) | part_box("b", size=(0.2,0.2,0.2), at=(0,0,0.6))
-  | rig_from_parts(root="a") | joint("j", parent="a", child="b", range=(-20, 20))
-  | piston("p", base="a", target="b", base_anchor=(0.1,0,0), target_anchor=(0.1,0,0))
-"#;
-    let xml = run_script(script, "x.mjcf").unwrap();
-    for line in xml.lines().filter(|l| l.contains("<exclude")) {
-        for name in line.split('"').skip(1).step_by(2) {
-            assert!(xml.contains(&format!("<body name=\"{name}\"")), "no body {name}: {line}");
+fn a_mujoco_file_names_only_what_it_holds() {
+    let boxes = r#"r = assembly() | part_box("a", size=(0.2,0.2,0.2)) | part_box("b", size=(0.2,0.2,0.2), at=(0,0,0.6)) | part_box("c", size=(0.1,0.1,0.1), at=(0.6,0,0.6))
+  | rig_from_parts(root="a") | joint("j", parent="a", child="b", range=(-20, 20))"#;
+    let of = |more: &str| run_script(&format!("{boxes}{more}\n"), "x.mjcf").unwrap();
+    let piston = of(r#" | piston("p", base="a", target="b", base_anchor=(0.1,0,0), target_anchor=(0.1,0,0), stroke=(0.3, 0.9))"#);
+    let loose = of(r#" | loop_connect("pin", a="b", b="c", at=(0.3,0,0.6)) | tendon("t", via=[("b", (0,0,0)), ("c", (0,0,0))])"#);
+    let ring = of(r#" | joint("k", parent="b", child="c") | joint("back", parent="a", child="c") | gear_couple("g", master="j", slave="k", ratio=2)"#);
+    let two = run_script("a = biped_rig(\"a\", res=12) | animate(name=\"i\", duration=0.2, fps=10, loop=false) | idle_breathe()\nb = biped_rig(\"b\", res=12) | animate(name=\"i\", duration=0.2, fps=10, loop=false) | idle_breathe()\np = pair_scene(a, b, name=\"p\")\n", "x.mjcf").unwrap();
+    for (what, xml) in [("piston", &piston), ("loose part", &loose), ("ring", &ring), ("two figures", &two)] {
+        let held = |tags: &[&str], name: &str| tags.iter().any(|t| xml.contains(&format!("<{t} name=\"{name}\"")));
+        for line in xml.lines().filter(|l| !l.contains("<!--")) {
+            let words: Vec<&str> = line.split('"').collect();
+            for pair in words.chunks_exact(2) {
+                let tags: &[&str] = match pair[0].rsplit(' ').next().unwrap() {
+                    "body1=" | "body2=" => &["body"],
+                    "joint=" | "joint1=" | "joint2=" => &["joint"],
+                    "site=" => &["site"],
+                    "mesh=" => &["mesh"],
+                    _ => continue,
+                };
+                assert!(held(tags, pair[1]), "{what}: '{}' is not in the file: {line}", pair[1]);
+            }
         }
     }
+    // The piston's two halves slide in each other, and hold on to both parts.
+    assert!(piston.contains("<body name=\"p_cyl\"") && piston.contains("<body name=\"p_rod\"") && piston.contains("type=\"slide\""));
+    assert!(piston.contains("<connect name=\"p\" body1=\"p_rod\" body2=\"b\""));
+    // A part held only by a pin can move; what cannot be driven is said.
+    assert!(loose.contains("<body name=\"c\"") && loose.contains("<freejoint"));
+    assert!(ring.contains("<!-- gear 'g' left out") && !ring.contains("joint=\"k\""));
+    assert!(two.contains("<body name=\"b_head\"") || two.contains("<body name=\"B_head\""), "the second figure is missing");
+}
+
+/// Two figures in one scene have no loops, and a joint of the second one moves it.
+#[test]
+fn a_second_figure_is_a_tree_of_its_own() {
+    use bonedry_core::*;
+    let mut rig = RigGraph::new("two");
+    let part = |name: &str, x: f64| bonedry_bind::PartInput { name: name.into(), mesh: std::sync::Arc::new(TriMesh::make_box(name, 0.1, 0.1, 0.1)), rest_world: Transform::from_pos(Vec3::new(x, 0.0, 0.0)), tags: vec![] };
+    rig.links = bonedry_bind::bind_rigid_assembly("two", &[part("a", 0.0), part("b", 1.0), part("c", 2.0), part("d", 3.0)], Some("a"), 1000.0).unwrap().links;
+    let hinge = JointKind::Hinge { axis: Vec3::Y, range: None };
+    rig.add_joint_world("ab", LinkId(0), LinkId(1), hinge.clone(), Vec3::new(0.5, 0.0, 0.0), Vec3::Y, 0.1);
+    rig.add_joint_world("cd", LinkId(2), LinkId(3), hinge, Vec3::new(2.5, 0.0, 0.0), Vec3::Y, 0.1);
+    let (tree, loops) = rig.partition_spanning_tree();
+    assert_eq!((tree.len(), loops.len()), (2, 0));
+    let poses = bonedry_solve::evaluate_fk_chain(&rig, &[0.0, std::f64::consts::FRAC_PI_2]);
+    assert!((poses[2].pos - rig.links[2].rest_world.pos).length() < 1e-12);
+    assert!((poses[3].pos - Vec3::new(2.5, 0.0, -0.5)).length() < 1e-9, "{:?}", poses[3].pos);
+
+    let mut flat = Rig2D::new("two");
+    for (name, x, parent) in [("a", 0.0, None), ("b", 1.0, Some(LinkId(0))), ("c", 2.0, None), ("d", 3.0, Some(LinkId(2)))] {
+        flat.add_bone_world(name, parent, Vec2::new(x, 0.0), Vec2::new(x + 1.0, 0.0), 0, None);
+    }
+    assert_eq!(flat.partition_spanning_tree().1.len(), 0);
+    let turned = bonedry_solve::evaluate_fk_2d(&flat, None, &[(JointId(1), 1.0)].into_iter().collect());
+    assert!((turned[3].rot.angle() - 1.0).abs() < 1e-9);
+    // Its bones hang together in Godot too.
+    assert!(bonedry_godot::emit_godot2d_tscn(&flat, None).contains("parent=\"Skeleton2D/c\""));
 }

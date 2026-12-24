@@ -14,9 +14,13 @@ pub fn evaluate_fk_chain(rig: &RigGraph, joint_values: &[f64]) -> Vec<Transform>
     if rig.links.is_empty() {
         return Vec::new();
     }
-    world[rig.root.0] = Some(rig.links[rig.root.0].rest_world);
-
     let (tree_joints, _) = rig.partition_spanning_tree();
+    // What no joint holds stands where it rests: the root, and the root of any further figure.
+    let mut held = vec![false; rig.links.len()];
+    tree_joints.iter().for_each(|j| held[rig.joints[j.0].child.0] = true);
+    for l in rig.links.iter().filter(|l| !held[l.id.0]) {
+        world[l.id.0] = Some(l.rest_world);
+    }
     // Iterate until all reachable links are resolved (handles arbitrary joint ordering).
     let mut changed = true;
     while changed {

@@ -158,9 +158,9 @@ pub fn emit_godot2d_tscn(rig: &Rig2D, clip: Option<&Clip2D>) -> String {
     let mut order = Vec::with_capacity(rig.links.len());
     let mut visited = vec![false; rig.links.len()];
     if !rig.links.is_empty() {
-        let mut q = VecDeque::new();
-        q.push_back(rig.root);
-        visited[rig.root.0] = true;
+        // The root, and the root of any further figure.
+        let mut q: VecDeque<LinkId> = rig.links.iter().map(|l| l.id).filter(|l| !parent_of.contains_key(l)).collect();
+        q.iter().for_each(|l| visited[l.0] = true);
         while let Some(u) = q.pop_front() {
             order.push(u);
             if let Some(ch) = children_of.get(&u) {
@@ -170,11 +170,6 @@ pub fn emit_godot2d_tscn(rig: &Rig2D, clip: Option<&Clip2D>) -> String {
                         q.push_back(v);
                     }
                 }
-            }
-        }
-        for l in &rig.links {
-            if !visited[l.id.0] {
-                order.push(l.id);
             }
         }
     }

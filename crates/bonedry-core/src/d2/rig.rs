@@ -502,7 +502,8 @@ impl Rig2D {
             .sum()
     }
 
-    /// Compute BFS spanning-tree joints rooted at `self.root` and any loop-closure joints.
+    /// The joints that hold each figure together, from its root outwards (`self.root` first), and the
+    /// joints left over, which close a loop.
     #[must_use]
     pub fn partition_spanning_tree(&self) -> (Vec<JointId>, Vec<JointId>) {
         let mut visited = HashSet::new();
@@ -511,21 +512,23 @@ impl Rig2D {
         let mut loop_joints = Vec::new();
         let mut used = vec![false; self.joints.len()];
 
-        if !self.links.is_empty() {
-            visited.insert(self.root);
-            queue.push_back(self.root);
-        }
-
-        while let Some(u) = queue.pop_front() {
-            for j in &self.joints {
-                if used[j.id.0] {
-                    continue;
-                }
-                if j.parent == u && !visited.contains(&j.child) {
-                    visited.insert(j.child);
-                    queue.push_back(j.child);
-                    used[j.id.0] = true;
-                    tree_joints.push(j.id);
+        // The root's tree comes first, then every figure not joined to it; a link in a ring off the root starts one last.
+        let mut held = vec![false; self.links.len()];
+        self.joints.iter().for_each(|j| held[j.child.0] = true);
+        let ids = || self.links.iter().map(|l| l.id);
+        let starts: Vec<LinkId> = ids().filter(|&l| l == self.root).chain(ids().filter(|l| !held[l.0])).chain(ids()).collect();
+        for start in starts {
+            if !visited.insert(start) {
+                continue;
+            }
+            queue.push_back(start);
+            while let Some(u) = queue.pop_front() {
+                for j in &self.joints {
+                    if !used[j.id.0] && j.parent == u && visited.insert(j.child) {
+                        queue.push_back(j.child);
+                        used[j.id.0] = true;
+                        tree_joints.push(j.id);
+                    }
                 }
             }
         }
