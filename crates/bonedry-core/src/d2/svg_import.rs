@@ -7,6 +7,7 @@
 
 use crate::d2::math::Vec2;
 use crate::d2::shape::Mesh2D;
+use std::collections::{HashMap, HashSet};
 use std::f64::consts::PI;
 
 /// Options controlling SVG -> BoneDry 2D coordinate scaling.
@@ -71,36 +72,91 @@ fn parse_attr<'a>(tag: &'a str, key: &str) -> Option<&'a str> {
     None
 }
 
-fn parse_color_hex(s: &str) -> Option<[f32; 4]> {
+/// Every CSS colour name with its value.
+const NAMED: &str = "\
+    aliceblue f0f8ff antiquewhite faebd7 aqua 00ffff aquamarine 7fffd4 azure f0ffff beige f5f5dc bisque ffe4c4 \
+    black 000000 blanchedalmond ffebcd blue 0000ff blueviolet 8a2be2 brown a52a2a burlywood deb887 \
+    cadetblue 5f9ea0 chartreuse 7fff00 chocolate d2691e coral ff7f50 cornflowerblue 6495ed cornsilk fff8dc \
+    crimson dc143c cyan 00ffff darkblue 00008b darkcyan 008b8b darkgoldenrod b8860b darkgray a9a9a9 \
+    darkgreen 006400 darkgrey a9a9a9 darkkhaki bdb76b darkmagenta 8b008b darkolivegreen 556b2f darkorange ff8c00 \
+    darkorchid 9932cc darkred 8b0000 darksalmon e9967a darkseagreen 8fbc8f darkslateblue 483d8b \
+    darkslategray 2f4f4f darkslategrey 2f4f4f darkturquoise 00ced1 darkviolet 9400d3 deeppink ff1493 \
+    deepskyblue 00bfff dimgray 696969 dimgrey 696969 dodgerblue 1e90ff firebrick b22222 floralwhite fffaf0 \
+    forestgreen 228b22 fuchsia ff00ff gainsboro dcdcdc ghostwhite f8f8ff gold ffd700 goldenrod daa520 gray 808080 \
+    green 008000 greenyellow adff2f grey 808080 honeydew f0fff0 hotpink ff69b4 indianred cd5c5c indigo 4b0082 \
+    ivory fffff0 khaki f0e68c lavender e6e6fa lavenderblush fff0f5 lawngreen 7cfc00 lemonchiffon fffacd \
+    lightblue add8e6 lightcoral f08080 lightcyan e0ffff lightgoldenrodyellow fafad2 lightgray d3d3d3 \
+    lightgreen 90ee90 lightgrey d3d3d3 lightpink ffb6c1 lightsalmon ffa07a lightseagreen 20b2aa \
+    lightskyblue 87cefa lightslategray 778899 lightslategrey 778899 lightsteelblue b0c4de lightyellow ffffe0 \
+    lime 00ff00 limegreen 32cd32 linen faf0e6 magenta ff00ff maroon 800000 mediumaquamarine 66cdaa \
+    mediumblue 0000cd mediumorchid ba55d3 mediumpurple 9370db mediumseagreen 3cb371 mediumslateblue 7b68ee \
+    mediumspringgreen 00fa9a mediumturquoise 48d1cc mediumvioletred c71585 midnightblue 191970 mintcream f5fffa \
+    mistyrose ffe4e1 moccasin ffe4b5 navajowhite ffdead navy 000080 oldlace fdf5e6 olive 808000 olivedrab 6b8e23 \
+    orange ffa500 orangered ff4500 orchid da70d6 palegoldenrod eee8aa palegreen 98fb98 paleturquoise afeeee \
+    palevioletred db7093 papayawhip ffefd5 peachpuff ffdab9 peru cd853f pink ffc0cb plum dda0dd powderblue b0e0e6 \
+    purple 800080 rebeccapurple 663399 red ff0000 rosybrown bc8f8f royalblue 4169e1 saddlebrown 8b4513 \
+    salmon fa8072 sandybrown f4a460 seagreen 2e8b57 seashell fff5ee sienna a0522d silver c0c0c0 skyblue 87ceeb \
+    slateblue 6a5acd slategray 708090 slategrey 708090 snow fffafa springgreen 00ff7f steelblue 4682b4 tan d2b48c \
+    teal 008080 thistle d8bfd8 tomato ff6347 turquoise 40e0d0 violet ee82ee wheat f5deb3 white ffffff \
+    whitesmoke f5f5f5 yellow ffff00 yellowgreen 9acd32 \
+    ";
+
+/// What a `fill` or `stroke` says: a colour, or `None` for none.
+type Paint = Option<[f32; 4]>;
+
+/// A share written as `0.5` or `50%`.
+fn parse_share(s: &str) -> Option<f64> {
     let s = s.trim();
-    if s.eq_ignore_ascii_case("none") || s.eq_ignore_ascii_case("transparent") {
-        return None;
+    s.strip_suffix('%').map_or_else(|| s.parse().ok(), |p| p.trim().parse().ok().map(|v: f64| v / 100.0)).filter(|v| v.is_finite())
+}
+
+/// A CSS colour, or `None` where the text is not one.
+fn parse_color(s: &str) -> Option<[f32; 4]> {
+    let s = s.trim().to_ascii_lowercase();
+    if s == "transparent" {
+        return Some([0.0; 4]);
     }
-    if let Some(hex) = s.strip_prefix('#').filter(|h| h.is_ascii()) {
-        if hex.len() == 6 {
-            let r = u8::from_str_radix(&hex[0..2], 16).ok()?;
-            let g = u8::from_str_radix(&hex[2..4], 16).ok()?;
-            let b = u8::from_str_radix(&hex[4..6], 16).ok()?;
-            return Some([r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0, 1.0]);
+    if let Some(hex) = s.strip_prefix('#') {
+        let digits: Vec<u32> = hex.chars().map(|c| c.to_digit(16)).collect::<Option<_>>()?;
+        let bytes: Vec<u32> = match digits.len() {
+            3 | 4 => digits.iter().map(|d| d * 17).collect(),
+            6 | 8 => digits.chunks(2).map(|d| d[0] * 16 + d[1]).collect(),
+            _ => return None,
+        };
+        let at = |k: usize| bytes.get(k).map_or(1.0, |&b| b as f32 / 255.0);
+        return Some([at(0), at(1), at(2), at(3)]);
+    }
+    if let Some((kind, args)) = s.strip_suffix(')').and_then(|s| s.split_once('(')) {
+        let args: Vec<&str> = args.split([',', ' ', '/']).filter(|a| !a.is_empty()).collect();
+        if args.len() < 3 {
+            return None;
         }
-        if hex.len() == 3 {
-            let r = u8::from_str_radix(&hex[0..1], 16).ok()? * 17;
-            let g = u8::from_str_radix(&hex[1..2], 16).ok()? * 17;
-            let b = u8::from_str_radix(&hex[2..3], 16).ok()? * 17;
-            return Some([r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0, 1.0]);
+        let alpha = args.get(3).map_or(Some(1.0), |a| parse_share(a))?;
+        let share = |k: usize| parse_share(args[k]);
+        let rgb = match kind.trim() {
+            "rgb" | "rgba" => {
+                let channel = |k: usize| share(k).map(|v| if args[k].ends_with('%') { v } else { v / 255.0 });
+                [channel(0)?, channel(1)?, channel(2)?]
+            }
+            "hsl" | "hsla" => {
+                let (h, s, l) = (share(0).or_else(|| args[0].strip_suffix("deg")?.parse().ok())?, share(1)?, share(2)?);
+                let reach = s * l.min(1.0 - l);
+                [0.0, 8.0, 4.0].map(|n| {
+                    let k = (n + h / 30.0).rem_euclid(12.0);
+                    l - reach * (k - 3.0).min(9.0 - k).clamp(-1.0, 1.0)
+                })
+            }
+            _ => return None,
+        };
+        return Some([rgb[0], rgb[1], rgb[2], alpha].map(|v| v.clamp(0.0, 1.0) as f32));
+    }
+    let mut words = NAMED.split_whitespace();
+    while let (Some(name), Some(hex)) = (words.next(), words.next()) {
+        if name == s {
+            return parse_color(&format!("#{hex}"));
         }
     }
-    match s.to_ascii_lowercase().as_str() {
-        "red" => Some([0.88, 0.24, 0.22, 1.0]),
-        "green" => Some([0.22, 0.72, 0.36, 1.0]),
-        "blue" => Some([0.22, 0.52, 0.88, 1.0]),
-        "orange" => Some([0.92, 0.54, 0.16, 1.0]),
-        "yellow" => Some([0.95, 0.82, 0.20, 1.0]),
-        "white" => Some([0.96, 0.96, 0.96, 1.0]),
-        "black" => Some([0.12, 0.12, 0.14, 1.0]),
-        "gray" | "grey" => Some([0.55, 0.58, 0.62, 1.0]),
-        _ => None,
-    }
+    None
 }
 
 fn parse_f64_list(s: &str) -> Vec<f64> {
@@ -226,18 +282,19 @@ fn parse_style_prop<'a>(style: &'a str, key: &str) -> Option<&'a str> {
     None
 }
 
-fn resolve_style_attr<'a>(tag: &'a str, key: &str) -> Option<&'a str> {
-    if let Some(v) = parse_attr(tag, key) {
-        return Some(v);
-    }
-    parse_attr(tag, "style").and_then(|s| parse_style_prop(s, key))
-}
-
-#[derive(Debug, Clone, Copy)]
-struct GroupState {
+/// How an element is drawn, handed down to what it holds.
+#[derive(Clone, Copy)]
+struct Look {
     mat: SvgMat,
-    fill: Option<[f32; 4]>,
-    stroke: Option<([f32; 4], f64)>,
+    color: [f32; 4],
+    fill: Paint,
+    /// `None` while nothing names a stroke.
+    stroke: Option<Paint>,
+    stroke_width: f64,
+    fill_opacity: f64,
+    stroke_opacity: f64,
+    opacity: f64,
+    visible: bool,
 }
 
 /// Sample an SVG elliptical arc per W3C SVG 1.1 Implementation Notes F.6.5.
@@ -590,183 +647,318 @@ fn parse_path_d(d: &str, curve_steps: usize) -> Vec<Vec<Vec2>> {
     subpaths
 }
 
-/// Parse an SVG document into named BoneDry 2D `SvgPart`s in canonical Y-up meters.
-///
-/// # Errors
-/// Returns an error if the SVG contains no valid vector shapes.
-pub fn parse_svg_str(svg: &str, opts: &SvgImportOptions) -> Result<Vec<SvgPart>, String> {
-    let ppu = opts.ppu.max(1e-3);
-    let inv_ppu = 1.0 / ppu;
-
-    let mut view_h = 0.0f64;
-    let mut view_ox = 0.0f64;
-    let mut view_oy = 0.0f64;
-    let mut has_viewbox = false;
-
-    let mut group_stack: Vec<GroupState> = vec![GroupState {
-        mat: SvgMat::IDENTITY,
-        fill: None,
-        stroke: None,
-    }];
-    let mut parts: Vec<SvgPart> = Vec::new();
-    let mut auto_idx = 0usize;
-
-    let mut rest = svg;
-    while let Some(lt) = rest.find('<') {
-        rest = &rest[lt + 1..];
-        let Some(gt) = rest.find('>') else {
-            break;
-        };
-        let raw_tag = rest[..gt].trim();
-        rest = &rest[gt + 1..];
-
-        if raw_tag.starts_with("!--") || raw_tag.starts_with('?') || raw_tag.starts_with('!') {
-            continue;
-        }
-        if raw_tag.starts_with("/g") {
-            if group_stack.len() > 1 {
-                group_stack.pop();
-            }
-            continue;
-        }
-        let self_closing = raw_tag.ends_with('/');
-        let tag_body = raw_tag.trim_end_matches('/').trim();
-        let tag_name = tag_body.split_whitespace().next().unwrap_or("");
-
-        if tag_name == "svg" {
-            if let Some(vb) = parse_attr(tag_body, "viewBox") {
-                let nums = parse_f64_list(vb);
-                if nums.len() >= 4 {
-                    view_ox = nums[0];
-                    view_oy = nums[1];
-                    view_h = nums[3];
-                    has_viewbox = true;
-                }
-            } else if let Some(h_attr) = parse_attr(tag_body, "height") {
-                let nums = parse_f64_list(h_attr);
-                if let Some(&h) = nums.first() {
-                    view_h = h;
-                    has_viewbox = true;
-                }
-            }
-            continue;
-        }
-
-        if tag_name == "g" {
-            let parent = *group_stack.last().unwrap();
-            let local_m = parse_attr(tag_body, "transform")
-                .map(parse_svg_transform)
-                .unwrap_or(SvgMat::IDENTITY);
-            let fill = resolve_style_attr(tag_body, "fill")
-                .map(parse_color_hex)
-                .unwrap_or(parent.fill);
-            let stroke = if let Some(stroke_s) = resolve_style_attr(tag_body, "stroke") {
-                let sw = resolve_style_attr(tag_body, "stroke-width")
-                    .and_then(|s| parse_f64_list(s).first().copied())
-                    .unwrap_or(1.0)
-                    * inv_ppu;
-                parse_color_hex(stroke_s).map(|rgba| (rgba, sw.max(1e-4)))
+/// The outlines of a shape, in its own units; empty for any other element.
+fn outlines(tag_name: &str, tag_body: &str, curve_steps: usize) -> Vec<Vec<Vec2>> {
+    match tag_name {
+        "rect" => {
+            let x = parse_attr(tag_body, "x").and_then(|s| parse_f64_list(s).first().copied()).unwrap_or(0.0);
+            let y = parse_attr(tag_body, "y").and_then(|s| parse_f64_list(s).first().copied()).unwrap_or(0.0);
+            let w = parse_attr(tag_body, "width").and_then(|s| parse_f64_list(s).first().copied()).unwrap_or(0.0);
+            let h = parse_attr(tag_body, "height").and_then(|s| parse_f64_list(s).first().copied()).unwrap_or(0.0);
+            if w > 0.0 && h > 0.0 {
+                vec![vec![
+                    Vec2::new(x, y),
+                    Vec2::new(x + w, y),
+                    Vec2::new(x + w, y + h),
+                    Vec2::new(x, y + h),
+                ]]
             } else {
-                parent.stroke
-            };
-            if !self_closing {
-                group_stack.push(GroupState {
-                    mat: parent.mat.mul(local_m),
-                    fill,
-                    stroke,
-                });
+                Vec::new()
             }
+        }
+        "circle" => {
+            let cx = parse_attr(tag_body, "cx").and_then(|s| parse_f64_list(s).first().copied()).unwrap_or(0.0);
+            let cy = parse_attr(tag_body, "cy").and_then(|s| parse_f64_list(s).first().copied()).unwrap_or(0.0);
+            let r = parse_attr(tag_body, "r").and_then(|s| parse_f64_list(s).first().copied()).unwrap_or(0.0);
+            if r > 0.0 {
+                let segs = 24usize;
+                vec![(0..segs)
+                    .map(|k| {
+                        let a = 2.0 * PI * (k as f64) / (segs as f64);
+                        Vec2::new(cx + r * a.cos(), cy + r * a.sin())
+                    })
+                    .collect()]
+            } else {
+                Vec::new()
+            }
+        }
+        "ellipse" => {
+            let cx = parse_attr(tag_body, "cx").and_then(|s| parse_f64_list(s).first().copied()).unwrap_or(0.0);
+            let cy = parse_attr(tag_body, "cy").and_then(|s| parse_f64_list(s).first().copied()).unwrap_or(0.0);
+            let rx = parse_attr(tag_body, "rx").and_then(|s| parse_f64_list(s).first().copied()).unwrap_or(0.0);
+            let ry = parse_attr(tag_body, "ry").and_then(|s| parse_f64_list(s).first().copied()).unwrap_or(0.0);
+            if rx > 0.0 && ry > 0.0 {
+                let segs = 24usize;
+                vec![(0..segs)
+                    .map(|k| {
+                        let a = 2.0 * PI * (k as f64) / (segs as f64);
+                        Vec2::new(cx + rx * a.cos(), cy + ry * a.sin())
+                    })
+                    .collect()]
+            } else {
+                Vec::new()
+            }
+        }
+        "polygon" | "polyline" => parse_attr(tag_body, "points")
+            .map(|pstr| {
+                let nums = parse_f64_list(pstr);
+                vec![nums.chunks_exact(2).map(|c| Vec2::new(c[0], c[1])).collect()]
+            })
+            .unwrap_or_default(),
+        "path" => parse_attr(tag_body, "d")
+            .map(|d| parse_path_d(d, curve_steps))
+            .unwrap_or_default(),
+        _ => Vec::new(),
+    }
+}
+
+/// One tag of the document: its name, its text without the brackets, and where what follows it starts.
+struct Tag<'a> {
+    name: &'a str,
+    body: &'a str,
+    closing: bool,
+    self_closing: bool,
+    end: usize,
+}
+
+/// The next tag at or after `from`. Comments, CDATA and declarations are passed over whole.
+fn next_tag(src: &str, mut from: usize) -> Option<Tag<'_>> {
+    loop {
+        from += src.get(from..)?.find('<')? + 1;
+        let rest = &src[from..];
+        let close = if rest.starts_with("!--") { "-->" } else if rest.starts_with("![CDATA[") { "]]>" } else { "" };
+        if !close.is_empty() {
+            from += rest.find(close)? + close.len();
             continue;
         }
-
-        let parent = *group_stack.last().unwrap();
-        let elem_m = parse_attr(tag_body, "transform")
-            .map(parse_svg_transform)
-            .unwrap_or(SvgMat::IDENTITY);
-        let total_m = parent.mat.mul(elem_m);
-
-        let raw_subpaths: Vec<Vec<Vec2>> = match tag_name {
-            "rect" => {
-                let x = parse_attr(tag_body, "x").and_then(|s| parse_f64_list(s).first().copied()).unwrap_or(0.0);
-                let y = parse_attr(tag_body, "y").and_then(|s| parse_f64_list(s).first().copied()).unwrap_or(0.0);
-                let w = parse_attr(tag_body, "width").and_then(|s| parse_f64_list(s).first().copied()).unwrap_or(0.0);
-                let h = parse_attr(tag_body, "height").and_then(|s| parse_f64_list(s).first().copied()).unwrap_or(0.0);
-                if w > 0.0 && h > 0.0 {
-                    vec![vec![
-                        Vec2::new(x, y),
-                        Vec2::new(x + w, y),
-                        Vec2::new(x + w, y + h),
-                        Vec2::new(x, y + h),
-                    ]]
-                } else {
-                    Vec::new()
-                }
+        // A `>` inside quotes does not end the tag; with a quote left open, the first one does.
+        let mut quote = None;
+        let inside = |c: char| {
+            match quote {
+                Some(q) if q == c => quote = None,
+                None if c == '"' || c == '\'' => quote = Some(c),
+                None => return c == '>',
+                _ => {}
             }
-            "circle" => {
-                let cx = parse_attr(tag_body, "cx").and_then(|s| parse_f64_list(s).first().copied()).unwrap_or(0.0);
-                let cy = parse_attr(tag_body, "cy").and_then(|s| parse_f64_list(s).first().copied()).unwrap_or(0.0);
-                let r = parse_attr(tag_body, "r").and_then(|s| parse_f64_list(s).first().copied()).unwrap_or(0.0);
-                if r > 0.0 {
-                    let segs = 24usize;
-                    vec![(0..segs)
-                        .map(|k| {
-                            let a = 2.0 * PI * (k as f64) / (segs as f64);
-                            Vec2::new(cx + r * a.cos(), cy + r * a.sin())
-                        })
-                        .collect()]
-                } else {
-                    Vec::new()
-                }
-            }
-            "ellipse" => {
-                let cx = parse_attr(tag_body, "cx").and_then(|s| parse_f64_list(s).first().copied()).unwrap_or(0.0);
-                let cy = parse_attr(tag_body, "cy").and_then(|s| parse_f64_list(s).first().copied()).unwrap_or(0.0);
-                let rx = parse_attr(tag_body, "rx").and_then(|s| parse_f64_list(s).first().copied()).unwrap_or(0.0);
-                let ry = parse_attr(tag_body, "ry").and_then(|s| parse_f64_list(s).first().copied()).unwrap_or(0.0);
-                if rx > 0.0 && ry > 0.0 {
-                    let segs = 24usize;
-                    vec![(0..segs)
-                        .map(|k| {
-                            let a = 2.0 * PI * (k as f64) / (segs as f64);
-                            Vec2::new(cx + rx * a.cos(), cy + ry * a.sin())
-                        })
-                        .collect()]
-                } else {
-                    Vec::new()
-                }
-            }
-            "polygon" | "polyline" => parse_attr(tag_body, "points")
-                .map(|pstr| {
-                    let nums = parse_f64_list(pstr);
-                    vec![nums.chunks_exact(2).map(|c| Vec2::new(c[0], c[1])).collect()]
-                })
-                .unwrap_or_default(),
-            "path" => parse_attr(tag_body, "d")
-                .map(|d| parse_path_d(d, opts.curve_steps))
-                .unwrap_or_default(),
-            _ => Vec::new(),
+            false
         };
+        let gt = rest.find(inside).or_else(|| rest.find('>'))?;
+        let raw = rest[..gt].trim();
+        let end = from + gt + 1;
+        if raw.starts_with(['?', '!']) {
+            from = end;
+            continue;
+        }
+        let closing = raw.starts_with('/');
+        let body = raw.trim_start_matches('/').trim_end_matches('/').trim();
+        let name = body.split_whitespace().next().unwrap_or("");
+        return Some(Tag { name, body, closing, self_closing: raw.ends_with('/'), end });
+    }
+}
 
-        let multi = raw_subpaths.len() > 1;
-        let base_id = parse_attr(tag_body, "id").filter(|s| !s.is_empty()).map(crate::clean_name);
+/// Where the content of `tag` stops, and where what follows its closing tag starts.
+fn content_end(src: &str, tag: &Tag) -> (usize, usize) {
+    let (mut at, mut depth) = (tag.end, usize::from(!tag.self_closing));
+    let mut content = at;
+    while depth > 0 {
+        let Some(t) = next_tag(src, at) else { return (src.len(), src.len()) };
+        if t.name == tag.name && t.closing {
+            depth -= 1;
+            content = at;
+        } else if t.name == tag.name && !t.self_closing {
+            depth += 1;
+        }
+        at = t.end;
+    }
+    (content, at)
+}
 
-        for (sp_idx, svg_pts) in raw_subpaths.into_iter().enumerate() {
-            if svg_pts.len() < 3 {
+/// Elements that hold shapes for others to use, or no shapes at all.
+const NOT_DRAWN: &str = " defs clipPath mask symbol pattern marker linearGradient radialGradient filter style script title desc metadata text foreignObject ";
+
+/// The most shapes a drawing may have.
+const MAX_SVG_SHAPES: usize = 20_000;
+
+/// The most tags that may be read again through `<use>`: a few lines can ask for billions.
+const MAX_REUSED_TAGS: usize = 1_000_000;
+
+struct Reader<'a> {
+    src: &'a str,
+    opts: &'a SvgImportOptions,
+    /// Each `.class` of the style sheets with its declarations.
+    classes: Vec<(&'a str, &'a str)>,
+    /// Where the tag with each id starts.
+    ids: HashMap<&'a str, usize>,
+    /// Left, top and height of the view, once known.
+    view: Option<(f64, f64, f64)>,
+    parts: Vec<SvgPart>,
+    names: HashSet<String>,
+    /// How often each name was asked for.
+    asked: HashMap<String, usize>,
+    unnamed: usize,
+    /// Tags read through a `<use>`.
+    reused: usize,
+    /// Where the content of an element stops, by where it starts.
+    stops: HashMap<usize, usize>,
+}
+
+impl<'a> Reader<'a> {
+    /// A property of an element: its own style, then its classes, then its attribute.
+    fn prop(&self, tag: &'a str, key: &str) -> Option<&'a str> {
+        let own = parse_attr(tag, "style").and_then(|s| parse_style_prop(s, key));
+        let class = || {
+            let names = parse_attr(tag, "class")?;
+            let has = |c: &str| names.split_whitespace().any(|n| n == c);
+            self.classes.iter().rev().filter(|(c, _)| has(c)).find_map(|(_, decls)| parse_style_prop(decls, key))
+        };
+        let v = own.or_else(class).or_else(|| parse_attr(tag, key))?;
+        let v = v.trim();
+        Some(v.strip_suffix("!important").map_or(v, str::trim_end)).filter(|v| *v != "inherit" && !v.is_empty())
+    }
+
+    /// Where what follows an element starts.
+    fn stop(&mut self, tag: &Tag) -> usize {
+        let src = self.src;
+        *self.stops.entry(tag.end).or_insert_with(|| content_end(src, tag).1)
+    }
+
+    fn number(&self, tag: &'a str, key: &str) -> Option<f64> {
+        self.prop(tag, key).and_then(|s| parse_f64_list(s).first().copied())
+    }
+
+    /// The paint a value names, or `None` where no viewer could read it.
+    fn paint(&self, value: &str, color: [f32; 4]) -> Option<Paint> {
+        if value.eq_ignore_ascii_case("none") {
+            return Some(None);
+        }
+        if value.eq_ignore_ascii_case("currentColor") {
+            return Some(Some(color));
+        }
+        if let Some((id, fallback)) = value.strip_prefix("url(").and_then(|v| v.split_once(')')) {
+            let id = id.trim_matches(['"', '\'', ' ']).trim_start_matches('#');
+            return match self.gradient(id, 0) {
+                Some(rgba) => Some(Some(rgba)),
+                None if fallback.trim().is_empty() => Some(None),
+                None => self.paint(fallback.trim(), color),
+            };
+        }
+        parse_color(value).map(Some)
+    }
+
+    /// The mean colour of a gradient's stops: a part has one colour.
+    fn gradient(&self, id: &str, depth: usize) -> Option<[f32; 4]> {
+        let tag = next_tag(self.src, *self.ids.get(id)?)?;
+        if !tag.name.ends_with("Gradient") || depth > 8 {
+            return None;
+        }
+        let (stop_at, _) = content_end(self.src, &tag);
+        let (mut at, mut sum, mut n) = (tag.end, [0.0f32; 4], 0.0f32);
+        while let Some(t) = next_tag(self.src, at).filter(|t| t.end <= stop_at) {
+            at = t.end;
+            if t.name == "stop" && !t.closing {
+                let mut c = self.prop(t.body, "stop-color").and_then(parse_color).unwrap_or([0.0, 0.0, 0.0, 1.0]);
+                c[3] *= self.prop(t.body, "stop-opacity").and_then(parse_share).unwrap_or(1.0) as f32;
+                sum.iter_mut().zip(c).for_each(|(s, c)| *s += c);
+                n += 1.0;
+            }
+        }
+        if n > 0.0 {
+            return Some(sum.map(|s| s / n));
+        }
+        self.gradient(target_id(tag.body)?, depth + 1)
+    }
+
+    fn look(&self, tag: &'a str, held: &Look) -> Look {
+        let color = self.prop(tag, "color").and_then(parse_color).unwrap_or(held.color);
+        let paint = |key: &str| self.prop(tag, key).and_then(|v| self.paint(v, color));
+        let share = |key: &str| self.prop(tag, key).and_then(parse_share).map(|v| v.clamp(0.0, 1.0));
+        Look {
+            mat: held.mat.mul(parse_attr(tag, "transform").map_or(SvgMat::IDENTITY, parse_svg_transform)),
+            color,
+            fill: paint("fill").unwrap_or(held.fill),
+            stroke: paint("stroke").or(held.stroke),
+            stroke_width: self.number(tag, "stroke-width").unwrap_or(held.stroke_width),
+            fill_opacity: share("fill-opacity").unwrap_or(held.fill_opacity),
+            stroke_opacity: share("stroke-opacity").unwrap_or(held.stroke_opacity),
+            opacity: held.opacity * share("opacity").unwrap_or(1.0),
+            visible: self.prop(tag, "visibility").map_or(held.visible, |v| v == "visible"),
+        }
+    }
+
+    /// Read what is drawn from `at` to `end`. `used` says the first element is there for a `<use>`.
+    fn walk(&mut self, mut at: usize, end: usize, held: Look, depth: usize, mut used: bool) -> Result<(), String> {
+        let mut inside: Vec<(&'a str, Look)> = Vec::new();
+        while let Some(tag) = next_tag(self.src, at).filter(|t| t.end <= end) {
+            at = tag.end;
+            self.reused += usize::from(depth > 0);
+            if self.reused > MAX_REUSED_TAGS {
+                return Err("SVG document uses its symbols too often".into());
+            }
+            if tag.closing {
+                if let Some(k) = inside.iter().rposition(|(n, _)| *n == tag.name) {
+                    inside.truncate(k);
+                }
                 continue;
             }
+            let hidden = NOT_DRAWN.contains(&format!(" {} ", tag.name)) && !(used && tag.name == "symbol");
+            used = false;
+            if hidden || self.prop(tag.body, "display") == Some("none") {
+                at = self.stop(&tag);
+                continue;
+            }
+            let look = self.look(tag.body, inside.last().map_or(&held, |(_, l)| l));
+            match tag.name {
+                "svg" | "g" | "a" | "switch" | "symbol" => {
+                    if tag.name == "svg" && self.view.is_none() {
+                        let nums = parse_attr(tag.body, "viewBox").map(parse_f64_list).filter(|n| n.len() >= 4);
+                        let height = || parse_attr(tag.body, "height").and_then(|h| parse_f64_list(h).first().copied());
+                        self.view = nums.map(|n| (n[0], n[1], n[3])).or_else(|| height().map(|h| (0.0, 0.0, h)));
+                    }
+                    if !tag.self_closing {
+                        inside.push((tag.name, look));
+                    }
+                }
+                "use" => {
+                    let Some(&start) = target_id(tag.body).and_then(|id| self.ids.get(id)) else { continue };
+                    let Some(target) = next_tag(self.src, start) else { continue };
+                    let to = |key: &str| self.number(tag.body, key).unwrap_or(0.0);
+                    let mat = look.mat.mul(SvgMat([1.0, 0.0, 0.0, 1.0, to("x"), to("y")]));
+                    // One that uses itself stops here.
+                    if depth < 16 {
+                        let stop = self.stop(&target);
+                        self.walk(start, stop, Look { mat, ..look }, depth + 1, true)?;
+                    }
+                }
+                _ => self.shape(&tag, &look)?,
+            }
+        }
+        Ok(())
+    }
 
+    fn shape(&mut self, tag: &Tag<'a>, look: &Look) -> Result<(), String> {
+        let seen = |paint: Paint, share: f64| {
+            paint.map(|[r, g, b, a]| [r, g, b, a * (share * look.opacity) as f32]).filter(|c| c[3] > 0.0)
+        };
+        let fill = seen(look.fill, look.fill_opacity);
+        let stroke = look.stroke.map(|s| seen(s, look.stroke_opacity));
+        if !look.visible || (fill.is_none() && stroke.flatten().is_none()) {
+            return Ok(());
+        }
+        let inv_ppu = 1.0 / self.opts.ppu.max(1e-3);
+        let raw_subpaths = outlines(tag.name, tag.body, self.opts.curve_steps);
+        let multi = raw_subpaths.len() > 1;
+        let base_id = parse_attr(tag.body, "id").filter(|s| !s.is_empty()).map(crate::clean_name);
+        for (sp_idx, svg_pts) in raw_subpaths.into_iter().enumerate().filter(|(_, p)| p.len() >= 3) {
+            if self.parts.len() >= MAX_SVG_SHAPES {
+                return Err(format!("SVG document draws more than {MAX_SVG_SHAPES} shapes"));
+            }
             // Apply SVG affine matrix and flip Y-down into BoneDry Y-up meters
             let world_pts: Vec<Vec2> = svg_pts
                 .into_iter()
                 .map(|p| {
-                    let q = total_m.apply(p);
-                    let x = (q.x - view_ox) * inv_ppu;
-                    let y = if has_viewbox {
-                        (view_h - (q.y - view_oy)) * inv_ppu
-                    } else {
-                        -q.y * inv_ppu
-                    };
-                    Vec2::new(x, y)
+                    let q = look.mat.apply(p);
+                    let (left, bottom) = self.view.map_or((0.0, 0.0), |(x, y, h)| (x, y + h));
+                    Vec2::new((q.x - left) * inv_ppu, (bottom - q.y) * inv_ppu)
                 })
                 .collect();
 
@@ -780,18 +972,23 @@ pub fn parse_svg_str(svg: &str, opts: &SvgImportOptions) -> Result<Vec<SvgPart>,
             let center = (min_p + max_p) * 0.5;
             let local_pts: Vec<Vec2> = world_pts.iter().map(|&p| p - center).collect();
 
-            let name = if let Some(id) = &base_id {
-                if multi {
-                    format!("{id}_{}", sp_idx + 1)
-                } else {
-                    id.clone()
+            let base = match &base_id {
+                Some(id) if multi => format!("{id}_{}", sp_idx + 1),
+                Some(id) => id.clone(),
+                None => {
+                    self.unnamed += 1;
+                    format!("svg_part_{}", self.unnamed)
                 }
-            } else {
-                auto_idx += 1;
-                format!("svg_part_{auto_idx}")
             };
+            // The same id twice, as a shape used again has, gets a number.
+            let mut name = base.clone();
+            while self.names.contains(&name) {
+                let k = self.asked.entry(base.clone()).or_insert(1);
+                *k += 1;
+                name = format!("{base}_{k}");
+            }
 
-            let mut mesh = if let Some(edge) = opts.refine_edge {
+            let mut mesh = if let Some(edge) = self.opts.refine_edge {
                 Mesh2D::make_polygon_refined(&name, &local_pts, edge)
             } else {
                 Mesh2D::make_polygon(&name, &local_pts)
@@ -799,43 +996,89 @@ pub fn parse_svg_str(svg: &str, opts: &SvgImportOptions) -> Result<Vec<SvgPart>,
             if mesh.indices.is_empty() {
                 continue;
             }
-
-            // Inherit group fill/stroke, overridden by element attributes or inline CSS style
-            if let Some(rgba) = parent.fill {
-                mesh.style.fill = rgba;
+            mesh.style.fill = fill.unwrap_or([0.0; 4]);
+            // With no stroke named, a part keeps the thin outline every BoneDry part has.
+            if let Some(paint) = stroke {
+                let [a, b, c, d, ..] = look.mat.0;
+                let width = look.stroke_width * (a * d - b * c).abs().sqrt() * inv_ppu;
+                mesh.style.stroke = paint.map(|rgba| (rgba, width.max(1e-4)));
             }
-            if let Some(fill_s) = resolve_style_attr(tag_body, "fill") {
-                if let Some(rgba) = parse_color_hex(fill_s) {
-                    mesh.style.fill = rgba;
-                }
-            }
-            if let Some(st) = parent.stroke {
-                mesh.style.stroke = Some(st);
-            }
-            if let Some(stroke_s) = resolve_style_attr(tag_body, "stroke") {
-                let sw = resolve_style_attr(tag_body, "stroke-width")
-                    .and_then(|s| parse_f64_list(s).first().copied())
-                    .unwrap_or(1.0)
-                    * inv_ppu;
-                if let Some(rgba) = parse_color_hex(stroke_s) {
-                    mesh.style.stroke = Some((rgba, sw.max(1e-4)));
-                } else {
-                    mesh.style.stroke = None;
-                }
-            }
-
-            let z_order = parts.len() as i32;
-            parts.push(SvgPart {
-                name,
-                mesh,
-                center_world: center,
-                z_order,
-            });
+            self.names.insert(name.clone());
+            let z_order = self.parts.len() as i32;
+            self.parts.push(SvgPart { name, mesh, center_world: center, z_order });
         }
+        Ok(())
     }
+}
 
-    if parts.is_empty() {
+/// The id a `<use>` or a gradient points to.
+fn target_id(tag: &str) -> Option<&str> {
+    parse_attr(tag, "href").or_else(|| parse_attr(tag, "xlink:href"))?.trim().strip_prefix('#')
+}
+
+/// The `.class { ... }` rules of the document's style sheets.
+fn style_classes(src: &str) -> Vec<(&str, &str)> {
+    let mut classes = Vec::new();
+    let mut at = 0;
+    while let Some(tag) = next_tag(src, at) {
+        at = tag.end;
+        if tag.name != "style" || tag.closing || tag.self_closing {
+            continue;
+        }
+        let end = src[at..].find("</style").map_or(src.len(), |e| at + e);
+        for rule in src[at..end].split('}') {
+            let Some((names, decls)) = rule.split_once('{') else { continue };
+            // What stands before the last comment, CDATA opening or at-rule is no selector.
+            let names = names.rsplit(['/', '[', ';']).next().unwrap_or(names);
+            classes.extend(names.split(',').filter_map(|n| n.trim().strip_prefix('.')).map(|n| (n, decls)));
+        }
+        at = end;
+    }
+    classes
+}
+
+/// Parse an SVG document into named BoneDry 2D `SvgPart`s in canonical Y-up meters, with what a viewer shows:
+/// no helper shapes, no hidden ones, and each `<use>` where it stands.
+///
+/// # Errors
+/// Returns an error if the SVG draws no closed shape, or more than `MAX_SVG_SHAPES`.
+pub fn parse_svg_str(svg: &str, opts: &SvgImportOptions) -> Result<Vec<SvgPart>, String> {
+    let mut ids = HashMap::new();
+    let mut at = 0;
+    while let Some(tag) = next_tag(svg, at) {
+        if let Some(id) = parse_attr(tag.body, "id").filter(|_| !tag.closing) {
+            ids.entry(id).or_insert(at);
+        }
+        at = tag.end;
+    }
+    let mut reader = Reader {
+        src: svg,
+        opts,
+        classes: style_classes(svg),
+        ids,
+        view: None,
+        parts: Vec::new(),
+        names: HashSet::new(),
+        asked: HashMap::new(),
+        unnamed: 0,
+        reused: 0,
+        stops: HashMap::new(),
+    };
+    let black = [0.0, 0.0, 0.0, 1.0];
+    let start = Look {
+        mat: SvgMat::IDENTITY,
+        color: black,
+        fill: Some(black),
+        stroke: None,
+        stroke_width: 1.0,
+        fill_opacity: 1.0,
+        stroke_opacity: 1.0,
+        opacity: 1.0,
+        visible: true,
+    };
+    reader.walk(0, svg.len(), start, 0, false)?;
+    if reader.parts.is_empty() {
         return Err("SVG document contained no valid closed 2D vector shapes".into());
     }
-    Ok(parts)
+    Ok(reader.parts)
 }
