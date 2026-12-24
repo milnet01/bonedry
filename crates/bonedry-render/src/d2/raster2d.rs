@@ -204,16 +204,20 @@ impl Canvas2D {
                     let row = (oy * ss + sy) * self.w + ox * ss;
                     for sx in 0..ss {
                         let px = self.rgba[row + sx];
-                        sr += px[0] as u32;
-                        sg += px[1] as u32;
-                        sb += px[2] as u32;
-                        sa += px[3] as u32;
+                        // A clear pixel has no colour to add.
+                        let a = px[3] as u32;
+                        sr += px[0] as u32 * a;
+                        sg += px[1] as u32 * a;
+                        sb += px[2] as u32 * a;
+                        sa += a;
                     }
                 }
                 let base = (oy * ow + ox) * 4;
-                out[base] = ((sr + half) / denom) as u8;
-                out[base + 1] = ((sg + half) / denom) as u8;
-                out[base + 2] = ((sb + half) / denom) as u8;
+                if sa > 0 {
+                    out[base] = ((sr + sa / 2) / sa) as u8;
+                    out[base + 1] = ((sg + sa / 2) / sa) as u8;
+                    out[base + 2] = ((sb + sa / 2) / sa) as u8;
+                }
                 out[base + 3] = ((sa + half) / denom) as u8;
             }
         }

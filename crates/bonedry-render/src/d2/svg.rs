@@ -4,7 +4,8 @@ use crate::d2::raster2d::{
     collect_hits_at_time_2d, compute_framing_aabb_2d, sample_cloth_verts_2d, OrthoCamera2D,
 };
 use bonedry_bind::deform_skinned_mesh_2d;
-use bonedry_core::{Clip2D, LintReport, Rig2D, Vec2};
+use bonedry_core::d2::wrap_angle_pi;
+use bonedry_core::{Clip2D, LinkId, LintReport, Rig2D, Vec2};
 use std::fmt::Write;
 
 fn rgba_to_svg_hex(c: [f32; 4]) -> (String, f32) {
@@ -290,6 +291,38 @@ pub fn render_svg_contact_sheet_2d(
     out
 }
 
+/// An order of drawing, and when a clip shows it.
+struct DrawingOrder {
+    links: Vec<LinkId>,
+    /// `visible` or `hidden` from each of `times` on.
+    shown: Vec<&'static str>,
+    /// Parts of the clip's length, from 0.
+    times: Vec<String>,
+}
+
+/// Every order in which `clip` draws the links, each once. SVG draws in the order of the file, so a clip that changes
+/// the order needs one group for each.
+fn drawing_orders(rig: &Rig2D, clip: Option<&Clip2D>) -> Vec<DrawingOrder> {
+    let mut changes = vec![(0.0, clip.map_or_else(|| rig.draw_order_links(), |c| c.draw_order_at(rig, 0.0)))];
+    if let Some(c) = clip {
+        for ev in &c.draw_order_events {
+            let order = c.draw_order_at(rig, ev.time);
+            if ev.time > 0.0 && ev.time <= c.duration && order != changes[changes.len() - 1].1 {
+                changes.push((ev.time / c.duration, order));
+            }
+        }
+    }
+    let times: Vec<String> = changes.iter().map(|(t, _)| format!("{t:.4}")).collect();
+    let mut orders: Vec<DrawingOrder> = Vec::new();
+    for (_, links) in &changes {
+        if orders.iter().all(|o| o.links != *links) {
+            let shown = changes.iter().map(|(_, l)| if l == links { "visible" } else { "hidden" }).collect();
+            orders.push(DrawingOrder { links: links.clone(), shown, times: times.clone() });
+        }
+    }
+    orders
+}
+
 /// Render a standalone browser-playable animated vector `.anim.svg` using SMIL `<animateTransform>`.
 #[must_use]
 pub fn render_animated_svg_2d(rig: &Rig2D, clip: Option<&Clip2D>) -> String {
@@ -298,10 +331,11 @@ pub fn render_animated_svg_2d(rig: &Rig2D, clip: Option<&Clip2D>) -> String {
     let bb = compute_framing_aabb_2d(rig, clip);
     let cam = OrthoCamera2D::fit_aabb(&bb, w, h, 0.14);
     let dur = clip.map(|c| c.duration).unwrap_or(1.0).max(0.1);
-    let repeat = if clip.map(|c| c.looped).unwrap_or(true) {
-        "indefinite"
+    let play = if clip.map(|c| c.looped).unwrap_or(true) {
+        format!(r##"dur="{dur:.3}s" repeatCount="indefinite""##)
     } else {
-        "1"
+        // Without the freeze, everything jumps to the corner of the picture when the clip has played.
+        format!(r##"dur="{dur:.3}s" repeatCount="1" fill="freeze""##)
     };
 
     let mut out = String::with_capacity(8192);
@@ -320,7 +354,7 @@ pub fn render_animated_svg_2d(rig: &Rig2D, clip: Option<&Clip2D>) -> String {
         );
     }
 
-    let order = rig.draw_order_links();
+    let orders = drawing_orders(rig, clip);
     let sample_n = clip.map(|c| c.num_frames().min(61)).unwrap_or(1).max(1);
 
     let emit_cloth_anim_svg = |out: &mut String, cloth: &bonedry_core::ClothGarment2D| {
@@ -353,7 +387,7 @@ pub fn render_animated_svg_2d(rig: &Rig2D, clip: Option<&Clip2D>) -> String {
             let init_pts = vals.first().map(String::as_str).unwrap_or("");
             let _ = writeln!(
                 out,
-                r##"<polygon id="cloth_{}" points="{init_pts}" fill="{fill_hex}" fill-opacity="{fill_a:.2}" {stroke_attr}><animate attributeName="points" values="{}" dur="{dur:.3}s" repeatCount="{repeat}"/></polygon>"##,
+                r##"<polygon id="cloth_{}" points="{init_pts}" fill="{fill_hex}" fill-opacity="{fill_a:.2}" {stroke_attr}><animate attributeName="points" values="{}" {play}/></polygon>"##,
                 cloth.name,
                 vals.join(";")
             );
@@ -375,16 +409,13 @@ pub fn render_animated_svg_2d(rig: &Rig2D, clip: Option<&Clip2D>) -> String {
         }
     };
 
-    // Emit back-layer 2D cloth garments (z_order < 0) behind character links
-    for cloth in &rig.cloths {
-        if cloth.z_order < 0 {
-            emit_cloth_anim_svg(&mut out, cloth);
-        }
-    }
-
-    for &lid in &order {
+    let emit_link = |out: &mut String, lid: LinkId, drawn: bool| {
         let link = &rig.links[lid.0];
-        let Some(ref mesh) = link.mesh else { continue };
+        let Some(ref mesh) = link.mesh else { return };
+        if drawn {
+            let _ = writeln!(out, r##"<use href="#{}"/>"##, link.name);
+            return;
+        }
         let (fill_hex, fill_a) = rgba_to_svg_hex(mesh.style.fill);
         let scale = cam.scale_px_per_m;
         // Local outline in SVG Y-down pixel coordinates centered at local (0, 0)
@@ -406,39 +437,48 @@ pub fn render_animated_svg_2d(rig: &Rig2D, clip: Option<&Clip2D>) -> String {
         if let Some(c) = clip {
             let mut trans_vals = Vec::with_capacity(sample_n);
             let mut rot_vals = Vec::with_capacity(sample_n);
+            let mut turn = 0.0;
+            let step = c.duration / (sample_n - 1).max(1) as f64;
+            let stride = c.num_frames().div_ceil(sample_n).max(1);
             let mut scale_vals = Vec::with_capacity(sample_n);
             for k in 0..sample_n {
                 let t = c.duration * (k as f64) / ((sample_n - 1).max(1) as f64);
                 let tf = c.sample_link_pose(lid, t).unwrap_or(link.rest_world);
                 let (sx, sy) = cam.project(tf.pos);
                 trans_vals.push(format!("{sx:.2} {sy:.2}"));
-                // SVG rotation is CW in degrees, opposite BoneDry CCW radians
-                rot_vals.push(format!("{:.2}", -tf.rot.angle().to_degrees()));
+                // An SVG turns by the difference of two numbers, so the turns are counted, over every frame of the
+                // clip. It turns clockwise, in degrees.
+                for i in (0..stride).rev() {
+                    let before = (t - i as f64 * step / stride as f64).max(0.0);
+                    let angle = c.sample_link_pose(lid, before).unwrap_or(link.rest_world).rot.angle();
+                    turn += wrap_angle_pi(angle - turn);
+                }
+                rot_vals.push(format!("{:.2}", -turn.to_degrees()));
                 scale_vals.push(format!("{:.3} {:.3}", tf.scale.x, tf.scale.y));
             }
             let _ = writeln!(out, r##"<g id="{}">"##, link.name);
             let _ = writeln!(
                 out,
-                r##"  <animateTransform attributeName="transform" type="translate" values="{}" dur="{dur:.3}s" repeatCount="{repeat}"/>"##,
+                r##"  <animateTransform attributeName="transform" type="translate" values="{}" {play}/>"##,
                 trans_vals.join(";")
             );
             let _ = writeln!(out, "  <g>");
             let _ = writeln!(
                 out,
-                r##"    <animateTransform attributeName="transform" type="rotate" values="{}" dur="{dur:.3}s" repeatCount="{repeat}"/>"##,
+                r##"    <animateTransform attributeName="transform" type="rotate" values="{}" {play}/>"##,
                 rot_vals.join(";")
             );
             let _ = writeln!(out, "    <g>");
             let _ = writeln!(
                 out,
-                r##"      <animateTransform attributeName="transform" type="scale" values="{}" dur="{dur:.3}s" repeatCount="{repeat}"/>"##,
+                r##"      <animateTransform attributeName="transform" type="scale" values="{}" {play}/>"##,
                 scale_vals.join(";")
             );
             let _ = writeln!(
                 out,
                 r##"      <polygon points="{local_pts}" fill="{fill_hex}" fill-opacity="{fill_a:.2}" {stroke_attr}/>"##
             );
-            write_local_ornaments(&mut out, link, scale);
+            write_local_ornaments(out, link, scale);
             let _ = writeln!(out, "    </g></g></g>");
         } else {
             let tf = link.rest_world;
@@ -453,7 +493,33 @@ pub fn render_animated_svg_2d(rig: &Rig2D, clip: Option<&Clip2D>) -> String {
                 out,
                 r##"      <polygon points="{local_pts}" fill="{fill_hex}" fill-opacity="{fill_a:.2}" {stroke_attr}/>"##
             );
-            write_local_ornaments(&mut out, link, scale);
+            write_local_ornaments(out, link, scale);
+            let _ = writeln!(out, "</g>");
+        }
+    };
+
+    // Emit back-layer 2D cloth garments (z_order < 0) behind character links
+    for cloth in &rig.cloths {
+        if cloth.z_order < 0 {
+            emit_cloth_anim_svg(&mut out, cloth);
+        }
+    }
+
+    let mut drawn = vec![false; rig.links.len()];
+    for layer in &orders {
+        if orders.len() > 1 {
+            let _ = writeln!(
+                out,
+                r##"<g class="order" visibility="{}"><animate attributeName="visibility" calcMode="discrete" values="{}" keyTimes="{}" {play}/>"##,
+                layer.shown[0],
+                layer.shown.join(";"),
+                layer.times.join(";")
+            );
+        }
+        for &lid in &layer.links {
+            emit_link(&mut out, lid, std::mem::replace(&mut drawn[lid.0], true));
+        }
+        if orders.len() > 1 {
             let _ = writeln!(out, "</g>");
         }
     }
@@ -484,7 +550,7 @@ pub fn render_animated_svg_2d(rig: &Rig2D, clip: Option<&Clip2D>) -> String {
                 let init_pts = tri_vals.first().map(String::as_str).unwrap_or("");
                 let _ = writeln!(
                     out,
-                    r##"  <polygon points="{init_pts}" fill="{fill_hex}" fill-opacity="{fill_a:.2}"><animate attributeName="points" values="{}" dur="{dur:.3}s" repeatCount="{repeat}"/></polygon>"##,
+                    r##"  <polygon points="{init_pts}" fill="{fill_hex}" fill-opacity="{fill_a:.2}"><animate attributeName="points" values="{}" {play}/></polygon>"##,
                     tri_vals.join(";")
                 );
             }
@@ -504,7 +570,7 @@ pub fn render_animated_svg_2d(rig: &Rig2D, clip: Option<&Clip2D>) -> String {
                     let init_pts = out_vals.first().map(String::as_str).unwrap_or("");
                     let _ = writeln!(
                         out,
-                        r##"  <polygon points="{init_pts}" fill="none" stroke="{sh}" stroke-width="{px_w:.2}"><animate attributeName="points" values="{}" dur="{dur:.3}s" repeatCount="{repeat}"/></polygon>"##,
+                        r##"  <polygon points="{init_pts}" fill="none" stroke="{sh}" stroke-width="{px_w:.2}"><animate attributeName="points" values="{}" {play}/></polygon>"##,
                         out_vals.join(";")
                     );
                 }
