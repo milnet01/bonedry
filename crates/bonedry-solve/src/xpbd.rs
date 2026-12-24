@@ -1,10 +1,29 @@
 use crate::collision::{ColliderSet, CollisionScratch, ContactPair};
 use bonedry_core::d2::wrap_angle_pi;
 use bonedry_core::{
-    EqualityConstraint, JointId, JointKind, LinkId, Quat, RigGraph, Transform, Vec3,
+    EqualityConstraint, JointId, JointKind, LinkId, PistonSpec, Quat, RigGraph, Transform, Vec3,
 };
 use std::collections::HashMap;
 use std::f64::consts::PI;
+
+/// Where the cylinder and the rod of `piston` lie when its base and target are at these poses: in one line from mount
+/// to mount. Empty for a piston without halves, or whose mounts meet.
+pub fn piston_halves(rig: &RigGraph, piston: &PistonSpec, base: &Transform, target: &Transform) -> Vec<(LinkId, Transform)> {
+    let (from, to) = (base.transform_point(piston.base_anchor), target.transform_point(piston.target_anchor));
+    let stroke = (to - from).length();
+    if !piston.has_halves() || stroke <= 1e-9 {
+        return Vec::new();
+    }
+    let axis = (to - from) / stroke;
+    let rot = Quat::from_rotation_arc(Vec3::Z, axis);
+    let half_z = |link: LinkId| {
+        let size = rig.links[link.0].mesh.as_ref().map_or(0.0, |m| 0.5 * m.aabb().extents().z);
+        if size > 1e-6 { size } else { 0.25 * stroke }
+    };
+    [(piston.cylinder_link, from, 1.0), (piston.rod_link, to, -1.0)]
+        .map(|(half, mount, way)| (half, Transform::from_pos_rot(mount + axis * (way * half_z(half)), rot)))
+        .into()
+}
 
 #[derive(Debug, Clone)]
 pub struct XpbdConfig {
@@ -784,38 +803,16 @@ impl XpbdSolver {
                                     );
                                 }
                             }
-                            // Decoupled twist limit around bisector n = norm(a1 + a2)
-                            if let Some((t_lo, t_hi)) = *twist_limit {
-                                let bisector = (a1 + a2).normalize_or_zero();
-                                if bisector.length_sq() > 0.5 {
-                                    let b1 = self.bodies[j.parent.0]
-                                        .quat
-                                        .rotate_vec3(rt.ref_parent_com);
-                                    let b1 = (b1 - bisector * b1.dot(bisector)).normalize_or_zero();
-                                    let b2 = self.bodies[j.child.0]
-                                        .quat
-                                        .rotate_vec3(rt.ref_child_com);
-                                    let b2 = (b2 - bisector * b2.dot(bisector)).normalize_or_zero();
-                                    let twist = b1.cross(b2).dot(bisector).atan2(b1.dot(b2));
-                                    if twist < t_lo {
-                                        self.project_angular(
-                                            j.parent,
-                                            j.child,
-                                            -bisector * (t_lo - twist),
-                                            0.0,
-                                            h,
-                                            &mut j_ang_lambda[ji],
-                                        );
-                                    } else if twist > t_hi {
-                                        self.project_angular(
-                                            j.parent,
-                                            j.child,
-                                            -bisector * (t_hi - twist),
-                                            0.0,
-                                            h,
-                                            &mut j_ang_lambda[ji],
-                                        );
-                                    }
+                            // The least turn that changes the twist is about the line midway between the axes, and
+                            // it is shorter than the twist by the cosine of half the swing, as this sum is.
+                            let about = (a1 + a2) * 0.5;
+                            let turns = [j.parent, j.child].map(|l| self.bodies[l.0].link_world_transform().rot);
+                            if let Some(((lo, hi), twist)) = (*twist_limit).zip(j.ball_twist(turns[0], turns[1])) {
+                                let middle = 0.5 * (lo + hi);
+                                let twist = middle + wrap_angle_pi(twist - middle);
+                                let over = twist - twist.max(lo).min(hi);
+                                if over != 0.0 {
+                                    self.project_angular(j.parent, j.child, about * over, 0.0, h, &mut j_ang_lambda[ji]);
                                 }
                             }
                         }
@@ -1052,44 +1049,11 @@ impl XpbdSolver {
         for piston in &rig.pistons {
             let base_tf = self.bodies[piston.base_link.0].link_world_transform();
             let target_tf = self.bodies[piston.target_link.0].link_world_transform();
-            let p_base = base_tf.transform_point(piston.base_anchor);
-            let p_target = target_tf.transform_point(piston.target_anchor);
-            let dir = p_target - p_base;
-            let stroke = dir.length();
+            let stroke = (target_tf.transform_point(piston.target_anchor) - base_tf.transform_point(piston.base_anchor)).length();
             piston_strokes.push((piston.name.clone(), stroke));
 
-            if stroke > 1e-9 {
-                let axis = dir / stroke;
-                let rot = Quat::from_rotation_arc(Vec3::Z, axis);
-                let half_z = |lid: LinkId| -> f64 {
-                    rig.links
-                        .get(lid.0)
-                        .and_then(|l| l.mesh.as_ref())
-                        .and_then(|m| {
-                            if m.positions.is_empty() {
-                                None
-                            } else {
-                                let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
-                                for p in &m.positions {
-                                    lo = lo.min(p.z);
-                                    hi = hi.max(p.z);
-                                }
-                                let hz = 0.5 * (hi - lo);
-                                (hz > 1e-6).then_some(hz)
-                            }
-                        })
-                        .unwrap_or(0.25 * stroke)
-                };
-                let cyl_pos = p_base + axis * half_z(piston.cylinder_link);
-                let rod_pos = p_target - axis * half_z(piston.rod_link);
-                if piston.cylinder_link.0 < self.bodies.len() {
-                    self.bodies[piston.cylinder_link.0]
-                        .set_link_world_transform(Transform::from_pos_rot(cyl_pos, rot));
-                }
-                if piston.rod_link.0 < self.bodies.len() {
-                    self.bodies[piston.rod_link.0]
-                        .set_link_world_transform(Transform::from_pos_rot(rod_pos, rot));
-                }
+            for (half, pose) in piston_halves(rig, piston, &base_tf, &target_tf) {
+                self.bodies[half.0].set_link_world_transform(pose);
             }
         }
 

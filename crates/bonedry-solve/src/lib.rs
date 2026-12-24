@@ -36,4 +36,4 @@ pub use manipulability::{
     active_dofs, position_jacobian, position_manipulability, yoshikawa, Manipulability,
     PositionJacobian,
 };
-pub use xpbd::{JointDrive, XpbdConfig, XpbdSolver, XpbdStepReport};
+pub use xpbd::{piston_halves, JointDrive, XpbdConfig, XpbdSolver, XpbdStepReport};

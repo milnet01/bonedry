@@ -271,7 +271,7 @@ pub fn emit_urdf_with_loss_report(rig: &RigGraph) -> (String, UrdfLossReport) {
 
     // 2. Spanning-tree joints
     let ties = ties(rig, &tree_joints);
-    for jid in tree_joints {
+    for &jid in &tree_joints {
         let j = &rig.joints[jid.0];
         let p = &rig.links[j.parent.0];
         let c = &rig.links[j.child.0];
@@ -374,7 +374,7 @@ pub fn emit_urdf_with_loss_report(rig: &RigGraph) -> (String, UrdfLossReport) {
         let _ = writeln!(xml, "    <origin xyz=\"{}\" rpy=\"{} {} {}\"/>", fmt_vec3(rel.pos), fmt_f(rr), fmt_f(rp), fmt_f(ry));
         let _ = writeln!(xml, "  </joint>");
         // A half of a piston is in the entry of its piston.
-        if !rig.pistons.iter().any(|ps| [ps.cylinder_link, ps.rod_link].contains(&tie.child)) {
+        if !rig.pistons.iter().any(|ps| ps.has_halves() && [ps.cylinder_link, ps.rod_link].contains(&tie.child)) {
             approximated.push(LossEntry {
                 kind: "loose_link".into(),
                 name,
@@ -398,8 +398,9 @@ pub fn emit_urdf_with_loss_report(rig: &RigGraph) -> (String, UrdfLossReport) {
     rig.grooms.iter().for_each(|g| lost("groom", &g.name, Some(g.attach_link), "URDF has no hair."));
     rig.sockets.iter().for_each(|s| lost("socket", &s.name, Some(s.parent), "Not written to a URDF."));
     rig.equipped_props.iter().for_each(|p| lost("held_item", &p.name, Some(p.parent), "Not written to a URDF."));
+    rig.actuators.iter().for_each(|a| lost("actuator", &a.name, Some(rig.joints[a.joint.0].child), "URDF has no motors; the program that drives the robot keeps them."));
     let joined = |a: LinkId, b: LinkId| {
-        rig.joints.iter().any(|j| (j.parent, j.child) == (a, b)) || ties.iter().any(|t| (t.parent, t.child) == (a, b))
+        tree_joints.iter().map(|j| &rig.joints[j.0]).any(|j| (j.parent, j.child) == (a, b)) || ties.iter().any(|t| (t.parent, t.child) == (a, b))
     };
     // Programs let two links that share a joint touch without being told.
     for &(a, b) in rig.contact_excludes.iter().filter(|&&(a, b)| !joined(a, b) && !joined(b, a)) {
@@ -438,7 +439,11 @@ pub fn emit_urdf_with_loss_report(rig: &RigGraph) -> (String, UrdfLossReport) {
                 rig.links[ps.base_link.0].name.clone(),
                 rig.links[ps.target_link.0].name.clone(),
             ],
-            reason: "A piston closes a loop, which URDF cannot hold; its cylinder and rod stay fixed to what they are mounted on.".into(),
+            reason: if ps.has_halves() {
+                "A piston closes a loop, which URDF cannot hold; its cylinder and rod stay fixed to what they are mounted on.".into()
+            } else {
+                format!("A piston closes a loop, which URDF cannot hold; nothing keeps its ends {} to {} m apart.", fmt_f(ps.stroke_range.0), fmt_f(ps.stroke_range.1))
+            },
         });
     }
 

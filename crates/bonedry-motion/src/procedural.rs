@@ -1,7 +1,7 @@
 use crate::spring::{spring_follow_quat, spring_follow_vec3};
-use bonedry_core::{Axis, Clip, JointId, JointTrack, LinkId, LinkTrack, Quat, RigGraph, Transform, Vec3};
+use bonedry_core::{Axis, Clip, EqualityConstraint, JointId, JointTrack, LinkId, LinkTrack, Quat, RigGraph, Transform, Vec3};
 use bonedry_solve::{
-    fabrik_pose, solve_sdls_ik_with_balls, EffectorTarget, JointDrive, SdlsConfig, SecondaryTask, XpbdConfig, XpbdSolver,
+    fabrik_pose, piston_halves, solve_sdls_ik_with_balls, EffectorTarget, JointDrive, SdlsConfig, SecondaryTask, XpbdConfig, XpbdSolver,
 };
 use std::collections::HashMap;
 use std::f64::consts::PI;
@@ -289,6 +289,40 @@ pub fn generate_actuate(
     clip
 }
 
+/// Each link after the one that carries it, with the joint between them. A part that no joint holds goes with the
+/// first part it is pinned or welded to.
+fn outwards(rig: &RigGraph, tree: &[JointId]) -> Vec<(usize, usize, Option<JointId>)> {
+    let mut ways = Vec::new();
+    let mut jointed = vec![false; rig.links.len()];
+    for &j in tree {
+        let (up, link) = (rig.joints[j.0].parent.0, rig.joints[j.0].child.0);
+        ways.push((up, link, Some(j)));
+        jointed[link] = true;
+    }
+    for eq in &rig.equalities {
+        if let EqualityConstraint::Connect { link_a, link_b, .. } | EqualityConstraint::Weld { link_a, link_b, .. } = eq {
+            for (up, link) in [(link_a.0, link_b.0), (link_b.0, link_a.0)] {
+                if !jointed[link] {
+                    ways.push((up, link, None));
+                }
+            }
+        }
+    }
+    let mut out = Vec::new();
+    let mut reached = vec![false; rig.links.len()];
+    reached[rig.root.0] = true;
+    loop {
+        if let Some(&way) = ways.iter().find(|w| reached[w.0] && !reached[w.1]) {
+            reached[way.1] = true;
+            out.push(way);
+        } else if let Some(loose) = (0..reached.len()).find(|&l| !reached[l] && !jointed[l]) {
+            reached[loose] = true;
+        } else {
+            return out;
+        }
+    }
+}
+
 /// Drive joints of a clip that moves already: what hangs on them moves as `generate_actuate` moves it, held where
 /// the clip has the rest of the figure.
 pub fn apply_actuate(rig: &RigGraph, clip: &mut Clip, targets: &[ActuateTarget]) {
@@ -299,16 +333,14 @@ pub fn apply_actuate(rig: &RigGraph, clip: &mut Clip, targets: &[ActuateTarget])
     let mut driven = vec![false; rig.links.len()];
     // For each driven link, the nearest link above it that is not driven.
     let mut holder = vec![None; rig.links.len()];
-    for jid in tree {
-        let j = &rig.joints[jid.0];
-        let (up, link) = (j.parent.0, j.child.0);
+    for (up, link, joint) in outwards(rig, &tree) {
         let held = |at: &Transform, to: &Transform| (at.rot.conjugate().rotate_vec3(to.pos - at.pos), at.rot.conjugate().mul(to.rot));
         // In a machine a driven joint moves others too, through its rings and gears.
         let turned = || {
             let still = held(&rig.links[up].rest_world, &rig.links[link].rest_world);
             poses.iter().map(|p| held(&p[up], &p[link])).any(|(pos, rot)| (pos - still.0).length() > 1e-4 || rot.angle_between(still.1) > 1e-3)
         };
-        driven[link] = driven[up] || targets.iter().any(|t| t.joint_id == jid) || (ring && turned());
+        driven[link] = driven[up] || targets.iter().any(|t| Some(t.joint_id) == joint) || (ring && turned());
         holder[link] = if driven[up] { holder[up] } else { Some(up) };
     }
     let before = clip.link_tracks.clone();
@@ -321,6 +353,18 @@ pub fn apply_actuate(rig: &RigGraph, clip: &mut Clip, targets: &[ActuateTarget])
             tr.positions[k] = hold.positions[k] + hold.rotations[k].rotate_vec3(arm.comp_mul(hold.scales.get(k).copied().unwrap_or(Vec3::ONE)));
             let last = tr.rotations[k.saturating_sub(1)];
             tr.rotations[k] = turn.mul(p[link].rot).normalize().align_hemisphere(last);
+        }
+    }
+    // The halves of a piston have no joint: they lie between its two ends, wherever those are now.
+    for piston in rig.pistons.iter().filter(|p| driven[p.base_link.0] || driven[p.target_link.0]) {
+        for (k, &t) in clip.times.iter().enumerate() {
+            let [base, target] = [piston.base_link, piston.target_link].map(|l| clip.sample_link_pose(l, t).unwrap_or(rig.links[l.0].rest_world));
+            for (half, pose) in piston_halves(rig, piston, &base, &target) {
+                if let Some(tr) = clip.link_tracks.iter_mut().find(|t| t.link_id == half) {
+                    let last = tr.rotations[k.saturating_sub(1)];
+                    (tr.positions[k], tr.rotations[k]) = (pose.pos, pose.rot.align_hemisphere(last));
+                }
+            }
         }
     }
     // The garments and hair hung from the poses that changed, and a joint curve tells of its old movement.

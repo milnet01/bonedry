@@ -363,3 +363,28 @@ fn analytic_two_bone_and_sdls_nullspace_ik() {
     let tip = res_far.link_transforms[l4.0].transform_point(Vec3::new(0.1, 0.0, 0.0));
     assert!((tip.x - 1.1).abs() < 1e-2);
 }
+
+/// The solver holds the same twist that IK and the lint measure: it leaves a pose at the limit alone, and brings one
+/// past it back to it.
+#[test]
+fn the_solver_holds_the_twist_of_a_swung_ball_joint_at_its_limit() {
+    let part = |name: &str, at: Vec3| PartInput { name: name.into(), mesh: Arc::new(TriMesh::make_box(name, 0.1, 0.1, 0.1)), rest_world: Transform::from_pos(at), tags: Vec::new() };
+    let limit = 45f64.to_radians();
+    let mut rig = bind_rigid_assembly("ball", &[part("a", Vec3::ZERO), part("b", Vec3::Z * 0.3)], Some("a"), 1000.0).unwrap();
+    let [a, b] = ["a", "b"].map(|n| rig.link_id(n).unwrap());
+    rig.add_joint_world("j", a, b, JointKind::Ball { swing_limit: None, twist_limit: Some((-limit, limit)) }, Vec3::ZERO, Vec3::Z, 0.0);
+    rig.links[a.0].is_static = true;
+    for way in 0..12 {
+        let about = Quat::from_axis_angle(Vec3::Z, 30f64.to_radians() * f64::from(way)).rotate_vec3(Vec3::X);
+        for twist in [44.9f64, 60.0, -60.0] {
+            let q = Quat::from_axis_angle(about, 1.2).mul(Quat::from_axis_angle(Vec3::Z, twist.to_radians())).normalize();
+            let mut solver = XpbdSolver::from_rig(&rig, XpbdConfig { gravity: Vec3::ZERO, substeps: 1, iterations_per_substep: 30, ..XpbdConfig::default() });
+            let mut poses = solver.link_world_transforms();
+            poses[b.0] = Transform::from_pos_rot(q.rotate_vec3(Vec3::Z * 0.3), q);
+            solver.set_link_poses(&rig, &poses);
+            solver.step(&rig, 1.0 / 60.0, &HashMap::new());
+            let held = solver.link_world_transforms()[b.0].rot.swing_twist(Vec3::Z).1.log_so3().z.to_degrees();
+            assert!((held - twist.clamp(-45.0, 45.0)).abs() < 0.05, "swung about {about:?}, a twist of {twist} is held at {held:.2}");
+        }
+    }
+}

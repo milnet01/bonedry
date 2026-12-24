@@ -202,3 +202,26 @@ fn pins_apart_belong_to_the_joint_check() {
         assert_eq!(found, [usize::from(limits); 2], "loop check {loops}, joint check {limits}");
     }
 }
+
+/// Swung and twisted at once, a ball joint is measured by its twist alone, whichever way it swings.
+#[test]
+fn a_twist_at_its_limit_passes_however_far_the_joint_swings() {
+    let deg = f64::to_radians;
+    let mut rig = pair(TriMesh::make_box("a", 0.1, 0.1, 0.1), TriMesh::make_box("b", 0.1, 0.1, 0.4), Vec3::new(0.0, 0.0, 0.3));
+    let kind = JointKind::Ball { swing_limit: Some(deg(90.0)), twist_limit: Some((deg(-45.0), deg(45.0))) };
+    rig.add_joint_world("j", LinkId(0), LinkId(1), kind, Vec3::ZERO, Vec3::Z, 0.0);
+    let posed = |swing: Quat, twist: f64| {
+        let q = swing.mul(Quat::from_axis_angle(Vec3::Z, deg(twist))).normalize();
+        Transform::from_pos_rot(q.rotate_vec3(Vec3::new(0.0, 0.0, 0.3)), q)
+    };
+    let rest = posed(Quat::IDENTITY, 0.0);
+    for way in 0..12 {
+        for swing in [20.0, 60.0, 89.0] {
+            let swing = Quat::from_axis_angle(Vec3::new(deg(30.0 * f64::from(way)).cos(), deg(30.0 * f64::from(way)).sin(), 0.0), deg(swing));
+            for side in [1.0, -1.0] {
+                assert_eq!(codes(&rig, &[rest, posed(swing, side * 45.0), rest]), [""; 0], "{swing:?}");
+                assert_eq!(codes(&rig, &[rest, posed(swing, side * 47.0), rest]), ["JOINT_LIMIT_VIOLATION"], "{swing:?}");
+            }
+        }
+    }
+}

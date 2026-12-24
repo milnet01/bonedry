@@ -1,5 +1,5 @@
 use bonedry_core::{
-    EqualityConstraint, ExportArtifact, ExportContext, ExporterAddon, Joint, JointId, JointKind, LinkId,
+    EqualityConstraint, ExportArtifact, ExportContext, ExporterAddon, Joint, JointId, JointKind, LinkId, PistonSpec,
     RigGraph, Transform, Vec3,
 };
 use std::collections::HashMap;
@@ -32,6 +32,8 @@ fn fmt_quat_wxyz(q: bonedry_core::Quat) -> String {
 
 /// Emit a complete MuJoCo MJCF `.xml` from BoneDry's canonical Z-up MJCF-superset `RigGraph`.
 pub fn emit_mjcf_xml(rig: &RigGraph) -> String {
+    // A piston drawn in 2D has no halves, only two ends that stay between two distances: a tendon with limits.
+    let (halved, bare): (Vec<&PistonSpec>, Vec<&PistonSpec>) = rig.pistons.iter().partition(|p| p.has_halves());
     let mut xml = String::with_capacity(4096);
     let _ = writeln!(xml, "<mujoco model=\"{}\">", xml_escape(&rig.name));
     let _ = writeln!(xml, "  <compiler angle=\"radian\" coordinate=\"local\" inertiafromgeom=\"false\"/>");
@@ -90,7 +92,7 @@ pub fn emit_mjcf_xml(rig: &RigGraph) -> String {
         children_map.entry(j.parent).or_default().push((j.child, joint_xml(j)));
     }
     // A piston's cylinder turns about its mount and its rod slides in the cylinder; the rod's far end is pinned below.
-    for p in &rig.pistons {
+    for p in &halved {
         let [base, target, cyl, rod] = [p.base_link, p.target_link, p.cylinder_link, p.rod_link].map(|l| rig.links[l.0].rest_world);
         let from = base.transform_point(p.base_anchor);
         let along = target.transform_point(p.target_anchor) - from;
@@ -129,7 +131,7 @@ pub fn emit_mjcf_xml(rig: &RigGraph) -> String {
     // MuJoCo refuses a file that names a joint it does not hold; a loop joint is a <connect>, a fixed one is nothing.
     let drivable = |j: JointId| tree_joints.contains(&j) && matches!(rig.joints[j.0].kind, JointKind::Hinge { .. } | JointKind::Slider { .. });
     let left_out = |what: &str, name: &str, why: &str| format!("    <!-- {what} '{}' left out: {} -->", xml_escape(name).replace('-', "_"), xml_escape(why).replace("--", "__"));
-    let has_eq = !loop_joints.is_empty() || !rig.equalities.is_empty() || !rig.pistons.is_empty();
+    let has_eq = !loop_joints.is_empty() || !rig.equalities.is_empty() || !halved.is_empty();
     if has_eq {
         let _ = writeln!(xml, "  <equality>");
         for jid in &loop_joints {
@@ -145,7 +147,7 @@ pub fn emit_mjcf_xml(rig: &RigGraph) -> String {
                 fmt_vec3(j.anchor_parent)
             );
         }
-        for p in &rig.pistons {
+        for p in &halved {
             let pin = rig.links[p.target_link.0].rest_world.transform_point(p.target_anchor);
             let _ = writeln!(
                 xml,
@@ -207,30 +209,24 @@ pub fn emit_mjcf_xml(rig: &RigGraph) -> String {
     }
 
     // Tendons
-    if !rig.tendons.is_empty() {
+    if !rig.tendons.is_empty() || !bare.is_empty() {
         let _ = writeln!(xml, "  <tendon>");
-        for td in &rig.tendons {
-            if td.via_sites.len() < 2 {
-                let _ = writeln!(xml, "{}", left_out("tendon", &td.name, "it needs two points"));
-                continue;
-            }
-            let _ = writeln!(
-                xml,
-                "    <spatial name=\"{}\" stiffness=\"{:.4}\" damping=\"{:.4}\">",
-                xml_escape(&td.name),
-                td.stiffness,
-                td.damping
-            );
-            for (idx, (lid, _)) in td.via_sites.iter().enumerate() {
-                let _ = writeln!(
-                    xml,
-                    "      <site site=\"{}_site_{}_{}\"/>",
-                    xml_escape(&td.name),
-                    xml_escape(&rig.links[lid.0].name),
-                    idx
-                );
+        let mut spatial = |name: &str, about: &str, via: &[(LinkId, Vec3)]| {
+            let name = xml_escape(name);
+            let _ = writeln!(xml, "    <spatial name=\"{name}\" {about}>");
+            for (idx, (lid, _)) in via.iter().enumerate() {
+                let _ = writeln!(xml, "      <site site=\"{name}_site_{}_{idx}\"/>", xml_escape(&rig.links[lid.0].name));
             }
             let _ = writeln!(xml, "    </spatial>");
+        };
+        for td in rig.tendons.iter().filter(|td| td.via_sites.len() >= 2) {
+            spatial(&td.name, &format!("stiffness=\"{:.4}\" damping=\"{:.4}\"", td.stiffness, td.damping), &td.via_sites);
+        }
+        for p in &bare {
+            spatial(&p.name, &format!("limited=\"true\" range=\"{} {}\"", fmt_f(p.stroke_range.0), fmt_f(p.stroke_range.1)), &piston_ends(p));
+        }
+        for td in rig.tendons.iter().filter(|td| td.via_sites.len() < 2) {
+            let _ = writeln!(xml, "{}", left_out("tendon", &td.name, "it needs two points"));
         }
         let _ = writeln!(xml, "  </tendon>");
     }
@@ -304,6 +300,10 @@ fn joint_xml(j: &Joint) -> String {
     format!("<joint name=\"{}\" type=\"{kind}\" pos=\"{}\"{axis}{lim} damping=\"{:.4}\"{arm}/>", xml_escape(&j.name), fmt_vec3(j.anchor_child), j.damping)
 }
 
+fn piston_ends(p: &PistonSpec) -> [(LinkId, Vec3); 2] {
+    [(p.base_link, p.base_anchor), (p.target_link, p.target_anchor)]
+}
+
 fn emit_body_rec(
     xml: &mut String,
     rig: &RigGraph,
@@ -372,20 +372,13 @@ fn emit_body_rec(
     }
 
     // Emit tendon via sites attached to this link
-    for td in &rig.tendons {
-        for (idx, (lid, local_pt)) in td.via_sites.iter().enumerate() {
-            if *lid == link_id {
-                let _ = writeln!(
-                    xml,
-                    "{ind}  <site name=\"{}_site_{}_{}\" pos=\"{}\" size=\"0.005\"/>",
-                    xml_escape(&td.name),
-                    xml_escape(&link.name),
-                    idx,
-                    fmt_vec3(*local_pt)
-                );
-            }
+    let mut sites = |name: &str, via: &[(LinkId, Vec3)]| {
+        for (idx, (_, at)) in via.iter().enumerate().filter(|(_, s)| s.0 == link_id) {
+            let _ = writeln!(xml, "{ind}  <site name=\"{}_site_{}_{idx}\" pos=\"{}\" size=\"0.005\"/>", xml_escape(name), xml_escape(&link.name), fmt_vec3(*at));
         }
-    }
+    };
+    rig.tendons.iter().for_each(|td| sites(&td.name, &td.via_sites));
+    rig.pistons.iter().filter(|p| !p.has_halves()).for_each(|p| sites(&p.name, &piston_ends(p)));
 
     if let Some(children) = children_map.get(&link_id) {
         for (cid, joint) in children {

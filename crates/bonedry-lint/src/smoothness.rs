@@ -334,17 +334,14 @@ impl JointLimits {
     /// solver does it, so a figure that the solver holds within its limits passes.
     fn measured(&self, j: &Joint, parent: &Transform, child: &Transform) -> Vec<(&'static str, f64, (f64, f64))> {
         let (a1, a2) = (parent.rot.rotate_vec3(j.axis_parent), child.rot.rotate_vec3(j.axis_child));
-        let turn_about = |axis: Vec3| {
-            let flat = |v: Vec3| (v - axis * v.dot(axis)).normalize_or_zero();
-            let (r1, r2) = (flat(parent.rot.rotate_vec3(j.ref_parent)), flat(child.rot.rotate_vec3(j.ref_child)));
-            r1.cross(r2).dot(axis).atan2(r1.dot(r2))
-        };
         let mut out = Vec::new();
         if let Some(range) = self.single {
             let value = if matches!(j.kind, JointKind::Slider { .. }) {
                 (child.transform_point(j.anchor_child) - parent.transform_point(j.anchor_parent)).dot(a1)
             } else {
-                same_turn_near(turn_about(a1), range)
+                let flat = |v: Vec3| (v - a1 * v.dot(a1)).normalize_or_zero();
+                let (r1, r2) = (flat(parent.rot.rotate_vec3(j.ref_parent)), flat(child.rot.rotate_vec3(j.ref_child)));
+                same_turn_near(r1.cross(r2).dot(a1).atan2(r1.dot(r2)), range)
             };
             out.push(("value", value, range));
         }
@@ -352,9 +349,8 @@ impl JointLimits {
             if let Some(widest) = swing {
                 out.push(("swing", a1.dot(a2).clamp(-1.0, 1.0).acos(), (0.0, widest)));
             }
-            let middle = (a1 + a2).normalize_or_zero();
-            if let Some(range) = twist.filter(|_| middle.length_sq() > 0.5) {
-                out.push(("twist", same_turn_near(turn_about(middle), range), range));
+            if let Some((range, angle)) = twist.zip(j.ball_twist(parent.rot, child.rot)) {
+                out.push(("twist", same_turn_near(angle, range), range));
             }
         }
         out

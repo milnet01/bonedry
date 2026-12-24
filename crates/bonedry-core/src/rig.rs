@@ -167,6 +167,24 @@ pub struct Joint {
     pub is_loop_closure: bool,
 }
 
+impl Joint {
+    /// How far a ball joint is twisted between two turns of its parts, in radians; `None` where it swung right over.
+    ///
+    /// It is the turn about the child's axis that is left when the swing, the shortest turn that takes one axis to the
+    /// other, is taken off. The IK limit, the solver and the lint all hold a joint to this.
+    pub fn ball_twist(&self, parent: Quat, child: Quat) -> Option<f64> {
+        let (a, b) = (parent.rotate_vec3(self.axis_parent), child.rotate_vec3(self.axis_child));
+        let near = 1.0 + a.dot(b);
+        if near < 1e-9 {
+            return None;
+        }
+        let from = parent.rotate_vec3(self.ref_parent);
+        let swung = from - (a + b) * (b.dot(from) / near);
+        let to = child.rotate_vec3(self.ref_child);
+        Some(swung.cross(to).dot(b).atan2(swung.dot(to)))
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum EqualityConstraint {
     Connect {
@@ -208,6 +226,13 @@ pub struct PistonSpec {
     pub rod_link: LinkId,
     pub stroke_range: (f64, f64),
     pub compliance: f64,
+}
+
+impl PistonSpec {
+    /// False for a piston that was drawn in 2D: its cylinder is its base and its rod its target.
+    pub fn has_halves(&self) -> bool {
+        self.cylinder_link != self.base_link && self.rod_link != self.target_link
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

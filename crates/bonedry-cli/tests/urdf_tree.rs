@@ -96,3 +96,18 @@ fn the_report_names_what_a_urdf_cannot_hold() {
         assert!(kinds.contains(&kind), "{kind} is not in {kinds:?}");
     }
 }
+
+#[test]
+fn the_report_names_motors_and_pairs_across_a_loop_joint() {
+    use bonedry_core::{ActuatorSpec, JointKind, Vec3};
+    let (mut rig, _, report) = robot(r#"r = assembly() | part_box("a", size=(0.4,0.4,0.1)) | part_box("b", size=(0.1,0.1,0.3), at=(0,0,0.2)) | part_box("c", size=(0.1,0.1,0.3), at=(0.2,0,0.2)) | rig_from_parts(root="a", name="m")
+  | joint("j", parent="a", child="b", anchor=(0,0,0.05), range=(-10,40)) | joint("k", parent="b", child="c", anchor=(0.1,0,0.3), range=(-10,40))
+"#);
+    assert!(report.lossless, "{:?}", report.dropped_features);
+    let [a, c] = ["a", "c"].map(|n| rig.link_id(n).unwrap());
+    rig.add_joint_world("close", a, c, JointKind::Hinge { axis: Vec3::Y, range: None }, Vec3::new(0.2, 0.0, 0.05), Vec3::Y, 0.0);
+    rig.actuators.push(ActuatorSpec { name: "drive".into(), joint: rig.joint_id("j").unwrap(), gear: 1.0, ctrl_range: None, kp: 50.0 });
+    let (_, report) = emit_urdf_with_loss_report(&rig);
+    let has = |kind: &str, name: &str| report.dropped_features.iter().any(|e| e.kind == kind && e.name == name);
+    assert!(has("actuator", "drive") && has("contact_exclude", "b/c") && !has("contact_exclude", "a/b"), "{:?}", report.dropped_features);
+}
