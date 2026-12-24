@@ -56,6 +56,9 @@ pub struct Clip2D {
     /// How `cloth_sim()` moves the garments; the default settings when absent.
     #[serde(skip)]
     pub cloth_sim: Option<ClothSim2DConfig>,
+    /// The frame whose pose each frame holds, after `stepped()` or `hitstop()`; empty when it holds none.
+    #[serde(skip)]
+    pub holds: Vec<usize>,
     pub draw_order_events: Vec<DrawOrderEvent2D>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub events: Vec<AnimEvent>,
@@ -102,6 +105,7 @@ impl Clip2D {
             joint_tracks: Vec::new(),
             cloth_tracks: Vec::new(),
             cloth_sim: None,
+            holds: Vec::new(),
             draw_order_events: Vec::new(),
             events: Vec::new(),
             hitboxes: Vec::new(),

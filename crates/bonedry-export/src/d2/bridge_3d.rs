@@ -367,6 +367,7 @@ pub fn extrude_clip_2d_to_3d(rig_2d: &Rig2D, clip_2d: &Clip2D, depth: f64) -> Cl
             ClothTrack3D { garment_name: t.garment_name.clone(), frames }
         })
         .collect();
+    clip.holds = clip_2d.holds.clone();
     clip.cloth_sim = clip_2d.cloth_sim.as_ref().map(|s| ClothSim3DConfig {
         gravity: Vec3::new(s.gravity.x, 0.0, s.gravity.y),
         wind: Vec3::new(s.wind.x, 0.0, s.wind.y),

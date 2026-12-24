@@ -968,6 +968,7 @@ pub fn rollout_balance_policy(
         cloth_tracks: Vec::new(),
         groom_tracks: Vec::new(),
         cloth_sim: None,
+        holds: Vec::new(),
         is_stylized_stepped: false,
         shutter: None,
         events: Vec::new(),

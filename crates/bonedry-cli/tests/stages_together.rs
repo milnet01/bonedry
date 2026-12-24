@@ -296,6 +296,120 @@ fn one_name_is_a_list_of_one() {
     run(&format!("hero = biped_2d(\"hero\")\na = {walk}\nb = a | pack_clips(\"a\") | additive_layer(\"a\", mask=\"head\") | squash_stretch(bones=\"head\") | export(out=\"x.bd2d.json\")\n")).unwrap();
 }
 
+/// Defaults are metres whatever the script's units, and a speed is given in them as a length is.
+#[test]
+fn units_change_what_the_script_gives_and_no_default() {
+    let of = |units: &str, script: &str| {
+        let now = run(&format!("{units}\n{script}\n")).unwrap_or_else(|e| panic!("{e}\n{script}")).store.current.clone();
+        let clip = now.active_clip.as_ref().map(|k| now.clips[k].clone());
+        let clip_2d = now.active_clip_2d.as_ref().map(|k| now.clips_2d[k].clone());
+        serde_json::to_value((now.rig.as_deref(), clip.as_deref(), now.rig_2d.as_deref(), clip_2d.as_deref())).unwrap()
+    };
+    fn same(a: &serde_json::Value, b: &serde_json::Value) -> bool {
+        use serde_json::Value::{Array, Number, Object};
+        match (a, b) {
+            (Number(a), Number(b)) => (a.as_f64().unwrap() - b.as_f64().unwrap()).abs() < 1e-7,
+            (Array(a), Array(b)) => a.len() == b.len() && a.iter().zip(b).all(|(a, b)| same(a, b)),
+            (Object(a), Object(b)) => a.len() == b.len() && a.iter().zip(b).all(|(a, b)| same(a.1, b.1)),
+            _ => a == b,
+        }
+    }
+    let mut wrong = Vec::new();
+    let mut check = |metres: &str, millimetres: &str| {
+        if !same(&of("units(\"m\")", metres), &of("units(\"mm\")", millimetres)) {
+            wrong.push(millimetres.to_string());
+        }
+    };
+    let hero = "biped_rig(\"h\", res=12, cor=false)";
+    for stage in ["cloth_cape()", "cloth_skirt()", "cloth_panel()", "cloth_hair()", "groom_curves()"] {
+        check(&format!("r = {hero} | {stage}"), &format!("r = {hero} | {stage}"));
+    }
+    let gears = "assembly() | part_gear(\"g\", teeth=12, module=M) | rig_from_parts(root=\"g\")";
+    check(&format!("r = {}", gears.replace('M', "0.01")), &format!("r = {}", gears.replace('M', "10")));
+    for script in ["r = rope_3d(\"r\")", "r = rope_2d(\"r\")", "r = biped_2d(\"h\") | cloth_cape() | cloth_skirt() | cloth_panel() | cloth_hair()"] {
+        check(script, script);
+    }
+    let start = "animate(name=\"c\", duration=0.6, fps=10)";
+    for stage in ["walk_cycle()", "run_cycle()", "crouch_walk()", "strafe_pack()", "jump_arc()", "dodge_roll()", "swing_attack()", "hitbox(\"a\")", "hitstop(0.2)", "foot_lock()"] {
+        for rig in [hero, "biped_2d(\"h\")"] {
+            let script = format!("r = {rig} | {start} | walk_cycle(stride=N) | {stage}");
+            check(&script.replace('N', "0.7"), &script.replace('N', "700"));
+        }
+    }
+    for (metres, millimetres) in [
+        ("H | S | run_cycle(speed=3, stride=1.25)", "H | S | run_cycle(speed=3000, stride=1250)"),
+        ("H | S | crouch_walk(speed=0.5, stride=0.5)", "H | S | crouch_walk(speed=500, stride=500)"),
+        ("H | S | strafe_pack(speed=1, stride=0.75)", "H | S | strafe_pack(speed=1000, stride=750)"),
+        ("Q | S | quadruped_gait(speed=2)", "Q | S | quadruped_gait(speed=2000)"),
+        ("W | S | walk_cycle(speed=1, stride=0.75)", "W | S | walk_cycle(speed=1000, stride=750)"),
+        ("W | S | run_cycle(speed=3, stride=1.25)", "W | S | run_cycle(speed=3000, stride=1250)"),
+        ("W | S | crouch_walk(speed=0.5, stride=0.5)", "W | S | crouch_walk(speed=500, stride=500)"),
+        ("W | S | strafe_pack(speed=1, stride=0.75)", "W | S | strafe_pack(speed=1000, stride=750)"),
+        ("D | S | quadruped_gait(speed=2)", "D | S | quadruped_gait(speed=2000)"),
+        ("H | cloth_cape(width=0.36, length=0.95)", "H | cloth_cape(width=360, length=950)"),
+        ("H | cloth_skirt(radius=0.17)", "H | cloth_skirt(radius=170)"),
+        ("W | cloth_cape(width=0.08) | cloth_skirt(width=0.16) | cloth_panel(width=0.45)", "W | cloth_cape(width=80) | cloth_skirt(width=160) | cloth_panel(width=450)"),
+    ] {
+        let of = |s: &str| format!("r = {}", s.replace('S', start).replacen('H', hero, 1).replacen('Q', "quadruped_rig(\"q\")", 1).replacen('W', "biped_2d(\"h\")", 1).replacen('D', "quadruped_2d(\"q\")", 1));
+        check(&of(metres), &of(millimetres));
+    }
+    assert!(wrong.is_empty(), "these differ in metres and millimetres:\n{}", wrong.join("\n"));
+}
+
+/// How far the points of the cape move from one frame to the next, for each pair of frames, seen from the bone it is
+/// pinned to.
+fn cape_steps(rig: &RigGraph, c: &Clip) -> Vec<f64> {
+    let bone = &c.link_tracks[rig.cloths[0].pins[0].link.0];
+    let seen = |k: usize| -> Vec<Vec3> {
+        c.cloth_tracks[0].frames[k].iter().map(|&p| bone.rotations[k].inverse().rotate_vec3(p - bone.positions[k])).collect()
+    };
+    (1..c.num_frames()).map(|k| seen(k).iter().zip(&seen(k - 1)).map(|(a, b)| (*a - *b).length()).fold(0.0, f64::max)).collect()
+}
+
+#[test]
+fn a_cape_holds_with_the_body_after_a_later_pose_stage() {
+    let of = |stages: &str| solid(&format!("{HERO}c = {WALK} | cloth_sim(wind=(3,0,0)) | {stages}\n"));
+    let (rig, c) = of("stepped(10) | look_at((2, 1, 1.2))");
+    for (k, step) in cape_steps(&rig, &c).iter().enumerate().filter(|(k, _)| (k + 1) % 3 != 0).take_while(|(k, _)| k + 2 < c.num_frames()) {
+        assert!(*step < 1e-6, "between frames {k} and {} the cape moves {step:.4} m while the body holds", k + 1);
+    }
+    let (rig, c) = of("hitstop(0.2, frames=5, shake=0) | look_at((2, 1, 1.2))");
+    let hit = c.times.partition_point(|&t| t < 0.2);
+    for (k, step) in cape_steps(&rig, &c).iter().enumerate().skip(hit).take(3) {
+        assert!(*step < 1e-6, "between frames {k} and {} the cape moves {step:.4} m while the body holds", k + 1);
+    }
+    for (stage, held) in [("stepped(10)", (0..17).filter(|k| (k + 1) % 3 != 0).collect::<Vec<_>>()), ("hitstop(0.2, frames=5, shake=0)", vec![6, 7, 8])] {
+        let (rig, c) = flat(&format!("{HERO_2D}c = {WALK_2D} | {stage} | look_at((2, 1))\n"));
+        let bone = &c.link_tracks[rig.cloths[0].pins[0].link.0];
+        let seen = |k: usize| -> Vec<[f64; 2]> {
+            let (sin, cos) = bone.angles[k].sin_cos();
+            c.cloth_tracks[0].frames[k].iter().map(|&p| p - bone.positions[k]).map(|d| [cos * d.x + sin * d.y, cos * d.y - sin * d.x]).collect()
+        };
+        for k in held {
+            let step = seen(k + 1).iter().zip(&seen(k)).map(|(a, b)| (a[0] - b[0]).hypot(a[1] - b[1])).fold(0.0, f64::max);
+            assert!(step < 1e-6, "2D, {stage}: between frames {k} and {} the cape moves {step:.4} m", k + 1);
+        }
+    }
+}
+
+#[test]
+fn both_figures_of_a_pair_keep_their_hair() {
+    let (rig, c) = solid(&format!("{HERO}a = {WALK}\nc = pair_scene(\"a\", \"a\")\n"));
+    assert_eq!((rig.grooms.len(), c.groom_tracks.len()), (2, 2));
+    for (groom, track) in rig.grooms.iter().zip(&c.groom_tracks) {
+        assert_eq!(groom.name, track.groom_name);
+        for (k, frame) in track.frames.iter().enumerate() {
+            let root = c.sample_all_links(&rig, c.times[k])[groom.attach_link.0].transform_point(groom.guide_roots_local[0]);
+            // A strand starts up to 3 cm beside its place on the head.
+            assert!((frame[0] - root).length() < 0.032, "{}: the hair is {} m off the head", groom.name, (frame[0] - root).length());
+        }
+        let rest = rig.links[groom.attach_link.0].rest_world.transform_point(groom.guide_roots_local[0]);
+        assert!((groom.guide_rest_cvs[0][0] - rest).length() < 0.032);
+    }
+    let one = solid(&format!("{HERO}a = {WALK}\n")).1;
+    assert!((one.groom_tracks[0].frames[0][3] + Vec3::X * -0.55 - c.groom_tracks[0].frames[0][3]).length() < 1e-9);
+}
+
 #[test]
 fn the_wind_reaches_every_clip_of_a_pack() {
     let pack = solid(&format!("{HERO}a = {WALK}\nc = {WALK} | pack_clips([\"a\"]) | cloth_sim(wind=(0,5,0))\n")).1;

@@ -889,7 +889,7 @@ impl BoneDryEngine {
                         if teeth > 4096 {
                             return Err(format!("part_gear(): {teeth} teeth, the limit is 4096"));
                         }
-                        TriMesh::make_gear(name.clone(), teeth, size("module")?, f64_kw(&call.args, "thickness", 0.02)? * sc)
+                        TriMesh::make_gear(name.clone(), teeth, size("module")?, length_kw(&call.args, "thickness", 0.02, sc)?)
                     }
                     _ => {
                         let len = if get_kw(&call.args, "len").is_none() && get_kw(&call.args, "h").is_some() { "h" } else { "len" };
@@ -931,10 +931,10 @@ impl BoneDryEngine {
             }
             "rope_3d" => {
                 let name = named(call, "rope")?;
-                let from = vec3_kw(&call.args, "from", Vec3::new(-1.0, 0.0, 2.0))? * sc;
-                let to = vec3_kw(&call.args, "to", Vec3::new(1.0, 0.0, 2.0))? * sc;
+                let from = point_kw(&call.args, "from", Vec3::new(-1.0, 0.0, 2.0), sc)?;
+                let to = point_kw(&call.args, "to", Vec3::new(1.0, 0.0, 2.0), sc)?;
                 let segments = count_kw(&call.args, "segments", 8, 1000)?;
-                let radius = f64_kw(&call.args, "radius", 0.028)? * sc;
+                let radius = length_kw(&call.args, "radius", 0.028, sc)?;
                 let pin_end = bool_kw(&call.args, "pin_end", false)?;
                 Ok(RuntimeVal::Rig(build_rope_3d(name, from, to, segments, radius, pin_end)?))
             }
@@ -1367,8 +1367,8 @@ impl BoneDryEngine {
                 let target_link = bone(&rig, call, need(call, "target")?)?;
                 let base_anchor = vec3_kw(&call.args, "base_anchor", Vec3::ZERO)? * sc;
                 let target_anchor = vec3_kw(&call.args, "target_anchor", Vec3::ZERO)? * sc;
-                let (s_lo, s_hi) = range_kw(&call.args, "stroke")?.unwrap_or((0.05, 0.50));
-                let stroke_range = (s_lo * sc, s_hi * sc);
+                let (s_lo, s_hi) = range_kw(&call.args, "stroke")?.map_or((0.05, 0.50), |(lo, hi)| (lo * sc, hi * sc));
+                let stroke_range = (s_lo, s_hi);
 
                 // Create telescoping visual cylinder & rod sub-links automatically
                 let p_base = rig.links[base_link.0].rest_world.transform_point(base_anchor);
@@ -1643,11 +1643,11 @@ impl BoneDryEngine {
             }
             "walk_cycle" => {
                 let m = animated(input, "walk_cycle")?;
-                let stride = f64_kw(&call.args, "stride", 0.90)? * sc;
-                let speed = f64_kw(&call.args, "speed", 1.20)? * sc;
-                let step_height = f64_kw(&call.args, "step_height", 0.11)? * sc;
+                let stride = length_kw(&call.args, "stride", 0.90, sc)?;
+                let speed = length_kw(&call.args, "speed", 1.20, sc)?;
+                let step_height = length_kw(&call.args, "step_height", 0.11, sc)?;
                 let lean = f64_kw(&call.args, "lean", 0.10)?;
-                let bounce = f64_kw(&call.args, "bounce", 0.032)? * sc;
+                let bounce = length_kw(&call.args, "bounce", 0.032, sc)?;
                 let sec_hl = f64_kw(&call.args, "secondary_halflife", 0.09)?;
                 let cfg = StrideWheelConfig {
                     stride_length_m: stride,
@@ -1666,7 +1666,7 @@ impl BoneDryEngine {
             "wind_sway" => {
                 let m = animated(input, "wind_sway")?;
                 let direction = vec3_kw(&call.args, "dir", Vec3::X)?;
-                let speed_mps = f64_kw(&call.args, "speed", 6.0)?;
+                let speed_mps = length_kw(&call.args, "speed", 6.0, sc)?;
                 let gust_hz = f64_kw(&call.args, "gust_hz", 1.0)?;
                 let stiffness = f64_kw(&call.args, "stiffness", 1.0)?;
                 let cfg = WindSwayConfig { direction, speed_mps, gust_hz, stiffness };
@@ -1700,7 +1700,7 @@ impl BoneDryEngine {
                 let waypoints = parse_vec3_list(Some(need(call, "path=[(x,y,z), ...]")?), sc)?;
                 let posture_weight = f64_kw(&call.args, "posture_weight", 0.05)?;
                 let avoid_col = bool_kw(&call.args, "avoid_collisions", false)?;
-                let margin = f64_kw(&call.args, "margin", 0.004)? * sc;
+                let margin = length_kw(&call.args, "margin", 0.004, sc)?;
                 let solver = match opt_str(get_kw(&call.args, "solver"))? {
                     None | Some("sdls") => IkSolver3DKind::Sdls,
                     Some("2bone" | "two_bone") => IkSolver3DKind::TwoBone,
@@ -1729,7 +1729,7 @@ impl BoneDryEngine {
                 // - mode="solver": native Müller unilateral GJK/EPA contact projection inside XPBD
                 // - mode="project": joint-space FK Jacobian GJK/EPA + swept interval bisection
                 // - mode="auto" (default): XPBD unilateral contacts (for actuate) + swept project guard
-                let margin = f64_kw(&call.args, "margin", 0.004)? * sc;
+                let margin = length_kw(&call.args, "margin", 0.004, sc)?;
                 let mode = str_kw(&call.args, "mode", "auto")?;
                 if !["auto", "solver", "project"].contains(&mode) {
                     return Err(format!("avoid_collisions(): unknown mode '{mode}' (expected auto, solver or project)"));
@@ -1967,14 +1967,34 @@ fn drop_left_behind(before: &[[u64; 3]], val: &mut RuntimeVal) {
     }
 }
 
+/// While the body holds a pose, what hangs on `link` holds its shape too and only goes with the link.
+fn hold_with(body: &[LinkTrack], holds: &[usize], link: Option<LinkId>, frames: &mut [Vec<Vec3>]) {
+    let Some(tr) = body.iter().find(|t| Some(t.link_id) == link).filter(|_| holds.len() == frames.len()) else { return };
+    let pose = |fi: usize| Transform { pos: tr.positions[fi], rot: tr.rotations[fi], ..Transform::IDENTITY };
+    let mut first = vec![None; frames.len()];
+    for (fi, &held) in holds.iter().enumerate() {
+        let from = *first[held].get_or_insert(fi);
+        if from < fi {
+            let by = pose(fi).compose(&pose(from).inverse_rigid());
+            frames[fi] = frames[from].iter().map(|&p| by.transform_point(p)).collect();
+        }
+    }
+}
+
 /// Simulate the garments and hair of a clip, and of the clips packed in it, that have no movement yet.
 pub(crate) fn hang_cloth(rig: &RigGraph, clip: &mut Clip) {
     let cfg = clip.cloth_sim.clone().unwrap_or_default();
     if clip.cloth_tracks.len() < rig.cloths.len() {
         simulate_cloth_3d(rig, clip, &cfg);
+        for (track, cloth) in clip.cloth_tracks.iter_mut().zip(&rig.cloths) {
+            hold_with(&clip.link_tracks, &clip.holds, cloth.pins.first().map(|p| p.link), &mut track.frames);
+        }
     }
     if clip.groom_tracks.len() < rig.grooms.len() {
         clip.groom_tracks = simulate_grooms_3d(rig, clip, &cfg);
+        for (track, hair) in clip.groom_tracks.iter_mut().zip(&rig.grooms) {
+            hold_with(&clip.link_tracks, &clip.holds, Some(hair.attach_link), &mut track.frames);
+        }
     }
     clip.packed_clips.iter_mut().for_each(|c| hang_cloth(rig, c));
 }
@@ -2063,6 +2083,18 @@ pub(crate) fn forward_kw(args: &[Arg], fname: &str) -> Result<Vec3, String> {
 }
 
 /// The value of an argument, if it is given.
+/// A length, or a speed along the ground, in the script's units; `default` is in metres.
+#[inline(never)]
+pub(crate) fn length_kw(args: &[Arg], key: &str, default: f64, scale: f64) -> Result<f64, String> {
+    Ok(opt_f64(get_kw(args, key))?.map_or(default, |v| v * scale))
+}
+
+/// A point in the script's units; `default` is in metres.
+#[inline(never)]
+pub(crate) fn point_kw(args: &[Arg], key: &str, default: Vec3, scale: f64) -> Result<Vec3, String> {
+    Ok(opt_vec3(get_kw(args, key))?.map_or(default, |p| p * scale))
+}
+
 macro_rules! argument {
     ($opt:ident, $kw:ident, $as:ident, $t:ty) => {
         #[inline(never)]

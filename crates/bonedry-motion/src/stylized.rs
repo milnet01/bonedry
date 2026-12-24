@@ -85,6 +85,7 @@ pub fn apply_stepped_3d(rig: &RigGraph, clip: &mut Clip, target_fps: f64, keep_r
 
     // Garments and hair hold with the body.
     let looped = clip.looped;
+    clip.holds = hold_frames_of(&clip.holds, nf, |fi| stepped_from::<Vec3>(fi, nf, stride, looped, &[]).0);
     for frames in clip.soft_frames_mut() {
         rearrange(frames, |fi| {
             let (hold, slide) = stepped_from(fi, nf, stride, looped, if keep_root_smooth { &orig_root_pos } else { &[] });
@@ -161,6 +162,7 @@ pub fn apply_stepped_2d(rig: &Rig2D, clip: &mut Clip2D, target_fps: f64, keep_ro
     }
 
     // Garments hold with the body.
+    clip.holds = hold_frames_of(&clip.holds, nf, |fi| stepped_from::<Vec2>(fi, nf, stride, clip.looped, &[]).0);
     for track in &mut clip.cloth_tracks {
         rearrange(&mut track.frames, |fi| {
             let (hold, slide) = stepped_from(fi, nf, stride, clip.looped, if keep_root_smooth { &orig_root_pos } else { &[] });
@@ -174,6 +176,11 @@ fn stepped_from<V: Copy + std::ops::Sub<Output = V>>(fi: usize, nf: usize, strid
     let hold = if looped && fi == nf - 1 { 0 } else { (fi / stride) * stride };
     let slide = if looped && fi == nf - 1 { None } else { root.get(fi).map(|&at| at - root[hold]) };
     (hold, slide)
+}
+
+/// The holds of a clip whose frame `i` now shows its frame `shown(i)`.
+fn hold_frames_of(old: &[usize], nf: usize, shown: impl Fn(usize) -> usize) -> Vec<usize> {
+    (0..nf).map(|fi| old.get(shown(fi)).copied().unwrap_or(shown(fi))).collect()
 }
 
 /// Show at each frame an earlier one, moved: `from` gives its number and by how much.
@@ -352,6 +359,7 @@ pub fn apply_hitstop_3d(clip: &mut Clip, at_time: f64, hold_frames: usize, shake
     for frames in clip.soft_frames_mut() {
         rearrange(frames, |fi| (map_idx(fi), shake(fi)));
     }
+    clip.holds = hold_frames_of(&clip.holds, nf, map_idx);
     let times = clip.times.clone();
     clip.move_marks(&|t| time_after_hold(&times, hit_idx, &map_idx, t));
     let t_start = clip.times[hit_idx];
@@ -430,6 +438,7 @@ pub fn apply_hitstop_2d(clip: &mut Clip2D, at_time: f64, hold_frames: usize, sha
     for track in &mut clip.cloth_tracks {
         rearrange(&mut track.frames, |fi| (map_idx(fi), shake(fi)));
     }
+    clip.holds = hold_frames_of(&clip.holds, nf, map_idx);
     let times = clip.times.clone();
     clip.move_marks(&|t| time_after_hold(&times, hit_idx, &map_idx, t));
     let t_start = clip.times[hit_idx];

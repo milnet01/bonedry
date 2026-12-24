@@ -84,6 +84,7 @@ pub fn retarget_clip_3d(
 ) -> Clip {
     let mut out = Clip::new(name, src_clip.duration, src_clip.fps, src_clip.looped);
     out.cloth_sim = src_clip.cloth_sim.clone();
+    out.holds = src_clip.holds.clone();
     out.times = src_clip.times.clone();
     out.events = src_clip.events.clone();
     out.tags = src_clip.tags.clone();

@@ -1,7 +1,7 @@
 //! 2D BoneDry-Pipe DSL evaluator (`engine_2d`), cleanly decoupled from 3D `engine.rs` while
 //! sharing `RuntimeVal`, `TxStore`, `AddonRegistry`, and polymorphic operator dispatch.
 
-use crate::engine::{bool_kw, check_frames, count_kw, either, f64_kw, frames_of, get_kw, get_pos_or_kw, join_base, lint_kw, name_at, named, names_of, need, need_at, opt_f64, opt_str, opt_vec2, range_kw, swing_kw, str_kw, unknown_bone, vec2_kw, BoneDryEngine, Moving, RuntimeVal, Swing};
+use crate::engine::{bool_kw, check_frames, count_kw, either, f64_kw, frames_of, get_kw, get_pos_or_kw, join_base, length_kw, lint_kw, name_at, named, names_of, need, need_at, opt_f64, opt_str, opt_vec2, range_kw, swing_kw, str_kw, unknown_bone, vec2_kw, BoneDryEngine, Moving, RuntimeVal, Swing};
 use bonedry_bind::{
     bind_rigid_2d, bind_skin_2d, build_biped_2d, build_car_2d, build_plant_2d, build_quadruped_2d,
     build_ragdoll_2d, resize_biped_2d, BIPED_2D_HEIGHT, recompute_rig2d_inertia, PartInput2D, Skin2DConfig, Skin2DMethod,
@@ -10,7 +10,7 @@ use bonedry_core::d2::{parse_svg_str, SvgImportOptions};
 use bonedry_core::dsl::{CallExpr, Value};
 use bonedry_core::{
     Clip2D, DeformMode2D, DrawOrderEvent2D, EqualityConstraint2D, ExportArtifact, ExportContext2D,
-    IkConstraint2D, IkSolver2DKind, JointKind2D, LinkId, Mesh2D, PathConstraint2D, PathSpacing2D,
+    IkConstraint2D, IkSolver2DKind, JointKind2D, LinkId, LinkTrack2D, Mesh2D, PathConstraint2D, PathSpacing2D,
     Rig2D, Shape2D, Transform2D, TransformConstraint2D, Vec2,
 };
 use bonedry_export::{extrude_clip_2d_to_3d, extrude_rig_2d_to_3d, project_rig_3d_to_2d};
@@ -129,11 +129,29 @@ pub(crate) fn is_2d_call(
     )
 }
 
+/// While the body holds a pose, what hangs on `link` holds its shape too and only goes with the link.
+fn hold_with(body: &[LinkTrack2D], holds: &[usize], link: Option<LinkId>, frames: &mut [Vec<Vec2>]) {
+    let Some(tr) = body.iter().find(|t| Some(t.link_id) == link).filter(|_| holds.len() == frames.len()) else { return };
+    let pose = |fi: usize| Transform2D::from_pos_angle(tr.positions[fi], tr.angles[fi]);
+    let mut first = vec![None; frames.len()];
+    for (fi, &held) in holds.iter().enumerate() {
+        let from = *first[held].get_or_insert(fi);
+        if from < fi {
+            let (was, now) = (pose(from).inverse(), pose(fi));
+            frames[fi] = frames[from].iter().map(|&p| now.transform_point(was.transform_point(p))).collect();
+        }
+    }
+}
+
 /// Simulate the garments of a clip, and of the clips packed in it, that have no movement yet.
 pub(crate) fn hang_cloth_2d(rig: &Rig2D, clip: &mut Clip2D) {
     if clip.cloth_tracks.len() < rig.cloths.len() {
         let cfg = clip.cloth_sim.clone().unwrap_or_default();
         simulate_cloth_2d(rig, clip, &cfg);
+        for (track, cloth) in clip.cloth_tracks.iter_mut().zip(&rig.cloths) {
+            let link = cloth.pins.first().map(|p| p.link);
+            hold_with(&clip.link_tracks, &clip.holds, link, &mut track.frames);
+        }
     }
     clip.packed_clips.iter_mut().for_each(|c| hang_cloth_2d(rig, c));
 }
@@ -405,9 +423,7 @@ pub(crate) fn eval_call_2d(
                 }
                 "part_rounded_rect" => {
                     let sz = need(call, "size=(w,h)")?.as_vec2()? * sc;
-                    let r = opt_f64(either(&call.args, "r", "radius"))?
-                        .unwrap_or(0.02)
-                        * sc;
+                    let r = opt_f64(either(&call.args, "r", "radius"))?.map_or(0.02, |v| v * sc);
                     let mut m = Mesh2D::make_rounded_rect(&name, sz.x, sz.y, r, 4);
                     if let Some(c) = color { m = m.with_color(c[0], c[1], c[2]); }
                     let col = Shape2D::Rect { center: Vec2::ZERO, half_extents: sz * 0.5 };
@@ -439,7 +455,7 @@ pub(crate) fn eval_call_2d(
                 }
                 "part_gear_2d" | "part_gear" => {
                     let teeth = f64_kw(&call.args, "teeth", 16.0)? as usize;
-                    let module = f64_kw(&call.args, "module", 0.01)? * sc;
+                    let module = length_kw(&call.args, "module", 0.01, sc)?;
                     let mut m = Mesh2D::make_gear(&name, teeth, module);
                     if let Some(c) = color { m = m.with_color(c[0], c[1], c[2]); }
                     let pitch_r = 0.5 * (teeth as f64) * module;
@@ -880,7 +896,7 @@ pub(crate) fn eval_call_2d(
 
         // 2D <-> 3D Bridge operators
         "extrude_3d" => {
-            let depth = f64_kw(&call.args, "depth", 0.05)? * sc;
+            let depth = length_kw(&call.args, "depth", 0.05, sc)?;
             match input {
                 RuntimeVal::Rig2D(r2) => Ok(RuntimeVal::Rig(extrude_rig_2d_to_3d(&r2, depth))),
                 mut val => {
@@ -1064,7 +1080,7 @@ pub(crate) fn eval_call_2d(
                 wcfg.stride_m = v * sc;
             }
             if let Some(v) = opt_f64(get_kw(&call.args, "speed"))? {
-                wcfg.speed_mps = v;
+                wcfg.speed_mps = v * sc;
             }
             if let Some(v) = opt_f64(get_kw(&call.args, "step_height"))? {
                 wcfg.step_height_m = v * sc;
@@ -1084,14 +1100,14 @@ pub(crate) fn eval_call_2d(
 
         "jump_cycle" | "jump_cycle_2d" => {
             let m = animated_2d(input, &call.name)?;
-            let h = f64_kw(&call.args, "height", 0.65)? * sc;
+            let h = length_kw(&call.args, "height", 0.65, sc)?;
             let clip = generate_jump_cycle_2d(&m.rig, &m.name, m.duration, m.fps, h);
             Ok(m.with(clip))
         }
 
         "wind_sway" | "wind_sway_2d" => {
             let m = animated_2d(input, &call.name)?;
-            let speed = f64_kw(&call.args, "speed", 5.0)?;
+            let speed = length_kw(&call.args, "speed", 5.0, sc)?;
             let gust_hz = f64_kw(&call.args, "gust_hz", 1.0)?;
             let stiffness = f64_kw(&call.args, "stiffness", 1.0)?;
             let clip =
@@ -1212,7 +1228,7 @@ pub(crate) fn eval_call_2d(
         "avoid_collisions" | "avoid_collisions_2d" => {
             let mut val = input;
             let (rig, c) = moving_2d(&mut val, "avoid_collisions()")?;
-            let margin = f64_kw(&call.args, "margin", 0.004)? * sc;
+            let margin = length_kw(&call.args, "margin", 0.004, sc)?;
             let _ = resolve_clip_collisions_2d(rig, c, &CollisionResolveConfig2D { margin, ..CollisionResolveConfig2D::default() });
             Ok(val)
         }

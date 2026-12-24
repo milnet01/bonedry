@@ -1,6 +1,6 @@
 //! 2D Cloth, Props, Combat, Traversal, Quadruped, Ragdoll, Synced Duel, Facial, Retarget & State-Machine DSL Dispatch.
 
-use crate::engine::{bool_kw, clip_named, count_kw, either, f64_kw, get_kw, get_pos_or_kw, name_at, named, names_of, need_at, opt_f64, opt_str, opt_vec2, str_kw, vec2_kw, BoneDryEngine, RuntimeVal, MAX_CLOTH_SIDE};
+use crate::engine::{bool_kw, clip_named, count_kw, either, f64_kw, get_kw, get_pos_or_kw, length_kw, name_at, named, names_of, need_at, opt_f64, opt_str, opt_vec2, str_kw, vec2_kw, BoneDryEngine, RuntimeVal, MAX_CLOTH_SIDE};
 use crate::engine_gamedev::{event_of, hitbox_kind, material_kw, new_name, rgba_kw, root_motion_mode, sim_kw, state_machine_of, time_of};
 use crate::engine_2d::{animated_2d, blow_2d, bone_2d, bones_2d, clip_named_2d, expect_rig_2d, hang_cloth_2d, moving_2d, parse_color_rgb, rig_with_bones_2d, Moving2D};
 use bonedry_bind::{
@@ -71,13 +71,9 @@ pub(crate) fn eval_gamedev_call_2d(
             let collar = opt_vec2(get_kw(&call.args, "at"))?
                 .map(|p| p * sc)
                 .unwrap_or(default_collar);
-            let width_top = opt_f64(either(&call.args, "width_top", "width"))?
-                .unwrap_or(0.08)
-                * sc;
-            let width_bottom = opt_f64(either(&call.args, "width_bottom", "flare"))?
-                .unwrap_or(width_top * 3.5)
-                * sc;
-            let length = f64_kw(&call.args, "length", 0.72)? * sc;
+            let width_top = opt_f64(either(&call.args, "width_top", "width"))?.map_or(0.08, |v| v * sc);
+            let width_bottom = opt_f64(either(&call.args, "width_bottom", "flare"))?.map_or(width_top * 3.5, |v| v * sc);
+            let length = length_kw(&call.args, "length", 0.72, sc)?;
             let cols = count_kw(&call.args, "cols", 4, MAX_CLOTH_SIDE)?;
             let rows = count_kw(&call.args, "rows", 7, MAX_CLOTH_SIDE)?;
             let z_order = f64_kw(&call.args, "z_order", -5.0)? as i32;
@@ -119,15 +115,9 @@ pub(crate) fn eval_gamedev_call_2d(
             let at = opt_vec2(get_kw(&call.args, "at"))?
                 .map(|p| p * sc)
                 .unwrap_or(attach_tf.pos);
-            let width_top = opt_f64(either(&call.args, "width_top", "width"))?
-                .unwrap_or(if is_panel { 0.45 } else { 0.16 })
-                * sc;
-            let width_bottom = opt_f64(either(&call.args, "width_bottom", "flare"))?
-                .unwrap_or(if is_panel { width_top } else { width_top * 2.1 })
-                * sc;
-            let length = opt_f64(either(&call.args, "length", "height"))?
-                .unwrap_or(if is_panel { 0.65 } else { 0.42 })
-                * sc;
+            let width_top = opt_f64(either(&call.args, "width_top", "width"))?.map_or(if is_panel { 0.45 } else { 0.16 }, |v| v * sc);
+            let width_bottom = opt_f64(either(&call.args, "width_bottom", "flare"))?.map_or(if is_panel { width_top } else { width_top * 2.1 }, |v| v * sc);
+            let length = opt_f64(either(&call.args, "length", "height"))?.map_or(if is_panel { 0.65 } else { 0.42 }, |v| v * sc);
             let cols = count_kw(&call.args, "cols", 5, MAX_CLOTH_SIDE)?;
             let rows = count_kw(&call.args, "rows", 7, MAX_CLOTH_SIDE)?;
             let z_order = f64_kw(&call.args, "z_order", 4.0)? as i32;
@@ -159,9 +149,9 @@ pub(crate) fn eval_gamedev_call_2d(
             let attach_tf = rig.links[attach_id.0].rest_world;
             let at = opt_vec2(get_kw(&call.args, "at"))?
                 .map(|p| p * sc)
-                .unwrap_or(attach_tf.pos + Vec2::new(-0.08 * sc, 0.12 * sc));
-            let width = f64_kw(&call.args, "width", 0.14)? * sc;
-            let length = f64_kw(&call.args, "length", 0.45)? * sc;
+                .unwrap_or(attach_tf.pos + Vec2::new(-0.08, 0.12));
+            let width = length_kw(&call.args, "width", 0.14, sc)?;
+            let length = length_kw(&call.args, "length", 0.45, sc)?;
             let cols = count_kw(&call.args, "cols", 3, MAX_CLOTH_SIDE)?;
             let rows = count_kw(&call.args, "rows", 6, MAX_CLOTH_SIDE)?;
             let z_order = f64_kw(&call.args, "z_order", 1.0)? as i32;
@@ -199,10 +189,10 @@ pub(crate) fn eval_gamedev_call_2d(
 
         "rope_2d" => {
             let name = named(call, "rope_2d")?;
-            let from = vec2_kw(&call.args, "from", Vec2::new(-1.0, 1.2))? * sc;
-            let to = vec2_kw(&call.args, "to", Vec2::new(1.0, 1.2))? * sc;
+            let from = opt_vec2(get_kw(&call.args, "from"))?.map_or(Vec2::new(-1.0, 1.2), |p| p * sc);
+            let to = opt_vec2(get_kw(&call.args, "to"))?.map_or(Vec2::new(1.0, 1.2), |p| p * sc);
             let segments = count_kw(&call.args, "segments", 8, 1000)?;
-            let radius = f64_kw(&call.args, "radius", 0.038)? * sc;
+            let radius = length_kw(&call.args, "radius", 0.038, sc)?;
             let pin_end = bool_kw(&call.args, "pin_end", false)?;
             let mut rig = build_rope_2d(name, from, to, segments, radius, pin_end)?;
             rig.ppu = ppu_2d;
@@ -368,8 +358,8 @@ pub(crate) fn eval_gamedev_call_2d(
 
         "run_cycle" => {
             let m = animated_2d(input, &call.name)?;
-            let speed = f64_kw(&call.args, "speed", 3.4)?;
-            let stride = f64_kw(&call.args, "stride", 1.25)? * sc;
+            let speed = length_kw(&call.args, "speed", 3.4, sc)?;
+            let stride = length_kw(&call.args, "stride", 1.25, sc)?;
             let c = generate_run_cycle_2d(&m.rig, m.name.clone(), m.duration, m.fps, speed, stride);
             Ok(m.anew(c))
         }
@@ -378,7 +368,7 @@ pub(crate) fn eval_gamedev_call_2d(
             let m = animated_2d(input, &call.name)?;
             let arm = str_kw(&call.args, "arm", "right")?;
             let damage = f64_kw(&call.args, "damage", 25.0)?;
-            let radius = f64_kw(&call.args, "radius", 0.24)? * sc;
+            let radius = length_kw(&call.args, "radius", 0.24, sc)?;
             let c = generate_swing_attack_2d(&m.rig, m.name.clone(), m.duration, m.fps, arm, damage, radius);
             Ok(m.anew(c))
         }
@@ -446,7 +436,7 @@ pub(crate) fn eval_gamedev_call_2d(
             let local_offset = opt_vec2(either(&call.args, "at", "offset"))?
                 .unwrap_or(Vec2::ZERO)
                 * sc;
-            let radius = f64_kw(&call.args, "radius", 0.22)? * sc;
+            let radius = length_kw(&call.args, "radius", 0.22, sc)?;
             let damage = f64_kw(&call.args, "damage", 20.0)?;
             let kind = hitbox_kind(call)?;
             c.hitboxes.push(HitboxWindow2D {
@@ -524,8 +514,8 @@ pub(crate) fn eval_gamedev_call_2d(
 
         "jump_arc" => {
             let m = animated_2d(input, &call.name)?;
-            let height = f64_kw(&call.args, "height", 0.65)? * sc;
-            let forward = f64_kw(&call.args, "forward", 0.60)? * sc;
+            let height = length_kw(&call.args, "height", 0.65, sc)?;
+            let forward = length_kw(&call.args, "forward", 0.60, sc)?;
             let c = generate_jump_arc_2d(&m.rig, m.name.clone(), m.duration, m.fps, height, forward);
             Ok(m.anew(c))
         }
@@ -537,23 +527,23 @@ pub(crate) fn eval_gamedev_call_2d(
                 Some(v) => v.as_f64()?,
                 None => 1.0,
             };
-            let dist = f64_kw(&call.args, "distance", 1.35)? * sc;
+            let dist = length_kw(&call.args, "distance", 1.35, sc)?;
             let c = generate_dodge_roll_2d(&m.rig, m.name.clone(), m.duration, m.fps, dir_x, dist);
             Ok(m.anew(c))
         }
 
         "crouch_walk" => {
             let m = animated_2d(input, &call.name)?;
-            let speed = f64_kw(&call.args, "speed", 0.75)?;
-            let stride = f64_kw(&call.args, "stride", 0.55)? * sc;
+            let speed = length_kw(&call.args, "speed", 0.75, sc)?;
+            let stride = length_kw(&call.args, "stride", 0.55, sc)?;
             let c = generate_crouch_walk_2d(&m.rig, m.name.clone(), m.duration, m.fps, speed, stride);
             Ok(m.anew(c))
         }
 
         "strafe_pack" => {
             let m = animated_2d(input, &call.name)?;
-            let speed = f64_kw(&call.args, "speed", 1.4)?;
-            let stride = f64_kw(&call.args, "stride", 0.75)? * sc;
+            let speed = length_kw(&call.args, "speed", 1.4, sc)?;
+            let stride = length_kw(&call.args, "stride", 0.75, sc)?;
             let c = generate_strafe_pack_2d(&m.rig, m.name.clone(), m.duration, m.fps, speed, stride);
             Ok(m.anew(c))
         }
@@ -561,7 +551,7 @@ pub(crate) fn eval_gamedev_call_2d(
         "quadruped_gait" => {
             let m = animated_2d(input, &call.name)?;
             let gait = opt_str(get_pos_or_kw(&call.args, 0, "gait"))?.unwrap_or("gallop");
-            let speed = f64_kw(&call.args, "speed", 3.8)?;
+            let speed = length_kw(&call.args, "speed", 3.8, sc)?;
             let c = generate_quadruped_gait_2d(&m.rig, m.name.clone(), m.duration, m.fps, gait, speed);
             Ok(m.anew(c))
         }
@@ -577,7 +567,7 @@ pub(crate) fn eval_gamedev_call_2d(
         "foot_lock" => {
             let mut val = input;
             let (rig, c) = moving_2d(&mut val, "foot_lock()")?;
-            let thresh = f64_kw(&call.args, "thresh", 0.05)? * sc;
+            let thresh = length_kw(&call.args, "thresh", 0.05, sc)?;
             apply_foot_lock_2d(rig, c, thresh);
             Ok(val)
         }
@@ -604,8 +594,8 @@ pub(crate) fn eval_gamedev_call_2d(
         "pair_scene" => {
             let (rig_a, clip_a) = clip_named_2d(env, name_at(call, 0, "a")?, "pair_scene")?;
             let (rig_b, clip_b) = clip_named_2d(env, name_at(call, 1, "b")?, "pair_scene")?;
-            let off_a = vec2_kw(&call.args, "offset_a", Vec2::new(-0.55, 0.0))? * sc;
-            let off_b = vec2_kw(&call.args, "offset_b", Vec2::new(0.65, 0.0))? * sc;
+            let off_a = opt_vec2(get_kw(&call.args, "offset_a"))?.map_or(Vec2::new(-0.55, 0.0), |p| p * sc);
+            let off_b = opt_vec2(get_kw(&call.args, "offset_b"))?.map_or(Vec2::new(0.65, 0.0), |p| p * sc);
             let flip_a = bool_kw(&call.args, "flip_a", false)?;
             let flip_b = bool_kw(&call.args, "flip_b", true)?;
             let sync_hb = bool_kw(&call.args, "sync_hitbox", true)?;
@@ -650,7 +640,7 @@ pub(crate) fn eval_gamedev_call_2d(
             let at = opt_f64(get_pos_or_kw(&call.args, 0, "at"))?.unwrap_or(c.duration * 0.35);
             let frames = f64_kw(&call.args, "frames", 3.0)?
                 .max(1.0) as usize;
-            let shake = f64_kw(&call.args, "shake", 0.015)? * sc;
+            let shake = length_kw(&call.args, "shake", 0.015, sc)?;
             hang_cloth_2d(rig, c);
             apply_hitstop_2d(c, at, frames, shake);
             Ok(val)

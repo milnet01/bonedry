@@ -112,6 +112,7 @@ fn rotational_conservative_advancement_catches_midframe_tunneling_collision() {
         cloth_tracks: Vec::new(),
         groom_tracks: Vec::new(),
         cloth_sim: None,
+        holds: Vec::new(),
         is_stylized_stepped: false,
         shutter: None,
         events: Vec::new(),

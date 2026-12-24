@@ -39,6 +39,7 @@ pub fn smooth_clip_spring_2d(clip: &mut Clip2D, halflife: f64) {
     if n < 3 || halflife <= 1e-6 {
         return;
     }
+    clip.holds.clear();
     let dt = clip.duration / ((n - 1) as f64);
 
     for tr in &mut clip.link_tracks {

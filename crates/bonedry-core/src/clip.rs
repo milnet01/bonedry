@@ -47,6 +47,9 @@ pub struct Clip {
     /// How `cloth_sim()` moves the garments and hair; the default settings when absent.
     #[serde(skip)]
     pub cloth_sim: Option<ClothSim3DConfig>,
+    /// The frame whose pose each frame holds, after `stepped()` or `hitstop()`; empty when it holds none.
+    #[serde(skip)]
+    pub holds: Vec<usize>,
     /// True when intentional stepped ("on-2s"/"on-3s") or hitstop holds were applied.
     #[serde(default)]
     pub is_stylized_stepped: bool,
@@ -102,6 +105,7 @@ impl Clip {
             cloth_tracks: Vec::new(),
             groom_tracks: Vec::new(),
             cloth_sim: None,
+            holds: Vec::new(),
             is_stylized_stepped: false,
             shutter: None,
             events: Vec::new(),
@@ -276,19 +280,24 @@ impl Clip {
 
     /// Sample linearly interpolated 3D cloth vertex positions for `garment_name` at time `t`.
     pub fn sample_cloth_positions(&self, garment_name: &str, t: f64) -> Option<Vec<Vec3>> {
-        let ct = self
-            .cloth_tracks
-            .iter()
-            .find(|c| c.garment_name == garment_name)?;
-        if self.times.is_empty() || ct.frames.is_empty() {
+        self.sample_points(&self.cloth_tracks.iter().find(|c| c.garment_name == garment_name)?.frames, t)
+    }
+
+    /// Sample linearly interpolated strand points of the hair `groom_name` at time `t`.
+    pub fn sample_groom_positions(&self, groom_name: &str, t: f64) -> Option<Vec<Vec3>> {
+        self.sample_points(&self.groom_tracks.iter().find(|g| g.groom_name == groom_name)?.frames, t)
+    }
+
+    fn sample_points(&self, frames: &[Vec<Vec3>], t: f64) -> Option<Vec<Vec3>> {
+        if self.times.is_empty() || frames.is_empty() {
             return None;
         }
-        if t <= self.times[0] || ct.frames.len() == 1 {
-            return Some(ct.frames[0].clone());
+        if t <= self.times[0] || frames.len() == 1 {
+            return Some(frames[0].clone());
         }
-        let last = self.times.len().min(ct.frames.len()) - 1;
+        let last = self.times.len().min(frames.len()) - 1;
         if t >= self.times[last] {
-            return Some(ct.frames[last].clone());
+            return Some(frames[last].clone());
         }
         let idx = self
             .times
@@ -303,9 +312,9 @@ impl Clip {
             0.0
         };
         Some(
-            ct.frames[idx]
+            frames[idx]
                 .iter()
-                .zip(ct.frames[idx + 1].iter())
+                .zip(frames[idx + 1].iter())
                 .map(|(&a, &b)| a.lerp(b, alpha))
                 .collect(),
         )

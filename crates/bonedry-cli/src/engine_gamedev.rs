@@ -1,6 +1,6 @@
 //! 3D Cloth, Combat, Traversal, Quadruped, Ragdoll, Synced Duel, Facial, Retarget & State-Machine DSL Dispatch.
 
-use crate::engine::{animated, bone, bones, bool_kw, clip_named, count_kw, either, f64_kw, forward_kw, get_kw, get_pos_or_kw, hang_cloth, moving, moving_3d, name_at, named, names_of, need, need_at, opt_bool, opt_f64, opt_str, opt_vec3, rig_with_bones, str_kw, vec3_kw, BoneDryEngine, Moving, RuntimeVal, MAX_CLOTH_SIDE};
+use crate::engine::{animated, bone, bones, bool_kw, clip_named, count_kw, either, f64_kw, forward_kw, get_kw, get_pos_or_kw, hang_cloth, moving, moving_3d, length_kw, name_at, named, names_of, need, need_at, opt_bool, opt_f64, opt_str, opt_vec3, point_kw, rig_with_bones, str_kw, vec3_kw, BoneDryEngine, Moving, RuntimeVal, MAX_CLOTH_SIDE};
 use bonedry_core::dsl::{Arg, CallExpr, Value};
 use bonedry_core::{
     AnimEvent, Clip, ClothGarment3D, ClothMaterial, GroomCurves3D, HitboxKind, HitboxWindow3D,
@@ -90,13 +90,9 @@ impl BoneDryEngine {
                 let collar = opt_vec3(get_kw(&call.args, "at"))?
                     .map(|p| p * sc)
                     .unwrap_or(default_collar);
-                let width_top = opt_f64(either(&call.args, "width_top", "width"))?
-                    .unwrap_or(0.36)
-                    * sc;
-                let width_bottom = opt_f64(either(&call.args, "width_bottom", "flare"))?
-                    .unwrap_or(width_top * 1.65)
-                    * sc;
-                let length = f64_kw(&call.args, "length", 0.95)? * sc;
+                let width_top = opt_f64(either(&call.args, "width_top", "width"))?.map_or(0.36, |v| v * sc);
+                let width_bottom = opt_f64(either(&call.args, "width_bottom", "flare"))?.map_or(width_top * 1.65, |v| v * sc);
+                let length = length_kw(&call.args, "length", 0.95, sc)?;
                 let cols = count_kw(&call.args, "cols", 7, MAX_CLOTH_SIDE)?;
                 let rows = count_kw(&call.args, "rows", 10, MAX_CLOTH_SIDE)?;
                 let color = rgba_kw(&call.args, Vec3::new(0.76, 0.16, 0.18))?;
@@ -131,9 +127,9 @@ impl BoneDryEngine {
                 let waist = opt_vec3(get_kw(&call.args, "at"))?
                     .map(|p| p * sc)
                     .unwrap_or(attach_tf.pos);
-                let radius = f64_kw(&call.args, "radius", 0.17)? * sc;
-                let flare = f64_kw(&call.args, "flare", radius * 1.9)? * sc;
-                let length = f64_kw(&call.args, "length", 0.48)? * sc;
+                let radius = length_kw(&call.args, "radius", 0.17, sc)?;
+                let flare = length_kw(&call.args, "flare", radius * 1.9, sc)?;
+                let length = length_kw(&call.args, "length", 0.48, sc)?;
                 let around = if get_kw(&call.args, "segs").is_some() { "segs" } else { "cols" };
                 let segs = count_kw(&call.args, around, 16, MAX_CLOTH_SIDE)?;
                 let rows = count_kw(&call.args, "rows", 7, MAX_CLOTH_SIDE)?;
@@ -163,10 +159,8 @@ impl BoneDryEngine {
                 let at = opt_vec3(get_kw(&call.args, "at"))?
                     .map(|p| p * sc)
                     .unwrap_or(attach_tf.pos + Vec3::new(0.0, 0.0, 1.0));
-                let width = f64_kw(&call.args, "width", 0.6)? * sc;
-                let height = opt_f64(either(&call.args, "height", "length"))?
-                    .unwrap_or(0.8)
-                    * sc;
+                let width = length_kw(&call.args, "width", 0.6, sc)?;
+                let height = opt_f64(either(&call.args, "height", "length"))?.map_or(0.8, |v| v * sc);
                 let cols = count_kw(&call.args, "cols", 8, MAX_CLOTH_SIDE)?;
                 let rows = count_kw(&call.args, "rows", 10, MAX_CLOTH_SIDE)?;
                 let color = rgba_kw(&call.args, Vec3::new(0.86, 0.62, 0.18))?;
@@ -193,9 +187,9 @@ impl BoneDryEngine {
                 let (attach_id, attach_tf) = attached(&rig, get_kw(&call.args, "attach"), Some("head"))?;
                 let root_w = opt_vec3(get_kw(&call.args, "at"))?
                     .map(|p| p * sc)
-                    .unwrap_or(attach_tf.pos + Vec3::new(-0.08 * sc, 0.0, 0.06 * sc));
-                let width = f64_kw(&call.args, "width", 0.14)? * sc;
-                let length = f64_kw(&call.args, "length", 0.45)? * sc;
+                    .unwrap_or(attach_tf.pos + Vec3::new(-0.08, 0.0, 0.06));
+                let width = length_kw(&call.args, "width", 0.14, sc)?;
+                let length = length_kw(&call.args, "length", 0.45, sc)?;
                 let cols = count_kw(&call.args, "cols", 4, MAX_CLOTH_SIDE)?;
                 let rows = count_kw(&call.args, "rows", 7, MAX_CLOTH_SIDE)?;
                 let color = rgba_kw(&call.args, Vec3::new(0.24, 0.16, 0.10))?;
@@ -235,8 +229,8 @@ impl BoneDryEngine {
 
             "run_cycle" => {
                 let m = animated(input, "run_cycle")?;
-                let speed = f64_kw(&call.args, "speed", 3.2)?;
-                let stride = f64_kw(&call.args, "stride", 1.25)? * sc;
+                let speed = length_kw(&call.args, "speed", 3.2, sc)?;
+                let stride = length_kw(&call.args, "stride", 1.25, sc)?;
                 let c = generate_run_cycle_3d(&m.rig, m.name.clone(), m.fps, speed, stride, forward_kw(&call.args, "run_cycle")?);
                 Ok(m.with(c))
             }
@@ -245,7 +239,7 @@ impl BoneDryEngine {
                 let m = animated(input, "swing_attack")?;
                 let arm = str_kw(&call.args, "arm", "right")?;
                 let damage = f64_kw(&call.args, "damage", 25.0)?;
-                let radius = f64_kw(&call.args, "radius", 0.22)? * sc;
+                let radius = length_kw(&call.args, "radius", 0.22, sc)?;
                 let c = generate_swing_attack_3d(&m.rig, m.name.clone(), m.duration, m.fps, arm, damage, radius);
                 Ok(m.with(c))
             }
@@ -333,7 +327,7 @@ impl BoneDryEngine {
                 let local_offset = opt_vec3(either(&call.args, "at", "offset"))?
                     .unwrap_or(Vec3::ZERO)
                     * sc;
-                let radius = f64_kw(&call.args, "radius", 0.20)? * sc;
+                let radius = length_kw(&call.args, "radius", 0.20, sc)?;
                 let damage = f64_kw(&call.args, "damage", 20.0)?;
                 let kind = hitbox_kind(call)?;
                 c.hitboxes.push(HitboxWindow3D {
@@ -394,8 +388,8 @@ impl BoneDryEngine {
 
             "jump_arc" => {
                 let m = animated(input, "jump_arc")?;
-                let height = f64_kw(&call.args, "height", 0.65)? * sc;
-                let forward = f64_kw(&call.args, "forward", 0.60)? * sc;
+                let height = length_kw(&call.args, "height", 0.65, sc)?;
+                let forward = length_kw(&call.args, "forward", 0.60, sc)?;
                 let c = generate_jump_arc_3d(&m.rig, m.name.clone(), m.duration, m.fps, height, forward);
                 Ok(m.with(c))
             }
@@ -403,7 +397,7 @@ impl BoneDryEngine {
             "dodge_roll" => {
                 let m = animated(input, "dodge_roll")?;
                 let dir = vec3_kw(&call.args, "dir", Vec3::X)?;
-                let dist = f64_kw(&call.args, "distance", 1.35)? * sc;
+                let dist = length_kw(&call.args, "distance", 1.35, sc)?;
                 let c = generate_dodge_roll_3d(&m.rig, m.name.clone(), m.duration, m.fps, dir, dist);
                 Ok(m.with(c))
             }
@@ -413,16 +407,16 @@ impl BoneDryEngine {
                 if ["leg_L", "leg_R"].iter().any(|side| m.rig.links_with_tag(side).len() < 2) {
                     return Err("crouch_walk() needs two legs, each of two or more bones tagged leg_L or leg_R".into());
                 }
-                let speed = f64_kw(&call.args, "speed", 0.75)?;
-                let stride = f64_kw(&call.args, "stride", 0.55)? * sc;
+                let speed = length_kw(&call.args, "speed", 0.75, sc)?;
+                let stride = length_kw(&call.args, "stride", 0.55, sc)?;
                 let c = generate_crouch_walk_3d(&m.rig, m.name.clone(), m.fps, speed, stride);
                 Ok(m.with(c))
             }
 
             "strafe_pack" => {
                 let m = animated(input, "strafe_pack")?;
-                let speed = f64_kw(&call.args, "speed", 1.4)?;
-                let stride = f64_kw(&call.args, "stride", 0.85)? * sc;
+                let speed = length_kw(&call.args, "speed", 1.4, sc)?;
+                let stride = length_kw(&call.args, "stride", 0.85, sc)?;
                 let eight_way = bool_kw(&call.args, "eight_way", false)?;
                 let c = generate_strafe_pack_3d(&m.rig, m.name.clone(), m.fps, speed, stride, eight_way);
                 Ok(m.with(c))
@@ -431,7 +425,7 @@ impl BoneDryEngine {
             "quadruped_gait" => {
                 let m = animated(input, "quadruped_gait")?;
                 let gait = opt_str(get_pos_or_kw(&call.args, 0, "gait"))?.unwrap_or("gallop");
-                let speed = f64_kw(&call.args, "speed", 4.2)?;
+                let speed = length_kw(&call.args, "speed", 4.2, sc)?;
                 let c = generate_quadruped_gait_3d(&m.rig, m.name.clone(), m.duration, m.fps, gait, speed);
                 Ok(m.with(c))
             }
@@ -465,7 +459,7 @@ impl BoneDryEngine {
             "foot_lock" => {
                 let mut val = input;
                 let (rig, c) = moving_3d(&mut val, "foot_lock")?;
-                let thresh = f64_kw(&call.args, "thresh", 0.05)? * sc;
+                let thresh = length_kw(&call.args, "thresh", 0.05, sc)?;
                 apply_foot_lock_3d(rig, c, thresh);
                 Ok(val)
             }
@@ -491,8 +485,8 @@ impl BoneDryEngine {
             "pair_scene" => {
                 let (rig_a, clip_a) = clip_named(env, name_at(call, 0, "a")?, "pair_scene")?;
                 let (rig_b, clip_b) = clip_named(env, name_at(call, 1, "b")?, "pair_scene")?;
-                let off_a = vec3_kw(&call.args, "offset_a", Vec3::new(-0.55, 0.0, 0.0))? * sc;
-                let off_b = vec3_kw(&call.args, "offset_b", Vec3::new(0.65, 0.0, 0.0))? * sc;
+                let off_a = point_kw(&call.args, "offset_a", Vec3::new(-0.55, 0.0, 0.0), sc)?;
+                let off_b = point_kw(&call.args, "offset_b", Vec3::new(0.65, 0.0, 0.0), sc)?;
                 let yaw_a = f64_kw(&call.args, "yaw_a", 0.0)?;
                 let yaw_b = f64_kw(&call.args, "yaw_b", 180.0)?;
                 let sync_hb = bool_kw(&call.args, "sync_hitbox", true)?;
@@ -532,7 +526,7 @@ impl BoneDryEngine {
                     cfg.lock_feet = fl;
                 }
                 if let Some(ft) = opt_f64(get_kw(&call.args, "foot_thresh"))? {
-                    cfg.foot_thresh_m = ft.clamp(0.005, 0.20) * sc;
+                    cfg.foot_thresh_m = (ft * sc).clamp(0.005, 0.20);
                 }
                 if let Some(gz) = opt_f64(get_kw(&call.args, "ground_z"))? {
                     cfg.ground_z = Some(gz * sc);
@@ -575,7 +569,7 @@ impl BoneDryEngine {
                 let at = opt_f64(get_pos_or_kw(&call.args, 0, "at"))?.unwrap_or(c.duration * 0.35);
                 let frames = f64_kw(&call.args, "frames", 3.0)?
                     .max(1.0) as usize;
-                let shake = f64_kw(&call.args, "shake", 0.015)? * sc;
+                let shake = length_kw(&call.args, "shake", 0.015, sc)?;
                 hang_cloth(rig, c);
                 apply_hitstop_3d(c, at, frames, shake);
                 Ok(val)
@@ -612,14 +606,14 @@ impl BoneDryEngine {
                 let scalp = opt_vec3(get_kw(&call.args, "at"))?
                     .map(|p| p * sc)
                     .unwrap_or(default_scalp);
-                let scalp_r = f64_kw(&call.args, "radius", 0.09)? * sc;
-                let length = f64_kw(&call.args, "length", 0.42)? * sc;
+                let scalp_r = length_kw(&call.args, "radius", 0.09, sc)?;
+                let length = length_kw(&call.args, "length", 0.42, sc)?;
                 let guides = count_kw(&call.args, "guides", 8, 1_000)?;
                 let strands = count_kw(&call.args, "strands", 48, 100_000)?;
                 let cvs = count_kw(&call.args, "cvs", 6, 100)?;
                 let clump = f64_kw(&call.args, "clump", 0.45)?;
-                let width_root = f64_kw(&call.args, "width_root", 0.008)? * sc;
-                let width_tip = f64_kw(&call.args, "width_tip", 0.001)? * sc;
+                let width_root = length_kw(&call.args, "width_root", 0.008, sc)?;
+                let width_tip = length_kw(&call.args, "width_tip", 0.001, sc)?;
                 let color = rgba_kw(&call.args, Vec3::new(0.24, 0.16, 0.10))?;
                 rig.grooms.retain(|g| g.name != name);
                 rig.grooms.push(GroomCurves3D::make_groom_3d(

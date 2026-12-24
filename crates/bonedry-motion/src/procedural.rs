@@ -514,6 +514,7 @@ pub fn smooth_clip_spring(clip: &Clip, halflife: f64) -> Clip {
     if n < 2 || halflife <= 1e-6 {
         return out;
     }
+    out.holds.clear();
 
     for tr in &mut out.link_tracks {
         let orig_pos = tr.positions.clone();

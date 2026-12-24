@@ -5,7 +5,7 @@
 
 use bonedry_core::{
     AnimEvent, Clip, Clip2D, ClothGarment2D, ClothGarment3D, ClothPin2D, ClothPin3D, ClothTrack2D,
-    ClothTrack3D, EquippedProp2D, EquippedProp3D, HitboxKind, HitboxWindow2D, HitboxWindow3D,
+    ClothTrack3D, EquippedProp2D, EquippedProp3D, GroomCurves3D, GroomTrack3D, HitboxKind, HitboxWindow2D, HitboxWindow3D,
     Joint2D, JointId, JointKind2D, Link2D, LinkId, LinkTrack, LinkTrack2D, Mesh2D, Quat, Rig2D, RigGraph, SkinBinding, SkinnedMesh,
     SkinnedMesh2D, SlotSwap2D, SmearArc2D, SmearArc3D, Socket2D, Socket3D, Transform, Transform2D,
     Vec2, Vec3,
@@ -151,6 +151,29 @@ pub fn compose_pair_scene_3d(
                 garment_name: cname,
                 frames,
             });
+        }
+        for hair in &src_rig.grooms {
+            let groom_name = format!("{prefix}_{}", hair.name);
+            let placed = |points: &[Vec3]| -> Vec<Vec3> { points.iter().map(|&p| root_tf.transform_point(p)).collect() };
+            rig.grooms.push(GroomCurves3D {
+                name: groom_name.clone(),
+                attach_link: LinkId(hair.attach_link.0 + link_off),
+                guide_rest_cvs: hair.guide_rest_cvs.iter().map(|strand| placed(strand)).collect(),
+                ..hair.clone()
+            });
+            // Hair that has not moved yet is left to the engine, which simulates it.
+            let frames: Option<Vec<Vec<Vec3>>> = clip
+                .times
+                .iter()
+                .map(|t| src_clip.sample_groom_positions(&hair.name, (t - delay).clamp(0.0, src_clip.duration)))
+                .map(|points| Some(placed(&points?)))
+                .collect();
+            clip.groom_tracks.extend(frames.map(|frames| GroomTrack3D {
+                groom_name,
+                num_strands: hair.num_strands,
+                cvs_per_strand: hair.cvs_per_strand,
+                frames,
+            }));
         }
 
         // Resample link tracks onto unified timeline
