@@ -1,9 +1,61 @@
 use bonedry_bind::{bind_rigid_assembly, PartInput};
 use bonedry_cli::BoneDryEngine;
-use bonedry_core::{Transform, TriMesh, Vec3};
+use bonedry_core::{AnimEvent, Clip, Quat, Transform, TriMesh, Vec3};
 use bonedry_solve::{ColliderSet, CollisionResolveConfig, resolve_clip_collisions};
 use std::sync::Arc;
 use std::time::Instant;
+
+/// Only the joints that must give way change; travel, events and packed clips stay (BONEDRY-0046).
+#[test]
+fn avoiding_collisions_keeps_the_rest_of_the_clip() {
+    let script = r#"
+rig = assembly() | part_box("base", size=(0.4,0.4,0.1)) | part_box("post", size=(0.05,0.05,0.4), at=(0.15,0,0.25))
+  | part_box("arm", size=(0.05,0.05,0.3), at=(-0.15,0,0.3)) | rig_from_parts(root="base")
+  | joint("j_post", parent="base", child="post", type="fixed", anchor=(0.15,0,0.05))
+  | joint("j_arm", parent="base", child="arm", type="hinge", anchor=(-0.15,0,0.12), axis=(0,1,0))
+clip = rig | animate(name="swing", duration=1, fps=30, loop=false) | actuate("j_arm", from=0, to=TO)
+"#;
+    let clip_to = |degrees: &str| {
+        let mut engine = BoneDryEngine::new_in_memory();
+        engine.eval_script(&script.replace("TO", degrees), false, &[], None).unwrap();
+        let rig = engine.store.current.rig.as_deref().unwrap().clone();
+        let mut clip = (*engine.store.current.clips["clip"]).clone();
+        // The figure turns and travels as well, which no joint holds.
+        for tr in &mut clip.link_tracks {
+            for k in 0..clip.times.len() {
+                let by = Transform::from_pos_rot(Vec3::X * (0.05 * k as f64), Quat::from_axis_angle(Vec3::Z, 0.05 * k as f64));
+                (tr.positions[k], tr.rotations[k]) = (by.transform_point(tr.positions[k]), by.rot.mul(tr.rotations[k]));
+            }
+        }
+        clip.events.push(AnimEvent { time: 0.5, name: "hit".into(), value: None });
+        clip.packed_clips.push(clip.clone());
+        (rig, clip)
+    };
+    let far = |a: &Clip, b: &Clip, link: usize| {
+        let (a, b) = (&a.link_tracks[link], &b.link_tracks[link]);
+        assert_eq!(a.link_name, b.link_name);
+        let gaps = a.positions.iter().zip(&b.positions).map(|(p, q)| (*p - *q).length());
+        let turns = a.rotations.iter().zip(&b.rotations).map(|(p, q)| p.angle_between(*q));
+        gaps.chain(turns).fold(0.0, f64::max)
+    };
+
+    let (rig, free) = clip_to("40");
+    let (same, _) = resolve_clip_collisions(&rig, &free, &CollisionResolveConfig::default());
+    for link in 0..3 {
+        assert!(far(&free, &same, link) < 1e-6, "{} moved with nothing in its way", rig.links[link].name);
+    }
+
+    let (rig, blocked) = clip_to("90");
+    let (safe, report) = resolve_clip_collisions(&rig, &blocked, &CollisionResolveConfig::default());
+    assert!(report.min_clearance_before_m < 0.0 && report.min_clearance_after_m > 0.0, "{report:?}");
+    assert_eq!((safe.events.len(), safe.joint_tracks.len(), safe.packed_clips.len()), (1, blocked.joint_tracks.len(), 1));
+    for (was, now) in [(&blocked, &safe), (&blocked.packed_clips[0], &safe.packed_clips[0])] {
+        for link in [rig.link_id("base").unwrap().0, rig.link_id("post").unwrap().0] {
+            assert!(far(was, now, link) < 1e-6, "{} lost its movement", rig.links[link].name);
+        }
+        assert!(far(was, now, rig.link_id("arm").unwrap().0) > 0.1, "the arm still goes through the post");
+    }
+}
 
 #[test]
 fn gjk_epa_exact_separation_and_penetration_oracle() {

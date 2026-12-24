@@ -19,8 +19,7 @@
 //!      Jacobian projection + Rotational Conservative Advancement (RCA) swept interval bisection
 //!      so fast motion cannot tunnel through thin geometry.
 
-use crate::fk::evaluate_fk_chain;
-use bonedry_core::{Aabb, Clip, JointKind, LinkId, LinkTrack, RigGraph, Transform, TriMesh, Vec3};
+use bonedry_core::{Aabb, Clip, JointId, JointKind, LinkId, LinkTrack, Quat, RigGraph, Transform, TriMesh, Vec3};
 use std::f64::consts::PI;
 
 /// Maximum vertices retained per compiled convex hull proxy (keeps GJK support in L1 cache).
@@ -1051,15 +1050,51 @@ pub struct CollisionResolveReport {
     pub min_clearance_after_m: f64,
 }
 
+/// `base`, one frame's poses, with each hinge and slider moved from its own value there to its value in `q`.
+/// Movement no such joint holds, such as travel or a ball joint's turn, stays as it was.
+fn move_joints(rig: &RigGraph, tree: &[JointId], base: &[Transform], own: &[f64], q: &[f64]) -> Vec<Transform> {
+    let mut poses = base.to_vec();
+    let mut moved = vec![false; poses.len()];
+    // Parents come first in `tree`.
+    for &jid in tree {
+        let (j, by) = (&rig.joints[jid.0], q[jid.0] - own[jid.0]);
+        let (p, c) = (j.parent.0, j.child.0);
+        if !moved[p] && by == 0.0 {
+            continue;
+        }
+        moved[c] = true;
+        let parent = poses[p];
+        let mut child = parent.compose(&base[p].inverse_rigid().compose(&base[c]));
+        let axis = parent.transform_dir(j.axis_parent).normalize_or_zero();
+        if matches!(j.kind, JointKind::Slider { .. }) {
+            child.pos += axis * by;
+        } else if by != 0.0 {
+            let (turn, anchor) = (Quat::from_axis_angle(axis, by), parent.transform_point(j.anchor_parent));
+            child.pos = anchor + turn.rotate_vec3(child.pos - anchor);
+            child.rot = turn.mul(child.rot).normalize();
+        }
+        child.scale = base[c].scale;
+        poses[c] = child;
+    }
+    poses
+}
+
 /// Actively eliminate self-collisions and geometry penetrations along **any** BoneDry `Clip`
 /// by extracting spanning-tree joint coordinates `q(t)`, projecting colliding frames out of
 /// penetration via exact analytical FK Jacobian + GJK/EPA contact normals, and running
-/// swept-interval bisection so fast frames cannot tunnel through thin obstacles.
+/// swept-interval bisection so fast frames cannot tunnel through thin obstacles. Only joint values change;
+/// the rest of the clip is kept, and each packed clip is treated the same way. The report is the first clip's.
 pub fn resolve_clip_collisions(
     rig: &RigGraph,
     clip: &Clip,
     cfg: &CollisionResolveConfig,
 ) -> (Clip, CollisionResolveReport) {
+    let (mut out, report) = resolve_one_clip(rig, clip, cfg);
+    out.packed_clips = clip.packed_clips.iter().map(|c| resolve_clip_collisions(rig, c, cfg).0).collect();
+    (out, report)
+}
+
+fn resolve_one_clip(rig: &RigGraph, clip: &Clip, cfg: &CollisionResolveConfig) -> (Clip, CollisionResolveReport) {
     let n_frames = clip.times.len();
     let mut report = CollisionResolveReport {
         min_clearance_before_m: f64::INFINITY,
@@ -1110,7 +1145,8 @@ pub fn resolve_clip_collisions(
     }
 
     // Extract per-frame joint vector `q_frames[fi][joint_idx]`
-    let mut q_frames: Vec<Vec<f64>> = Vec::with_capacity(n_frames);
+    let mut own: Vec<Vec<f64>> = Vec::with_capacity(n_frames);
+    let mut base: Vec<Vec<Transform>> = Vec::with_capacity(n_frames);
     let mut prev_q = vec![0.0f64; rig.joints.len()];
     for fi in 0..n_frames {
         let poses = clip.sample_all_links(rig, clip.times[fi]);
@@ -1123,12 +1159,12 @@ pub fn resolve_clip_collisions(
         }
 
         let mut q = vec![0.0f64; rig.joints.len()];
-        for &(jid, is_slider, range) in &dof_joints {
+        for &(jid, is_slider, _) in &dof_joints {
             let j = &rig.joints[jid];
             let p_tf = poses[j.parent.0];
             let c_tf = poses[j.child.0];
             let axis_w = p_tf.transform_dir(j.axis_parent).normalize_or_zero();
-            let raw = if is_slider {
+            q[jid] = if is_slider {
                 let ap = p_tf.transform_point(j.anchor_parent);
                 let ac = c_tf.transform_point(j.anchor_child);
                 (ac - ap).dot(axis_w)
@@ -1146,25 +1182,25 @@ pub fn resolve_clip_collisions(
                 }
                 ang
             };
-            q[jid] = if let Some((lo, hi)) = range {
-                raw.clamp(lo, hi)
-            } else {
-                raw
-            };
         }
         prev_q = q.clone();
-        q_frames.push(q);
+        own.push(q);
+        base.push(poses);
     }
+    let mut q_frames = own.clone();
+    // Within the joint's range, or no further out of it than the clip already is.
+    let within = |range: Option<(f64, f64)>, own: f64, q: f64| range.map_or(q, |(lo, hi)| q.clamp(lo.min(own), hi.max(own)));
 
     // Helper: compute exact analytical Jacobian d(p_b - p_a)·n / dq_d for contact `c`
-    let project_pose_collision_free = |q: &mut [f64],
+    let project_pose_collision_free = |fi: usize,
+                                       q: &mut [f64],
                                        q_safe_fallback: Option<&[f64]>,
                                        scratch: &mut CollisionScratch,
                                        contacts_resolved: &mut usize|
      -> bool {
         let mut modified = false;
         for _it in 0..cfg.max_iters_per_frame {
-            let poses = evaluate_fk_chain(rig, q);
+            let poses = move_joints(rig, &tree_joints, &base[fi], &own[fi], q);
             colliders.detect_contacts_into(&poses, cfg.margin, scratch);
             if scratch.contacts.is_empty() {
                 return modified;
@@ -1231,10 +1267,7 @@ pub fn resolve_clip_collisions(
                 let clamp_step = if is_slider { 0.04 } else { 0.22 };
                 let step = dq_acc[jid].clamp(-clamp_step, clamp_step);
                 max_step = max_step.max(step.abs());
-                q[jid] += step;
-                if let Some((lo, hi)) = range {
-                    q[jid] = q[jid].clamp(lo, hi);
-                }
+                q[jid] = within(range, own[fi][jid], q[jid] + step);
             }
             if max_step < 1e-7 {
                 break;
@@ -1244,7 +1277,7 @@ pub fn resolve_clip_collisions(
         // If gradient projection stalled (e.g. trapped against joint limit or dead-center head-on),
         // bisect safely back toward `q_safe_fallback` (previous collision-free frame!).
         if let Some(q_prev) = q_safe_fallback {
-            let poses_cur = evaluate_fk_chain(rig, q);
+            let poses_cur = move_joints(rig, &tree_joints, &base[fi], &own[fi], q);
             colliders.detect_contacts_into(&poses_cur, cfg.margin * 0.85, scratch);
             if !scratch.contacts.is_empty() {
                 let q_bad = q.to_vec();
@@ -1256,7 +1289,7 @@ pub fn resolve_clip_collisions(
                     for k in 0..q.len() {
                         q_test[k] = q_prev[k] + mid * (q_bad[k] - q_prev[k]);
                     }
-                    let poses_m = evaluate_fk_chain(rig, &q_test);
+                    let poses_m = move_joints(rig, &tree_joints, &base[fi], &own[fi], &q_test);
                     colliders.detect_contacts_into(&poses_m, cfg.margin, scratch);
                     if scratch.contacts.is_empty() {
                         lo = mid;
@@ -1277,6 +1310,7 @@ pub fn resolve_clip_collisions(
     for fi in 0..n_frames {
         let prev_safe = if fi > 0 { Some(q_frames[fi - 1].clone()) } else { None };
         let mod_f = project_pose_collision_free(
+            fi,
             &mut q_frames[fi],
             prev_safe.as_deref(),
             &mut scratch,
@@ -1301,13 +1335,23 @@ pub fn resolve_clip_collisions(
                 max_dq = max_dq.max(if is_slider { d * 4.0 } else { d });
             }
             let n_sub = ((max_dq / 0.08).ceil() as usize).clamp(2, 12);
+            // The clip's own poses and joint values between the two frames.
+            let between: Vec<(Vec<Transform>, Vec<f64>)> = (1..=n_sub)
+                .map(|s| {
+                    let frac = s as f64 / n_sub as f64;
+                    let t = clip.times[fi] + frac * (clip.times[fi + 1] - clip.times[fi]);
+                    let values = own[fi].iter().zip(&own[fi + 1]).map(|(a, b)| a + frac * (b - a)).collect();
+                    (clip.sample_all_links(rig, t), values)
+                })
+                .collect();
             let mut interval_hit = false;
             for s in 1..n_sub {
                 let frac = s as f64 / n_sub as f64;
                 for k in 0..q0.len() {
                     q_mid[k] = q0[k] + frac * (q1[k] - q0[k]);
                 }
-                let poses_m = evaluate_fk_chain(rig, &q_mid);
+                let (at, own) = &between[s - 1];
+                let poses_m = move_joints(rig, &tree_joints, at, own, &q_mid);
                 colliders.detect_contacts_into(&poses_m, cfg.margin * 0.5, &mut scratch);
                 if !scratch.contacts.is_empty() {
                     interval_hit = true;
@@ -1326,7 +1370,8 @@ pub fn resolve_clip_collisions(
                         for k in 0..q0.len() {
                             q_mid[k] = q0[k] + frac * (q1[k] - q0[k]);
                         }
-                        let poses_m = evaluate_fk_chain(rig, &q_mid);
+                        let (at, own) = &between[s - 1];
+                        let poses_m = move_joints(rig, &tree_joints, at, own, &q_mid);
                         colliders.detect_contacts_into(&poses_m, cfg.margin * 0.75, &mut scratch);
                         if !scratch.contacts.is_empty() {
                             ok = false;
@@ -1355,18 +1400,14 @@ pub fn resolve_clip_collisions(
         }
         let prev_copy = q_frames.clone();
         for fi in 1..(n_frames - 1) {
-            let mut cand = prev_copy[fi].clone();
+            // Only the correction is smoothed, so frames far from a collision stay as they are.
+            let push = |k: usize, jid: usize| prev_copy[k][jid] - own[k][jid];
+            let mut cand = own[fi].clone();
             for &(jid, _, range) in &dof_joints {
-                let v = 0.25 * prev_copy[fi - 1][jid]
-                    + 0.50 * prev_copy[fi][jid]
-                    + 0.25 * prev_copy[fi + 1][jid];
-                cand[jid] = if let Some((lo, hi)) = range {
-                    v.clamp(lo, hi)
-                } else {
-                    v
-                };
+                let v = 0.25 * push(fi - 1, jid) + 0.50 * push(fi, jid) + 0.25 * push(fi + 1, jid);
+                cand[jid] = within(range, own[fi][jid], own[fi][jid] + v);
             }
-            let poses_c = evaluate_fk_chain(rig, &cand);
+            let poses_c = move_joints(rig, &tree_joints, &base[fi], &own[fi], &cand);
             colliders.detect_contacts_into(&poses_c, cfg.margin * 0.9, &mut scratch);
             if scratch.contacts.is_empty() {
                 q_frames[fi] = cand;
@@ -1374,10 +1415,18 @@ pub fn resolve_clip_collisions(
         }
     }
 
-    // Reconstruct exact FK Clip + measure final clearance
-    let mut out = Clip::new(clip.name.clone(), clip.duration, clip.fps, clip.looped);
-    out.times = clip.times.clone();
-    out.tags = clip.tags.clone();
+    // Write the new poses into the clip + measure final clearance
+    let mut out = clip.clone();
+    for jt in &mut out.joint_tracks {
+        for (k, v) in jt.values.iter_mut().enumerate().take(n_frames) {
+            *v += q_frames[k][jt.joint_id.0] - own[k][jt.joint_id.0];
+        }
+    }
+    if report.frames_modified > 0 {
+        // They hung from the old poses; the engine simulates them again.
+        out.cloth_tracks.clear();
+        out.groom_tracks.clear();
+    }
     let mut tracks: Vec<LinkTrack> = rig
         .links
         .iter()
@@ -1390,8 +1439,8 @@ pub fn resolve_clip_collisions(
         })
         .collect();
 
-    for q in &q_frames {
-        let poses = evaluate_fk_chain(rig, q);
+    for (fi, q) in q_frames.iter().enumerate() {
+        let poses = move_joints(rig, &tree_joints, &base[fi], &own[fi], q);
         colliders.detect_contacts_into(&poses, cfg.margin + 0.05, &mut scratch);
         for c in &scratch.contacts {
             if c.signed_dist < report.min_clearance_after_m {
