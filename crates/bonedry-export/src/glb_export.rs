@@ -489,7 +489,7 @@ pub fn export_glb_bytes(rig: &RigGraph, clip: Option<&Clip>) -> Result<Vec<u8>, 
     }
 
     // Export 3D XPBD cloth garments as double-sided glTF meshes with morph-target vertex animation
-    let mut cloth_morph_tracks: Vec<(usize, usize, Vec<f32>)> = Vec::new(); // (node_idx, n_targets, weights_flat)
+    let mut cloth_morphs: Vec<(usize, usize, Vec<(usize, usize)>)> = Vec::new(); // (node, targets, each clip's shapes)
     for cloth in &rig.cloths {
         let rest_mesh = bonedry_core::TriMesh::new(
             cloth.name.clone(),
@@ -519,45 +519,27 @@ pub fn export_glb_bytes(rig: &RigGraph, clip: Option<&Clip>) -> Result<Vec<u8>, 
             "material": mat_idx
         });
 
-        let mut default_weights: Vec<f32> = Vec::new();
-        let mut morph_weights_anim: Option<(usize, Vec<f32>)> = None;
-        if let Some(c) = clip {
-            if let Some(ct) = c.cloth_tracks.iter().find(|t| t.garment_name == cloth.name) {
-                let nf = ct.frames.len();
-                if nf >= 2 {
-                    let k_targets = nf.min(8);
-                    let mut target_frame_idx = Vec::with_capacity(k_targets);
-                    for k in 0..k_targets {
-                        target_frame_idx.push((k * (nf - 1)) / (k_targets - 1));
-                    }
-                    let mut targets_json = Vec::with_capacity(k_targets);
-                    for &tfi in &target_frame_idx {
-                        let deltas: Vec<[f32; 3]> = ct.frames[tfi]
-                            .iter()
-                            .zip(cloth.rest_positions.iter())
-                            .map(|(&p, &p0)| z_up_to_gltf_vec3(p - p0).to_f32_array())
-                            .collect();
-                        let d_acc = bin.push_vec3_f32(&deltas, Some(34962), true);
-                        targets_json.push(json!({ "POSITION": d_acc }));
-                    }
-                    prim["targets"] = Value::Array(targets_json);
-                    default_weights = vec![0.0f32; k_targets];
-                    default_weights[0] = 1.0;
-
-                    // Piecewise-linear morph weights per clip frame
-                    let mut w_flat = Vec::with_capacity(nf * k_targets);
-                    for fi in 0..nf {
-                        let mut row = vec![0.0f32; k_targets];
-                        let s = (fi as f64) * ((k_targets - 1) as f64) / ((nf - 1) as f64);
-                        let i0 = (s.floor() as usize).min(k_targets - 2);
-                        let frac = (s - (i0 as f64)).clamp(0.0, 1.0) as f32;
-                        row[i0] = 1.0 - frac;
-                        row[i0 + 1] = frac;
-                        w_flat.extend_from_slice(&row);
-                    }
-                    morph_weights_anim = Some((k_targets, w_flat));
-                }
+        // Each clip has its own shapes: up to 8 frames, spread over the clip.
+        let mut targets_json = Vec::new();
+        let mut shapes = Vec::new(); // (first target, how many) by clip
+        for c in clip.map(Clip::all_clips).unwrap_or_default() {
+            let track = c.cloth_tracks.iter().find(|t| t.garment_name == cloth.name);
+            let frames = track.map_or(&[][..], |t| &t.frames);
+            let count = if frames.len() < 2 { 0 } else { frames.len().min(8) };
+            shapes.push((targets_json.len(), count));
+            for k in 0..count {
+                let deltas: Vec<[f32; 3]> = frames[(k * (frames.len() - 1)) / (count - 1)]
+                    .iter()
+                    .zip(cloth.rest_positions.iter())
+                    .map(|(&p, &p0)| z_up_to_gltf_vec3(p - p0).to_f32_array())
+                    .collect();
+                targets_json.push(json!({ "POSITION": bin.push_vec3_f32(&deltas, Some(34962), true) }));
             }
+        }
+        let mut default_weights = vec![0.0f32; targets_json.len()];
+        if let Some(first) = default_weights.first_mut() {
+            *first = 1.0;
+            prim["targets"] = Value::Array(targets_json);
         }
 
         let mesh_idx = meshes.len();
@@ -576,9 +558,7 @@ pub fn export_glb_bytes(rig: &RigGraph, clip: Option<&Clip>) -> Result<Vec<u8>, 
             "mesh": mesh_idx
         }));
         root_children.push(c_node_idx);
-        if let Some((k_targets, w_flat)) = morph_weights_anim {
-            cloth_morph_tracks.push((c_node_idx, k_targets, w_flat));
-        }
+        cloth_morphs.push((c_node_idx, default_weights.len(), shapes));
     }
 
     // Export named attachment sockets (`SOCKET_<name>`) parented to their owning link node
@@ -719,20 +699,24 @@ pub fn export_glb_bytes(rig: &RigGraph, clip: Option<&Clip>) -> Result<Vec<u8>, 
                 }));
             }
 
-            if clip_idx == 0 {
-                for (c_node_idx, _k_targets, w_flat) in &cloth_morph_tracks {
-                    let w_acc = bin.push_f32_scalars(w_flat, false);
-                    let s_w = samplers.len();
-                    samplers.push(json!({
-                        "input": time_acc,
-                        "interpolation": "LINEAR",
-                        "output": w_acc
-                    }));
-                    channels.push(json!({
-                        "sampler": s_w,
-                        "target": { "node": *c_node_idx, "path": "weights" }
-                    }));
+            for (node, targets, shapes) in &cloth_morphs {
+                let (first, count) = shapes[clip_idx];
+                if count == 0 {
+                    continue;
                 }
+                // Each frame lies between two of the clip's shapes.
+                let mut w_flat = vec![0.0f32; nf * targets];
+                for (fi, row) in w_flat.chunks_mut(*targets).enumerate() {
+                    let s = fi as f64 * (count - 1) as f64 / (nf - 1) as f64;
+                    let i0 = (s.floor() as usize).min(count - 2);
+                    let frac = (s - i0 as f64).clamp(0.0, 1.0) as f32;
+                    row[first + i0] = 1.0 - frac;
+                    row[first + i0 + 1] = frac;
+                }
+                let w_acc = bin.push_f32_scalars(&w_flat, false);
+                let s_w = samplers.len();
+                samplers.push(json!({ "input": time_acc, "interpolation": "LINEAR", "output": w_acc }));
+                channels.push(json!({ "sampler": s_w, "target": { "node": node, "path": "weights" } }));
             }
 
             // Drive the face shapes face() generated: one weights track, shared by every mesh with them.

@@ -5,7 +5,7 @@ use crate::d2::procedural::{init_link_tracks_2d, push_frame_poses_2d};
 use crate::gamedev::{layer_events, other_side, RUN_STANCE};
 use bonedry_core::d2::angle_diff;
 use bonedry_core::{
-    AnimEvent, Clip2D, HitboxKind, HitboxWindow2D, LinkId, Rig2D, RootMotionMode, Rot2,
+    AnimEvent, Clip2D, HitboxKind, HitboxWindow2D, Joint2D, LinkId, Rig2D, RootMotionMode, Rot2,
     SmearArc2D, Transform2D, Vec2,
 };
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -369,14 +369,48 @@ pub fn mirror_clip_2d(rig: &Rig2D, clip: &Clip2D, name: impl Into<String>) -> Cl
             let src = &clip.link_tracks[si];
             tr.positions = src.positions.iter().map(|&p| Vec2::new(-p.x, p.y)).collect();
             tr.angles = src.angles.iter().map(|&a| PI - a).collect();
-            tr.scales = src.scales.clone();
-            tr.shears = src.shears.iter().map(|&s| Vec2::new(-s.x, s.y)).collect();
+            // Turned over, so that art facing one way faces the other and stays upright.
+            tr.scales = src.scales.iter().map(|&s| Vec2::new(s.x, -s.y)).collect();
+            tr.shears = src.shears.iter().map(|&s| -s).collect();
         }
     }
     // Events named for a side trade sides too, as in the 3D mirror.
     for ev in &mut out.events {
         ev.name = other_side(&ev.name);
     }
+    out.declared_speed_mps = clip.declared_speed_mps.map(|v| -v);
+    let twin = |l: LinkId| rig.links.get(l.0).and_then(|link| rig.link_id(&other_side(&link.name))).unwrap_or(l);
+    // A place on a bone stays where it is on the bone, as the bone itself is turned over.
+    for hit in &mut out.hitboxes {
+        hit.name = other_side(&hit.name);
+        hit.bone = twin(hit.bone);
+    }
+    for arc in &mut out.smear_arcs {
+        arc.name = other_side(&arc.name);
+        arc.bone = twin(arc.bone);
+    }
+    for swap in &mut out.slot_swaps {
+        swap.slot = other_side(&swap.slot);
+        swap.attachment = other_side(&swap.attachment);
+    }
+    // The joint on the other side that holds the other bone of the pair.
+    let twin_joint = |j: &Joint2D| {
+        let pair = (twin(j.parent), twin(j.child));
+        if pair == (j.parent, j.child) { j.id } else { rig.joints.iter().find(|k| (k.parent, k.child) == pair).map_or(j.id, |k| k.id) }
+    };
+    for tr in &mut out.joint_tracks {
+        let src_id = rig.joints.get(tr.joint_id.0).map(twin_joint);
+        if let Some(src) = clip.joint_tracks.iter().find(|t| Some(t.joint_id) == src_id) {
+            tr.values = src.values.clone();
+        }
+    }
+    for (name, _) in &mut out.peak_joint_torques {
+        if let Some(joint) = rig.joints.iter().find(|j| j.name == *name) {
+            *name = rig.joints[twin_joint(joint).0].name.clone();
+        }
+    }
+    // Garments hang from the new poses; the engine simulates them again.
+    out.cloth_tracks.clear();
     out
 }
 
@@ -456,6 +490,8 @@ pub fn apply_additive_layer_2d(
     }
 
     out.link_tracks = new_tracks;
+    // Garments hang from the new poses; the engine simulates them again.
+    out.cloth_tracks.clear();
     let mut over = overlay.clone();
     let stretch = out.duration / overlay.duration.max(1e-9);
     over.move_marks(&|t| t * stretch);

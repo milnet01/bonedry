@@ -11,7 +11,7 @@ use bonedry_core::{
     Axis, Clip, Clip2D, DeformMode, DrawOrderEvent2D, EqualityConstraint, EqualityConstraint2D,
     EquippedProp3D, ExportArtifact, ExportContext, FaceMarks, JointKind, Link, LinkId, LinkTrack, LintReport,
     PistonSpec, Quat, Rig2D, RigGraph, SceneDomain, SkinBinding, Socket3D, TendonSpec, Transform,
-    TriMesh, TxStore, Vec3,
+    TriMesh, TxStore, Vec2, Vec3,
 };
 use bonedry_export::{
     import_bvh_str, import_glb_animated_bytes, import_glb_bytes, AddonRegistry, BvhImportOptions,
@@ -28,12 +28,13 @@ use bonedry_motion::{
 };
 use bonedry_render::{render_balance_telemetry_sheet_png, render_rig_telemetry_sheet_png};
 use bonedry_solve::{
-    resolve_clip_collisions, simulate_cloth_3d, simulate_grooms_3d, ClothSim3DConfig,
+    resolve_clip_collisions, simulate_cloth_3d, simulate_grooms_3d,
     CollisionResolveConfig, SdlsConfig, XpbdConfig,
 };
 use serde::Serialize;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
+use std::hash::{DefaultHasher, Hash, Hasher};
 #[cfg(not(target_arch = "wasm32"))]
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -341,7 +342,7 @@ impl BoneDryEngine {
                         &mut last_tel,
                         base_dir,
                     )?;
-                    let val = self.finalize_val(val);
+                    let val = self.finish_val(val);
                     self.commit_val(name, &val, units_scale, ppu_2d);
                     env.insert(name.clone(), val);
                 }
@@ -356,7 +357,7 @@ impl BoneDryEngine {
                         &mut last_tel,
                         base_dir,
                     )?;
-                    let val = self.finalize_val(val);
+                    let val = self.finish_val(val);
                     self.commit_val("_last", &val, units_scale, ppu_2d);
                 }
             }
@@ -508,6 +509,15 @@ impl BoneDryEngine {
     }
 
 
+    /// `finalize_val`, then the garments and hair, which hang from the last poses.
+    pub(crate) fn finish_val(&self, val: RuntimeVal) -> RuntimeVal {
+        let mut val = self.finalize_val(val);
+        if let RuntimeVal::ClipBuilder { rig, clip: Some(c), .. } = &mut val {
+            hang_cloth(rig, c);
+        }
+        val
+    }
+
     pub(crate) fn finalize_val(&self, val: RuntimeVal) -> RuntimeVal {
         match val {
             RuntimeVal::ClipBuilder {
@@ -537,7 +547,6 @@ impl BoneDryEngine {
                 };
                 if let Some(ref mut c) = final_clip {
                     spread_twist(&rig, c);
-                    hang_cloth(&rig, c);
                 }
                 RuntimeVal::ClipBuilder {
                     rig,
@@ -655,6 +664,7 @@ impl BoneDryEngine {
                     .ok_or_else(|| format!("undefined variable '{}'", stage.name))?;
                 continue;
             }
+            let marks = soft_marks(&cur);
             cur = self.eval_call(
                 stage,
                 cur,
@@ -667,6 +677,7 @@ impl BoneDryEngine {
                 base_dir,
             )?;
             check_cloth(&cur)?;
+            drop_left_behind(&marks, &mut cur);
         }
         Ok(cur)
     }
@@ -2845,13 +2856,79 @@ fn check_cloth(val: &RuntimeVal) -> Result<(), String> {
     Err(format!("{points} cloth and hair points over {frames:.0} frames: the limit is {MAX_CLOTH_POINTS} in all"))
 }
 
-/// Simulate the garments and hair of a clip, and of the clips packed in it, that have no movement yet.
-fn hang_cloth(rig: &RigGraph, clip: &mut Clip) {
-    if !rig.cloths.is_empty() && clip.cloth_tracks.is_empty() {
-        simulate_cloth_3d(rig, clip, &ClothSim3DConfig::default());
+/// One number for a list of numbers, to see whether a stage changed it.
+fn mark(numbers: impl Iterator<Item = f64>) -> u64 {
+    let mut h = DefaultHasher::new();
+    numbers.for_each(|x| x.to_bits().hash(&mut h));
+    h.finish()
+}
+
+/// For each clip of a value, a mark of its poses, its garments and its hair; none when nothing hangs from it yet.
+fn soft_marks(val: &RuntimeVal) -> Vec<[u64; 3]> {
+    match val {
+        RuntimeVal::ClipBuilder { clip: Some(c), .. } if !(c.cloth_tracks.is_empty() && c.groom_tracks.is_empty()) => {
+            let flat = |v: &Vec3| [v.x, v.y, v.z];
+            let marks = |c: &Clip| {
+                let poses = c.link_tracks.iter().flat_map(|t| {
+                    let turns = t.rotations.iter().flat_map(|q| [q.x, q.y, q.z, q.w]);
+                    t.positions.iter().chain(&t.scales).flat_map(flat).chain(turns)
+                });
+                let cape = c.cloth_tracks.iter().flat_map(|t| &t.frames).flatten().flat_map(flat);
+                let hair = c.groom_tracks.iter().flat_map(|t| &t.frames).flatten().flat_map(flat);
+                [mark(c.times.iter().copied().chain(poses)), mark(cape), mark(hair)]
+            };
+            c.all_clips().into_iter().map(marks).collect()
+        }
+        RuntimeVal::ClipBuilder2D { clip: Some(c), .. } if !c.cloth_tracks.is_empty() => {
+            let flat = |v: &Vec2| [v.x, v.y];
+            let marks = |c: &Clip2D| {
+                let poses = c.link_tracks.iter().flat_map(|t| {
+                    t.positions.iter().chain(&t.scales).chain(&t.shears).flat_map(flat).chain(t.angles.iter().copied())
+                });
+                let cape = c.cloth_tracks.iter().flat_map(|t| &t.frames).flatten().flat_map(flat);
+                [mark(c.times.iter().copied().chain(poses)), mark(cape), 0]
+            };
+            c.all_clips().into_iter().map(marks).collect()
+        }
+        _ => Vec::new(),
     }
-    if !rig.grooms.is_empty() && clip.groom_tracks.is_empty() {
-        clip.groom_tracks = simulate_grooms_3d(rig, clip, &ClothSim3DConfig::default());
+}
+
+/// Drop the garments and hair that a stage left where they were while it moved the body (BONEDRY-0054). `before` is
+/// what `soft_marks` gave for its input; what the stage moved itself, as root_motion() does, stays.
+fn drop_left_behind(before: &[[u64; 3]], val: &mut RuntimeVal) {
+    if before.is_empty() {
+        return;
+    }
+    let now = soft_marks(val);
+    let left: Vec<[bool; 2]> = before.iter().zip(&now).map(|(a, b)| [1, 2].map(|k| a[0] != b[0] && a[k] == b[k])).collect();
+    match val {
+        RuntimeVal::ClipBuilder { clip: Some(c), .. } => {
+            let drop = |c: &mut Clip, [cape, hair]: [bool; 2]| {
+                if cape { c.cloth_tracks.clear() }
+                if hair { c.groom_tracks.clear() }
+            };
+            left.first().into_iter().for_each(|&l| drop(c, l));
+            c.packed_clips.iter_mut().zip(left.iter().skip(1)).for_each(|(c, &l)| drop(c, l));
+        }
+        RuntimeVal::ClipBuilder2D { clip: Some(c), .. } => {
+            if left.first().is_some_and(|l| l[0]) {
+                c.cloth_tracks.clear();
+            }
+            c.packed_clips.iter_mut().zip(left.iter().skip(1)).filter(|(_, l)| l[0]).for_each(|(c, _)| c.cloth_tracks.clear());
+        }
+        _ => {}
+    }
+}
+
+/// Simulate the garments and hair of a clip, and of the clips packed in it, that have no movement yet.
+pub(crate) fn hang_cloth(rig: &RigGraph, clip: &mut Clip) {
+    let cfg = clip.cloth_sim.clone().unwrap_or_default();
+    if clip.cloth_tracks.len() < rig.cloths.len() {
+        simulate_cloth_3d(rig, clip, &cfg);
+    }
+    if clip.groom_tracks.len() < rig.grooms.len() {
+        clip.groom_tracks = simulate_grooms_3d(rig, clip, &cfg);
     }
     clip.packed_clips.iter_mut().for_each(|c| hang_cloth(rig, c));
 }

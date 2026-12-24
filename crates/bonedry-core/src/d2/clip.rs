@@ -1,4 +1,4 @@
-use crate::d2::cloth::ClothTrack2D;
+use crate::d2::cloth::{ClothSim2DConfig, ClothTrack2D};
 use crate::d2::math::{Aabb2, Rot2, Transform2D, Vec2};
 use crate::d2::rig::Rig2D;
 use crate::gamedev::{
@@ -53,6 +53,9 @@ pub struct Clip2D {
     pub joint_tracks: Vec<JointTrack2D>,
     #[serde(default)]
     pub cloth_tracks: Vec<ClothTrack2D>,
+    /// How `cloth_sim()` moves the garments; the default settings when absent.
+    #[serde(skip)]
+    pub cloth_sim: Option<ClothSim2DConfig>,
     pub draw_order_events: Vec<DrawOrderEvent2D>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub events: Vec<AnimEvent>,
@@ -98,6 +101,7 @@ impl Clip2D {
             link_tracks: Vec::new(),
             joint_tracks: Vec::new(),
             cloth_tracks: Vec::new(),
+            cloth_sim: None,
             draw_order_events: Vec::new(),
             events: Vec::new(),
             hitboxes: Vec::new(),

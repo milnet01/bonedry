@@ -1,4 +1,4 @@
-use crate::cloth::{ClothTrack3D, GroomTrack3D};
+use crate::cloth::{ClothSim3DConfig, ClothTrack3D, GroomTrack3D};
 use crate::gamedev::{
     AnimEvent, ClipTag, FacialTrack, HitboxWindow3D, RootMotionMode, SmearArc3D, StateMachineSpec,
     CLIP_TAG_NAMES,
@@ -44,6 +44,9 @@ pub struct Clip {
     /// Sampled per-frame guide-interpolated 3D groom curve CVs (`UsdGeomBasisCurves`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub groom_tracks: Vec<GroomTrack3D>,
+    /// How `cloth_sim()` moves the garments and hair; the default settings when absent.
+    #[serde(skip)]
+    pub cloth_sim: Option<ClothSim3DConfig>,
     /// True when intentional stepped ("on-2s"/"on-3s") or hitstop holds were applied.
     #[serde(default)]
     pub is_stylized_stepped: bool,
@@ -98,6 +101,7 @@ impl Clip {
             joint_tracks: Vec::new(),
             cloth_tracks: Vec::new(),
             groom_tracks: Vec::new(),
+            cloth_sim: None,
             is_stylized_stepped: false,
             shutter: None,
             events: Vec::new(),
@@ -156,13 +160,17 @@ impl Clip {
                 *r = by.rot.mul(*r);
             }
         }
-        let cloth = self.cloth_tracks.iter_mut().map(|t| &mut t.frames);
-        for p in cloth.chain(self.groom_tracks.iter_mut().map(|t| &mut t.frames)).flatten().flatten() {
+        for p in self.soft_frames_mut().flatten().flatten() {
             *p = by.transform_point(*p);
         }
         for c in &mut self.packed_clips {
             c.turn(by);
         }
+    }
+
+    /// The points of each garment and each head of hair, frame by frame.
+    pub fn soft_frames_mut(&mut self) -> impl Iterator<Item = &mut Vec<Vec<Vec3>>> {
+        self.cloth_tracks.iter_mut().map(|t| &mut t.frames).chain(self.groom_tracks.iter_mut().map(|t| &mut t.frames))
     }
 
     pub fn num_frames(&self) -> usize {

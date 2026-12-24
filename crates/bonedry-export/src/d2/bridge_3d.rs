@@ -79,11 +79,10 @@ pub fn extrude_mesh2d_to_3d(mesh: &Mesh2D, depth: f64) -> TriMesh {
 #[must_use]
 pub fn tf2d_to_3d_xz(tf: &Transform2D, y_layer: f64) -> Transform {
     // 2D CCW rotation in (x, z) corresponds to rotation around -Y in right-handed Z-up!
-    Transform {
-        pos: Vec3::new(tf.pos.x, y_layer, tf.pos.y),
-        rot: Quat::from_axis_angle(-Vec3::Y, tf.rot.angle()),
-        scale: Vec3::new(tf.scale.x, 1.0, tf.scale.y),
-    }
+    let turn = Quat::from_axis_angle(-Vec3::Y, tf.rot.angle());
+    // A bone turned over in the picture is, in 3D, rolled half a turn about itself.
+    let (rot, sy) = if tf.scale.y < 0.0 { (turn.mul(Quat::from_axis_angle(Vec3::X, std::f64::consts::PI)), -tf.scale.y) } else { (turn, tf.scale.y) };
+    Transform { pos: Vec3::new(tf.pos.x, y_layer, tf.pos.y), rot, scale: Vec3::new(tf.scale.x, 1.0, sy) }
 }
 
 /// Lift any [`Rig2D`] into a 3D Z-up [`RigGraph`] on the XZ plane with extrusion thickness `depth`.
@@ -164,14 +163,16 @@ pub fn extrude_clip_2d_to_3d(rig_2d: &Rig2D, clip_2d: &Clip2D, depth: f64) -> Cl
         let mut scales = Vec::with_capacity(tr.scales.len());
         let mut prev_q: Option<Quat> = None;
         for i in 0..tr.positions.len() {
-            positions.push(Vec3::new(tr.positions[i].x, y_layer, tr.positions[i].y));
-            let mut q = Quat::from_axis_angle(-Vec3::Y, tr.angles[i]).normalize();
+            let flat = Transform2D { pos: tr.positions[i], rot: Rot2::from_angle(tr.angles[i]), scale: tr.scales[i], shear: Vec2::ZERO };
+            let pose = tf2d_to_3d_xz(&flat, y_layer);
+            positions.push(pose.pos);
+            let mut q = pose.rot.normalize();
             if let Some(pq) = prev_q {
                 q = q.align_hemisphere(pq);
             }
             prev_q = Some(q);
             rotations.push(q);
-            scales.push(Vec3::new(tr.scales[i].x, 1.0, tr.scales[i].y));
+            scales.push(pose.scale);
         }
         clip.link_tracks.push(LinkTrack {
             link_id: tr.link_id,

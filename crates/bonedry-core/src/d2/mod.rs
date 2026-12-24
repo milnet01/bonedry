@@ -9,7 +9,7 @@ pub mod svg_import;
 pub mod triangulate;
 
 pub use clip::{Clip2D, DrawOrderEvent2D, JointTrack2D, LinkTrack2D};
-pub use cloth::{ClothGarment2D, ClothPin2D, ClothTrack2D};
+pub use cloth::{ClothGarment2D, ClothPin2D, ClothSim2DConfig, ClothTrack2D};
 pub use math::{angle_diff, wrap_angle_pi, Aabb2, Mat2, Rot2, Transform2D, Vec2};
 pub use rig::{
     DeformMode2D, EqualityConstraint2D, IkConstraint2D, IkSolver2DKind, Joint2D, JointKind2D,

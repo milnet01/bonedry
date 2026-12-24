@@ -512,3 +512,34 @@ pub struct GroomTrack3D {
     pub cvs_per_strand: usize,
     pub frames: Vec<Vec<Vec3>>,
 }
+
+/// Simulation parameters for 3D XPBD cloth.
+#[derive(Debug, Clone)]
+pub struct ClothSim3DConfig {
+    pub gravity: Vec3,
+    /// Ambient world wind velocity in `m/s` (canonical Z-up).
+    pub wind: Vec3,
+    /// Peak harmonic gust amplitude in `m/s`.
+    pub gust_amp: f64,
+    /// Gust frequency in Hz.
+    pub gust_hz: f64,
+    pub substeps: usize,
+    pub iterations: usize,
+    pub collide_body: bool,
+    pub ground_z: Option<f64>,
+}
+
+impl Default for ClothSim3DConfig {
+    fn default() -> Self {
+        Self {
+            gravity: Vec3::new(0.0, 0.0, -9.81),
+            wind: Vec3::ZERO,
+            gust_amp: 0.45,
+            gust_hz: 1.0,
+            substeps: 8,
+            iterations: 6,
+            collide_body: true,
+            ground_z: Some(0.0),
+        }
+    }
+}

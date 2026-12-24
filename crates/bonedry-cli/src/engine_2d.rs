@@ -141,6 +141,15 @@ pub(crate) fn is_2d_call(
     )
 }
 
+/// Simulate the garments of a clip, and of the clips packed in it, that have no movement yet.
+pub(crate) fn hang_cloth_2d(rig: &Rig2D, clip: &mut Clip2D) {
+    if clip.cloth_tracks.len() < rig.cloths.len() {
+        let cfg = clip.cloth_sim.clone().unwrap_or_default();
+        simulate_cloth_2d(rig, clip, &cfg);
+    }
+    clip.packed_clips.iter_mut().for_each(|c| hang_cloth_2d(rig, c));
+}
+
 pub(crate) fn finalize_clip_builder_2d(val: RuntimeVal) -> RuntimeVal {
     match val {
         RuntimeVal::ClipBuilder2D {
@@ -190,9 +199,7 @@ pub(crate) fn finalize_clip_builder_2d(val: RuntimeVal) -> RuntimeVal {
                 {
                     apply_keyframes_2d(&rig, c, &keyframes, &draw_orders);
                 }
-                if !rig.cloths.is_empty() && c.cloth_tracks.is_empty() {
-                    simulate_cloth_2d(&rig, c, &ClothSim2DConfig::default());
-                }
+                hang_cloth_2d(&rig, c);
             }
             RuntimeVal::ClipBuilder2D {
                 rig,

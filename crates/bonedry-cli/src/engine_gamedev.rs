@@ -1,6 +1,6 @@
 //! 3D Cloth, Combat, Traversal, Quadruped, Ragdoll, Synced Duel, Facial, Retarget & State-Machine DSL Dispatch.
 
-use crate::engine::{count_kw, forward_kw, get_kw, get_pos_or_kw, rig_with_bones, BoneDryEngine, RuntimeVal, MAX_CLOTH_SIDE};
+use crate::engine::{count_kw, forward_kw, get_kw, get_pos_or_kw, hang_cloth, rig_with_bones, BoneDryEngine, RuntimeVal, MAX_CLOTH_SIDE};
 use bonedry_core::dsl::{CallExpr, Value};
 use bonedry_core::{
     AnimEvent, Clip, ClothGarment3D, ClothMaterial, GroomCurves3D, HitboxKind, HitboxWindow3D,
@@ -383,6 +383,7 @@ impl BoneDryEngine {
                     if !rig.grooms.is_empty() {
                         c.groom_tracks = simulate_grooms_3d(&rig, c, &cfg);
                     }
+                    c.cloth_sim = Some(cfg);
                 }
                 Ok(RuntimeVal::ClipBuilder {
                     rig,
@@ -672,6 +673,7 @@ impl BoneDryEngine {
                     Some(o) => return Err(format!("invalid root_motion mode '{o}'")),
                 };
                 if let Some(c) = clip {
+                    hang_cloth(rig, c);
                     apply_root_motion_3d(rig, c, mode);
                 }
                 Ok(val)
@@ -791,7 +793,7 @@ impl BoneDryEngine {
             }
 
             "pack_clips" => {
-                let finalized = self.finalize_val(input);
+                let finalized = self.finish_val(input);
                 let list_val = get_pos_or_kw(&call.args, 0, "clips")
                     .ok_or("pack_clips() requires a list of clips, e.g. pack_clips([idle, walk, run])")?
                     .as_list()?;
@@ -1393,6 +1395,7 @@ impl BoneDryEngine {
                     .transpose()?
                     .unwrap_or(true);
                 if let Some(c) = clip {
+                    hang_cloth(rig, c);
                     apply_stepped_3d(rig, c, target_fps, keep_root_smooth);
                 }
                 Ok(val)
@@ -1427,7 +1430,7 @@ impl BoneDryEngine {
 
             "hitstop" => {
                 let mut val = self.finalize_val(input);
-                let RuntimeVal::ClipBuilder { duration, clip, .. } = &mut val else {
+                let RuntimeVal::ClipBuilder { rig, duration, clip, .. } = &mut val else {
                     return Err("hitstop() must follow a 3D clip stage".into());
                 };
                 let at = get_pos_or_kw(&call.args, 0, "at")
@@ -1445,6 +1448,7 @@ impl BoneDryEngine {
                     .unwrap_or(0.015)
                     * *units_scale;
                 if let Some(c) = clip {
+                    hang_cloth(rig, c);
                     apply_hitstop_3d(c, at, frames, shake);
                 }
                 Ok(val)

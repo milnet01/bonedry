@@ -310,3 +310,32 @@ pub struct ClothTrack2D {
     pub garment_name: String,
     pub frames: Vec<Vec<Vec2>>,
 }
+
+/// Simulation parameters for 2D XPBD cloth.
+#[derive(Debug, Clone)]
+pub struct ClothSim2DConfig {
+    pub gravity: Vec2,
+    /// Ambient 2D wind velocity in `m/s` (canonical Y-up).
+    pub wind: Vec2,
+    /// Harmonic wind gust / billow amplitude in `m/s`.
+    pub gust_amp: f64,
+    /// Gust frequency in Hz.
+    pub gust_hz: f64,
+    pub substeps: usize,
+    pub iterations: usize,
+    pub collide_body: bool,
+}
+
+impl Default for ClothSim2DConfig {
+    fn default() -> Self {
+        Self {
+            gravity: Vec2::new(0.0, -9.81),
+            wind: Vec2::ZERO,
+            gust_amp: 0.65,
+            gust_hz: 1.0,
+            substeps: 8,
+            iterations: 6,
+            collide_body: true,
+        }
+    }
+}

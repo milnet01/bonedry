@@ -2,7 +2,7 @@
 
 use crate::engine::{count_kw, get_kw, get_pos_or_kw, BoneDryEngine, RuntimeVal, MAX_CLOTH_SIDE};
 use crate::engine_2d::{
-    ensure_clip_2d, expect_rig_2d, finalize_clip_builder_2d, parse_color_rgb, parse_str_list, rig_with_bones_2d,
+    ensure_clip_2d, expect_rig_2d, finalize_clip_builder_2d, hang_cloth_2d, parse_color_rgb, parse_str_list, rig_with_bones_2d,
 };
 use bonedry_bind::{
     build_chest_prop_2d, build_rope_2d, build_sign_prop_2d, build_weapon_prop_2d,
@@ -306,6 +306,7 @@ pub(crate) fn eval_gamedev_call_2d(
             }
             if let Some(ref mut c) = clip {
                 simulate_cloth_2d(&rig, c, &cfg);
+                c.cloth_sim = Some(cfg);
             }
             Ok(RuntimeVal::ClipBuilder2D {
                 rig,
@@ -874,6 +875,7 @@ pub(crate) fn eval_gamedev_call_2d(
                 Some(o) => return Err(format!("invalid root_motion mode '{o}'")),
             };
             if let Some(ref mut c) = clip {
+                hang_cloth_2d(&rig, c);
                 apply_root_motion_2d(&rig, c, mode);
             }
             Ok(RuntimeVal::ClipBuilder2D {
@@ -1818,6 +1820,7 @@ pub(crate) fn eval_gamedev_call_2d(
                 .transpose()?
                 .unwrap_or(true);
             if let Some(ref mut c) = clip {
+                hang_cloth_2d(&rig, c);
                 apply_stepped_2d(&rig, c, target_fps, keep_root_smooth);
             }
             Ok(RuntimeVal::ClipBuilder2D {
@@ -1868,6 +1871,7 @@ pub(crate) fn eval_gamedev_call_2d(
                 .unwrap_or(0.015)
                 * sc;
             if let Some(ref mut c) = clip {
+                hang_cloth_2d(&rig, c);
                 apply_hitstop_2d(c, at, frames, shake);
             }
             Ok(RuntimeVal::ClipBuilder2D {

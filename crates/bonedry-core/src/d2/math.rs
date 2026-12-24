@@ -488,14 +488,34 @@ impl Transform2D {
         self.rot.rotate(d)
     }
 
+    /// True when one axis is turned over, as in a mirrored figure.
+    #[inline]
+    #[must_use]
+    pub fn is_flipped(&self) -> bool {
+        self.scale.x * self.scale.y < 0.0
+    }
+
+    /// This bone as seen in a mirror that swaps left and right.
+    #[must_use]
+    pub fn mirrored(&self) -> Self {
+        Self {
+            pos: Vec2::new(-self.pos.x, self.pos.y),
+            rot: Rot2::from_angle(PI - self.rot.angle()),
+            scale: Vec2::new(self.scale.x, -self.scale.y),
+            shear: -self.shear,
+        }
+    }
+
     #[inline]
     #[must_use]
     pub fn compose(&self, child: &Self) -> Self {
+        // On a flipped parent, what turns left in its own space turns right in the world.
+        let (rot, shear) = if self.is_flipped() { (child.rot.inverse(), -child.shear) } else { (child.rot, child.shear) };
         Self {
             pos: self.transform_point(child.pos),
-            rot: self.rot.mul(child.rot).normalize(),
+            rot: self.rot.mul(rot).normalize(),
             scale: self.scale.comp_mul(child.scale),
-            shear: self.shear + child.shear,
+            shear: self.shear + shear,
         }
     }
 
@@ -511,16 +531,18 @@ impl Transform2D {
             let inv_pos = inv_rot.rotate(-self.pos).comp_mul(inv_scale);
             Self {
                 pos: inv_pos,
-                rot: inv_rot,
+                rot: if self.is_flipped() { self.rot } else { inv_rot },
                 scale: inv_scale,
                 shear: Vec2::ZERO,
             }
         } else if let Some(inv_m) = self.linear_mat2().inverse() {
             let inv_pos = inv_m.mul_vec2(-self.pos);
             let sx = inv_m.cols[0].length().max(1e-12);
-            let sy = inv_m.cols[1].length().max(1e-12);
+            // A flip is kept in the second axis.
+            let side = if self.is_flipped() { -1.0 } else { 1.0 };
+            let sy = side * inv_m.cols[1].length().max(1e-12);
             let ax = inv_m.cols[0].angle();
-            let ay = inv_m.cols[1].angle();
+            let ay = (inv_m.cols[1] * side).angle();
             let rot = Rot2::from_angle(ax);
             let shear_y = angle_diff(ax + 0.5 * PI, ay);
             Self {

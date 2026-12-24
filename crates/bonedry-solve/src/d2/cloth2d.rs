@@ -4,38 +4,10 @@
 //! preservation (preventing cloth fold-over/collapse in 2D), aerodynamic wind + travel slipstream
 //! + flutter, 2D character body collider projection, ground contact, and periodic loop warm-up.
 
-use bonedry_core::{Clip2D, ClothGarment2D, ClothTrack2D, Rig2D, Rot2, Shape2D, Transform2D, Vec2};
+pub use bonedry_core::ClothSim2DConfig;
+use bonedry_core::{Clip2D, ClothGarment2D, ClothTrack2D, Rig2D, RootMotionMode, Rot2, Shape2D, Transform2D, Vec2};
 use std::collections::HashMap;
 use std::f64::consts::PI;
-
-/// Simulation parameters for 2D XPBD cloth.
-#[derive(Debug, Clone)]
-pub struct ClothSim2DConfig {
-    pub gravity: Vec2,
-    /// Ambient 2D wind velocity in `m/s` (canonical Y-up).
-    pub wind: Vec2,
-    /// Harmonic wind gust / billow amplitude in `m/s`.
-    pub gust_amp: f64,
-    /// Gust frequency in Hz.
-    pub gust_hz: f64,
-    pub substeps: usize,
-    pub iterations: usize,
-    pub collide_body: bool,
-}
-
-impl Default for ClothSim2DConfig {
-    fn default() -> Self {
-        Self {
-            gravity: Vec2::new(0.0, -9.81),
-            wind: Vec2::ZERO,
-            gust_amp: 0.65,
-            gust_hz: 1.0,
-            substeps: 8,
-            iterations: 6,
-            collide_body: true,
-        }
-    }
-}
 
 #[derive(Debug, Clone, Copy)]
 struct Edge2D {
@@ -243,8 +215,10 @@ pub fn simulate_cloth_2d(rig: &Rig2D, clip: &mut Clip2D, cfg: &ClothSim2DConfig)
     let dt_frame = (clip.duration / ((n_frames - 1).max(1) as f64)).max(1e-5);
     let h = dt_frame / (substeps as f64);
 
-    // Character travel slipstream (walking +X creates trailing wind along -X)
-    let travel_wind = Vec2::new(-clip.declared_speed_mps.unwrap_or(0.0), 0.0);
+    // Character travel slipstream (walking +X creates trailing wind along -X),
+    // unless the poses travel themselves.
+    let speed = if clip.root_motion_mode == RootMotionMode::Extract { 0.0 } else { clip.declared_speed_mps.unwrap_or(0.0) };
+    let travel_wind = Vec2::new(-speed, 0.0);
 
     let frame_poses: Vec<Vec<Transform2D>> = (0..n_frames)
         .map(|fi| clip.sample_all_links(rig, clip.times[fi]))
@@ -263,6 +237,17 @@ pub fn simulate_cloth_2d(rig: &Rig2D, clip: &mut Clip2D, cfg: &ClothSim2DConfig)
         let alpha_area = 1e-3 / (h * h);
         let damp = (-garment.material.damping * h).exp();
         let attach_link = garment.pins.first().map(|p| p.link.0);
+        // A garment is made for a figure facing +X. One turned over since is simulated as it looks in a mirror.
+        let turned = attach_link.is_some_and(|l| frame_poses[0][l].is_flipped() != rig.links[l].rest_world.is_flipped());
+        let mirrored: Vec<Vec<Transform2D>>;
+        let frame_poses = if turned {
+            mirrored = frame_poses.iter().map(|f| f.iter().map(Transform2D::mirrored).collect()).collect();
+            &mirrored
+        } else {
+            &frame_poses
+        };
+        let seen = |v: Vec2| if turned { Vec2::new(-v.x, v.y) } else { v };
+        let (gravity, wind, travel_wind) = (seen(cfg.gravity), seen(cfg.wind), seen(travel_wind));
 
         let mut pos = garment.rest_positions.clone();
         let mut vel = vec![Vec2::ZERO; n_verts];
@@ -318,7 +303,7 @@ pub fn simulate_cloth_2d(rig: &Rig2D, clip: &mut Clip2D, cfg: &ClothSim2DConfig)
                     }
                     let v_coord = garment.uvs.get(i).map(|uv| uv[1] as f64).unwrap_or(0.5);
                     let wave = (gust_omega * t_now - v_coord * 3.2).sin();
-                    let v_wind = cfg.wind
+                    let v_wind = wind
                         + travel_wind * (0.45 + 0.85 * v_coord)
                         + Vec2::new(
                             -cfg.gust_amp * (0.35 + 0.65 * wave.abs()) * v_coord,
@@ -326,7 +311,7 @@ pub fn simulate_cloth_2d(rig: &Rig2D, clip: &mut Clip2D, cfg: &ClothSim2DConfig)
                         );
                     let v_rel = vel[i] - v_wind;
                     let drag_acc = v_rel * (-garment.material.drag * (1.2 + v_rel.length()));
-                    let acc = cfg.gravity + drag_acc;
+                    let acc = gravity + drag_acc;
                     vel[i] += acc * h;
                     pos[i] += vel[i] * h;
                 }
@@ -419,6 +404,9 @@ pub fn simulate_cloth_2d(rig: &Rig2D, clip: &mut Clip2D, cfg: &ClothSim2DConfig)
             }
         }
 
+        for p in frames.iter_mut().flatten() {
+            *p = seen(*p);
+        }
         out_tracks.push(ClothTrack2D {
             garment_name: garment.name.clone(),
             frames,

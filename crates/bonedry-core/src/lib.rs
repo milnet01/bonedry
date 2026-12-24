@@ -24,7 +24,7 @@ pub use addon::{
 };
 pub use clip::{Clip, JointTrack, LinkTrack};
 pub use cloth::{
-    ClothGarment3D, ClothMaterial, ClothPin3D, ClothTrack3D, GroomCurves3D, GroomTrack3D,
+    ClothGarment3D, ClothMaterial, ClothPin3D, ClothSim3DConfig, ClothTrack3D, GroomCurves3D, GroomTrack3D,
 };
 pub use face::FaceMarks;
 pub use gamedev::{
@@ -33,7 +33,7 @@ pub use gamedev::{
     StateMachineSpec, StateNodeSpec, StateTransitionSpec,
 };
 pub use d2::{
-    Aabb2, Clip2D, ClothGarment2D, ClothPin2D, ClothTrack2D, DeformMode2D, DrawOrderEvent2D,
+    Aabb2, Clip2D, ClothGarment2D, ClothPin2D, ClothSim2DConfig, ClothTrack2D, DeformMode2D, DrawOrderEvent2D,
     EqualityConstraint2D, IkConstraint2D, IkSolver2DKind, Joint2D, JointKind2D, JointTrack2D,
     Link2D, LinkTrack2D, MassProps2D, Mat2, Mesh2D, PathConstraint2D, PathSpacing2D, Rig2D, Rot2,
     Shape2D, SkinnedMesh2D, Style2D, SvgImportOptions, SvgPart, Transform2D,

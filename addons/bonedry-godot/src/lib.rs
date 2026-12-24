@@ -2,7 +2,7 @@ use bonedry_bind::{bake_twist_bones, TwistBakeSpec};
 use bonedry_core::{
     AddonManifest, BoneDryAddon, Clip, Clip2D, ExportArtifact, ExportContext, ExportContext2D,
     ExporterAddon, LinkId, LintIssue, LintReport, LintSeverity, Rig2D, RigGraph, RigProfileAddon,
-    StateMachineSpec,
+    StateMachineSpec, Vec2,
 };
 use bonedry_export::export_glb_bytes;
 use std::collections::{BTreeMap, HashMap, VecDeque};
@@ -285,6 +285,8 @@ pub fn emit_godot2d_tscn(rig: &Rig2D, clip: Option<&Clip2D>) -> String {
 
     if !all_clips_vec.is_empty() {
         let mut lib_entries = Vec::with_capacity(all_clips_vec.len());
+        // One clip that squashes or mirrors the bones means every clip sets their size, or the last size would stay.
+        let resized = all_clips_vec.iter().flat_map(|c| &c.link_tracks).flat_map(|t| &t.scales).any(|&s| (s - Vec2::ONE).length() > 1e-3);
         for (ci, c) in all_clips_vec.iter().enumerate() {
             let anim_id = format!("Animation_{}", ci + 1);
             lib_entries.push(format!("\"{}\": SubResource(\"{anim_id}\")", c.name));
@@ -304,6 +306,7 @@ pub fn emit_godot2d_tscn(rig: &Rig2D, clip: Option<&Clip2D>) -> String {
                 let n = c.num_frames();
                 let mut pos_vals = Vec::with_capacity(n);
                 let mut rot_vals = Vec::with_capacity(n);
+                let mut scales = Vec::with_capacity(n);
                 for fi in 0..n {
                     let t = c.times[fi];
                     let w_tf = c.sample_link_pose(lid, t).unwrap_or(rig.links[lid.0].rest_world);
@@ -315,6 +318,7 @@ pub fn emit_godot2d_tscn(rig: &Rig2D, clip: Option<&Clip2D>) -> String {
                     };
                     pos_vals.push(format!("Vector2({:.2}, {:.2})", local_tf.pos.x * ppu, -local_tf.pos.y * ppu));
                     rot_vals.push(format!("{:.5}", -local_tf.rot.angle()));
+                    scales.push(local_tf.scale);
                 }
                 let _ = writeln!(out, "tracks/{track_idx}/type = \"value\"");
                 let _ = writeln!(out, "tracks/{track_idx}/path = NodePath(\"{npath}:position\")");
@@ -332,6 +336,17 @@ pub fn emit_godot2d_tscn(rig: &Rig2D, clip: Option<&Clip2D>) -> String {
                     rot_vals.join(", ")
                 );
                 track_idx += 1;
+                if resized {
+                    let scale_vals: Vec<String> = scales.iter().map(|s| format!("Vector2({:.4}, {:.4})", s.x, s.y)).collect();
+                    let _ = writeln!(out, "tracks/{track_idx}/type = \"value\"");
+                    let _ = writeln!(out, "tracks/{track_idx}/path = NodePath(\"{npath}:scale\")");
+                    let _ = writeln!(
+                        out,
+                        "tracks/{track_idx}/keys = {{ \"times\": PackedFloat32Array({times_s}), \"values\": [{}] }}",
+                        scale_vals.join(", ")
+                    );
+                    track_idx += 1;
+                }
             }
             for (target_node, tip_lid, tip_local, _) in &ik_targets {
                 let mut pos_vals = Vec::with_capacity(c.num_frames());

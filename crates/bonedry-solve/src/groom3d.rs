@@ -78,7 +78,8 @@ fn solve_groom_one(
 
     for step_fi in 0..total_frames {
         let fi = if clip.looped {
-            step_fi % (nf - 1).max(1)
+            // The warm-up ends where the clip starts.
+            (step_fi + nf * (nf - 1) - warm_frames) % (nf - 1).max(1)
         } else {
             step_fi.min(nf - 1)
         };

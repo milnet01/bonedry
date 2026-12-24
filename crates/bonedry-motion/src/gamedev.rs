@@ -2,7 +2,7 @@
 
 use crate::locomotion::{generate_walk_cycle, StrideWheelConfig};
 use bonedry_core::{
-    AnimEvent, Clip, HitboxKind, HitboxWindow3D, LinkId, LinkTrack, Quat, RigGraph,
+    AnimEvent, Clip, HitboxKind, HitboxWindow3D, Joint, JointKind, LinkId, LinkTrack, Quat, RigGraph,
     RootMotionMode, SmearArc3D, Transform, Vec3,
 };
 use std::collections::{HashMap, HashSet};
@@ -465,6 +465,41 @@ pub fn mirror_clip_3d(rig: &RigGraph, clip: &Clip, name: impl Into<String>) -> C
     for ev in &mut out.events {
         ev.name = other_side(&ev.name);
     }
+    let twin = |l: LinkId| rig.links.get(l.0).and_then(|link| rig.link_id(&other_side(&link.name))).unwrap_or(l);
+    for hit in &mut out.hitboxes {
+        hit.name = other_side(&hit.name);
+        hit.bone = twin(hit.bone);
+        hit.local_offset = mirror_pos(hit.local_offset);
+    }
+    for arc in &mut out.smear_arcs {
+        arc.name = other_side(&arc.name);
+        arc.bone = twin(arc.bone);
+        arc.base_local = mirror_pos(arc.base_local);
+        arc.tip_local = mirror_pos(arc.tip_local);
+    }
+    // The joint on the other side that holds the other bone of the pair.
+    let twin_joint = |j: &Joint| {
+        let pair = (twin(j.parent), twin(j.child));
+        if pair == (j.parent, j.child) { j.id } else { rig.joints.iter().find(|k| (k.parent, k.child) == pair).map_or(j.id, |k| k.id) }
+    };
+    for tr in &mut out.joint_tracks {
+        let Some(joint) = rig.joints.get(tr.joint_id.0) else { continue };
+        let src_id = twin_joint(joint);
+        let Some(src) = clip.joint_tracks.iter().find(|t| t.joint_id == src_id) else { continue };
+        let axis = |j: &Joint| rig.links[j.parent.0].rest_world.transform_dir(j.axis_parent);
+        let along = mirror_pos(axis(&rig.joints[src_id.0])).dot(axis(joint));
+        // A mirror turns a slide's direction over with its axis, and a turn's direction the other way.
+        let same_way = if matches!(joint.kind, JointKind::Slider { .. }) { along > 0.0 } else { along < 0.0 };
+        tr.values = src.values.iter().map(|&v| if same_way { v } else { -v }).collect();
+    }
+    for (name, _) in &mut out.peak_joint_torques {
+        if let Some(joint) = rig.joints.iter().find(|j| j.name == *name) {
+            *name = rig.joints[twin_joint(joint).0].name.clone();
+        }
+    }
+    // Garments and hair hang from the new poses; the engine simulates them again.
+    out.cloth_tracks.clear();
+    out.groom_tracks.clear();
     out
 }
 
@@ -552,6 +587,9 @@ pub fn apply_additive_layer_3d(
     }
 
     out.link_tracks = new_tracks;
+    // Garments and hair hang from the new poses; the engine simulates them again.
+    out.cloth_tracks.clear();
+    out.groom_tracks.clear();
     let mut over = overlay.clone();
     let stretch = out.duration / overlay.duration.max(1e-9);
     over.move_marks(&|t| t * stretch);
@@ -596,50 +634,25 @@ pub fn apply_root_motion_3d(rig: &RigGraph, clip: &mut Clip, mode: RootMotionMod
     if n == 0 || clip.link_tracks.is_empty() {
         return;
     }
-    match mode {
-        RootMotionMode::None => {}
-        RootMotionMode::Extract => {
-            if velocity != Vec3::ZERO {
-                for tr in &mut clip.link_tracks {
-                    for (fi, pos) in tr.positions.iter_mut().enumerate() {
-                        *pos += velocity * clip.times[fi];
-                    }
-                }
-                for ct in &mut clip.cloth_tracks {
-                    for (fi, frame) in ct.frames.iter_mut().enumerate() {
-                        let d = velocity * clip.times[fi];
-                        for p in frame {
-                            *p += d;
-                        }
-                    }
-                }
-                clip.looped = false;
-            }
+    let shift: Vec<Vec3> = match mode {
+        RootMotionMode::Extract if velocity != Vec3::ZERO => {
+            clip.looped = false;
+            clip.times.iter().map(|&t| velocity * t).collect()
         }
         RootMotionMode::InPlace => {
             let Some(root_tr) = clip.link_tracks.iter().find(|t| t.link_id == rig.root) else {
                 return;
             };
             let p0 = root_tr.positions[0];
-            let deltas: Vec<Vec3> = root_tr
-                .positions
-                .iter()
-                .map(|&p| Vec3::new(p.x - p0.x, p.y - p0.y, 0.0))
-                .collect();
-            for tr in &mut clip.link_tracks {
-                for (fi, pos) in tr.positions.iter_mut().enumerate() {
-                    *pos -= deltas[fi];
-                }
-            }
-            for ct in &mut clip.cloth_tracks {
-                for (fi, frame) in ct.frames.iter_mut().enumerate() {
-                    let d = deltas[fi];
-                    for p in frame {
-                        *p -= d;
-                    }
-                }
-            }
+            root_tr.positions.iter().map(|&p| Vec3::new(p0.x - p.x, p0.y - p.y, 0.0)).collect()
         }
+        _ => return,
+    };
+    for tr in &mut clip.link_tracks {
+        tr.positions.iter_mut().zip(&shift).for_each(|(p, &d)| *p += d);
+    }
+    for frames in clip.soft_frames_mut() {
+        frames.iter_mut().zip(&shift).for_each(|(frame, &d)| frame.iter_mut().for_each(|p| *p += d));
     }
 }
 

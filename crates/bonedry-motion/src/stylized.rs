@@ -64,6 +64,7 @@ pub fn apply_stepped_3d(rig: &RigGraph, clip: &mut Clip, target_fps: f64, keep_r
     }
 
     // Keep feet clamped above rest ground plane after quantized hold
+    let mut lifts = vec![Vec3::ZERO; nf];
     for fi in 0..nf {
         let mut lift = 0.0_f64;
         for tr in &clip.link_tracks {
@@ -78,7 +79,17 @@ pub fn apply_stepped_3d(rig: &RigGraph, clip: &mut Clip, target_fps: f64, keep_r
             for tr in &mut clip.link_tracks {
                 tr.positions[fi].z += lift;
             }
+            lifts[fi].z = lift;
         }
+    }
+
+    // Garments and hair hold with the body.
+    let looped = clip.looped;
+    for frames in clip.soft_frames_mut() {
+        rearrange(frames, |fi| {
+            let (hold, slide) = stepped_from(fi, nf, stride, looped, if keep_root_smooth { &orig_root_pos } else { &[] });
+            (hold, slide.unwrap_or(Vec3::ZERO) + lifts[fi])
+        });
     }
 
     for jt in &mut clip.joint_tracks {
@@ -148,6 +159,32 @@ pub fn apply_stepped_2d(rig: &Rig2D, clip: &mut Clip2D, target_fps: f64, keep_ro
             tr.shears[fi] = orig_sh[hold];
         }
     }
+
+    // Garments hold with the body.
+    for track in &mut clip.cloth_tracks {
+        rearrange(&mut track.frames, |fi| {
+            let (hold, slide) = stepped_from(fi, nf, stride, clip.looped, if keep_root_smooth { &orig_root_pos } else { &[] });
+            (hold, slide.unwrap_or(Vec2::ZERO))
+        });
+    }
+}
+
+/// The frame a stepped clip holds at `fi`, and how far the root, when it stays smooth, slides on from there.
+fn stepped_from<V: Copy + std::ops::Sub<Output = V>>(fi: usize, nf: usize, stride: usize, looped: bool, root: &[V]) -> (usize, Option<V>) {
+    let hold = if looped && fi == nf - 1 { 0 } else { (fi / stride) * stride };
+    let slide = if looped && fi == nf - 1 { None } else { root.get(fi).map(|&at| at - root[hold]) };
+    (hold, slide)
+}
+
+/// Show at each frame an earlier one, moved: `from` gives its number and by how much.
+fn rearrange<V: Copy + std::ops::Add<Output = V>>(frames: &mut Vec<Vec<V>>, from: impl Fn(usize) -> (usize, V)) {
+    let old = std::mem::take(frames);
+    *frames = (0..old.len())
+        .map(|fi| {
+            let (k, by) = from(fi);
+            old[k].iter().map(|&p| p + by).collect()
+        })
+        .collect();
 }
 
 /// Apply exact volume-preserving 3D squash & stretch (`sx * sy * sz == 1.0`) to selected bones
@@ -278,6 +315,15 @@ pub fn apply_hitstop_3d(clip: &mut Clip, at_time: f64, hold_frames: usize, shake
             (hit_idx + (u * tail_src as f64).round() as usize).min(nf - 1)
         }
     };
+    // The body trembles while it holds, less and less.
+    let shake = |fi: usize| {
+        if fi < hit_idx || fi >= hit_idx + hold || shake_m <= 1e-6 {
+            return Vec3::ZERO;
+        }
+        let k = fi - hit_idx;
+        let by = shake_m * (1.0 - k as f64 / hold as f64) * if k % 2 == 0 { 1.0 } else { -1.0 };
+        Vec3::new(by, -0.5 * by, 0.0)
+    };
 
     for tr in &mut clip.link_tracks {
         let is_foot = tr.link_name.contains("foot") || tr.link_name.contains("toe");
@@ -288,11 +334,8 @@ pub fn apply_hitstop_3d(clip: &mut Clip, at_time: f64, hold_frames: usize, shake
             let si = map_idx(fi);
             let mut p = orig_p[si];
             // Keep planted stance feet anchored during impact micro-shake to prevent foot slide
-            if !is_foot && fi >= hit_idx && fi < hit_idx + hold && shake_m > 1e-6 {
-                let k = (fi - hit_idx) as f64;
-                let decay = 1.0 - k / (hold as f64);
-                let sign = if (fi - hit_idx) % 2 == 0 { 1.0 } else { -1.0 };
-                p += Vec3::new(shake_m * decay * sign, shake_m * 0.5 * decay * -sign, 0.0);
+            if !is_foot {
+                p += shake(fi);
             }
             tr.positions[fi] = p;
             tr.rotations[fi] = orig_r[si];
@@ -306,6 +349,9 @@ pub fn apply_hitstop_3d(clip: &mut Clip, at_time: f64, hold_frames: usize, shake
         }
     }
 
+    for frames in clip.soft_frames_mut() {
+        rearrange(frames, |fi| (map_idx(fi), shake(fi)));
+    }
     let times = clip.times.clone();
     clip.move_marks(&|t| time_after_hold(&times, hit_idx, &map_idx, t));
     let t_start = clip.times[hit_idx];
@@ -352,6 +398,15 @@ pub fn apply_hitstop_2d(clip: &mut Clip2D, at_time: f64, hold_frames: usize, sha
             (hit_idx + (u * tail_src as f64).round() as usize).min(nf - 1)
         }
     };
+    // The body trembles while it holds, less and less.
+    let shake = |fi: usize| {
+        if fi < hit_idx || fi >= hit_idx + hold || shake_m <= 1e-6 {
+            return Vec2::ZERO;
+        }
+        let k = fi - hit_idx;
+        let by = shake_m * (1.0 - k as f64 / hold as f64) * if k % 2 == 0 { 1.0 } else { -1.0 };
+        Vec2::new(by, -0.4 * by)
+    };
 
     for tr in &mut clip.link_tracks {
         let is_foot = tr.link_name.contains("foot") || tr.link_name.contains("toe");
@@ -362,11 +417,8 @@ pub fn apply_hitstop_2d(clip: &mut Clip2D, at_time: f64, hold_frames: usize, sha
         for fi in 0..nf {
             let si = map_idx(fi);
             let mut p = orig_p[si];
-            if !is_foot && fi >= hit_idx && fi < hit_idx + hold && shake_m > 1e-6 {
-                let k = (fi - hit_idx) as f64;
-                let decay = 1.0 - k / (hold as f64);
-                let sign = if (fi - hit_idx) % 2 == 0 { 1.0 } else { -1.0 };
-                p += Vec2::new(shake_m * decay * sign, shake_m * 0.4 * decay * -sign);
+            if !is_foot {
+                p += shake(fi);
             }
             tr.positions[fi] = p;
             tr.angles[fi] = orig_a[si];
@@ -375,6 +427,9 @@ pub fn apply_hitstop_2d(clip: &mut Clip2D, at_time: f64, hold_frames: usize, sha
         }
     }
 
+    for track in &mut clip.cloth_tracks {
+        rearrange(&mut track.frames, |fi| (map_idx(fi), shake(fi)));
+    }
     let times = clip.times.clone();
     clip.move_marks(&|t| time_after_hold(&times, hit_idx, &map_idx, t));
     let t_start = clip.times[hit_idx];
