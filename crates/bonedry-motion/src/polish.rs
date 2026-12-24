@@ -361,6 +361,7 @@ pub fn apply_motion_polish_3d(rig: &RigGraph, clip: &mut Clip, passes: usize) {
     if nf < 5 {
         return;
     }
+    clip.holds.clear();
     let iters = passes.clamp(1, 16);
     let looped = clip.looped;
     let kern: [f64; 5] = [0.0625, 0.25, 0.375, 0.25, 0.0625];
@@ -440,6 +441,7 @@ pub fn apply_motion_polish_2d(rig: &Rig2D, clip: &mut Clip2D, passes: usize) {
     if nf < 5 {
         return;
     }
+    clip.holds.clear();
     let iters = passes.clamp(1, 16);
     let looped = clip.looped;
     let kern: [f64; 5] = [0.0625, 0.25, 0.375, 0.25, 0.0625];

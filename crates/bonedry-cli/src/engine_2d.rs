@@ -26,6 +26,7 @@ use bonedry_solve::{
     resolve_clip_collisions_2d, simulate_cloth_2d, ClothSim2DConfig, CollisionResolveConfig2D,
     JointDrive2D, XpbdConfig2D,
 };
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
@@ -301,14 +302,15 @@ pub(crate) fn animated_2d(val: RuntimeVal, op: &str) -> Result<Box<Moving2D>, St
     }
 }
 
-/// A clip that a script has given a name, and its figure.
+/// A clip that a script has given a name, and its figure. After animate() alone the figure stands still.
 #[inline(never)]
-pub(crate) fn clip_named_2d<'a>(env: &'a HashMap<String, RuntimeVal>, name: &str, op: &str) -> Result<(&'a Box<Rig2D>, &'a Clip2D), String> {
+pub(crate) fn clip_named_2d<'a>(env: &'a HashMap<String, RuntimeVal>, name: &str, op: &str) -> Result<(&'a Box<Rig2D>, Cow<'a, Clip2D>), String> {
     match env.get(name) {
-        Some(RuntimeVal::ClipBuilder2D(m)) => m.clip.as_deref().map(|c| (&m.rig, c)),
-        _ => None,
+        Some(RuntimeVal::ClipBuilder2D(m)) => {
+            Ok((&m.rig, m.clip.as_deref().map_or_else(|| Cow::Owned(m.clone().lay().clone()), Cow::Borrowed)))
+        }
+        _ => Err(format!("{op}(): 2D clip '{name}' not found")),
     }
-    .ok_or_else(|| format!("{op}(): 2D clip '{name}' not found"))
 }
 
 /// The bone or part that an argument names.
@@ -1202,7 +1204,7 @@ pub(crate) fn eval_call_2d(
             let (rig, clip_a) = clip_named_2d(env, name_at(call, 0, "a")?, &call.name)?;
             let (_, clip_b) = clip_named_2d(env, name_at(call, 1, "b")?, &call.name)?;
             let dur = f64_kw(&call.args, "duration", 0.25)?;
-            Ok(Moving2D::of(rig.clone(), transition_inertial_quintic_2d(clip_a, clip_b, "transition_2d".to_string(), dur)))
+            Ok(Moving2D::of(rig.clone(), transition_inertial_quintic_2d(&clip_a, &clip_b, "transition_2d".to_string(), dur)))
         }
 
         "policy_rollout" | "policy_blend" => {

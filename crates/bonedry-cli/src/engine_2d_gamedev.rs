@@ -21,6 +21,7 @@ use bonedry_motion::{
     generate_swing_attack_2d, mirror_clip_2d, retarget_clip_3d_to_2d,
 };
 use bonedry_solve::ClothSim2DConfig;
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -345,7 +346,7 @@ pub(crate) fn eval_gamedev_call_2d(
             let dst_rig = rig_with_bones_2d(input, "retarget()")?;
             let (src_rig, src_clip) = clip_named(env, name_at(call, 0, "clip")?, "retarget")?;
             let name = new_name(call, || format!("{}_2d", src_clip.name))?;
-            let made = retarget_clip_3d_to_2d(src_rig, src_clip, &dst_rig, name);
+            let made = retarget_clip_3d_to_2d(src_rig, &src_clip, &dst_rig, name);
             Ok(Moving2D::of(Box::new(dst_rig), made))
         }
 
@@ -392,7 +393,7 @@ pub(crate) fn eval_gamedev_call_2d(
                 _ => clip_named_2d(env, name_at(call, 0, "clip")?, "mirror_clip")?,
             };
             let name = new_name(call, || format!("{}_mirrored", src.name))?;
-            Ok(Moving2D::of(rig.clone(), mirror_clip_2d(rig, src, name)))
+            Ok(Moving2D::of(rig.clone(), mirror_clip_2d(rig, &src, name)))
         }
 
         "additive_layer" => {
@@ -405,7 +406,7 @@ pub(crate) fn eval_gamedev_call_2d(
             let mask = bones_2d(rig, call, get_kw(&call.args, "mask"))?;
             let weight = f64_kw(&call.args, "weight", 1.0)?;
             let name = new_name(call, || format!("{}_{}", base.name, over.name))?;
-            Ok(Moving2D::of(rig.clone(), apply_additive_layer_2d(rig, base, over, &mask, weight, name)))
+            Ok(Moving2D::of(rig.clone(), apply_additive_layer_2d(rig, &base, &over, &mask, weight, name)))
         }
 
         "root_motion" => {
@@ -471,15 +472,15 @@ pub(crate) fn eval_gamedev_call_2d(
 
         "pack_clips" => {
             let mut pack = match engine.finalize_val(input) {
-                RuntimeVal::ClipBuilder2D(m) => {
-                    let Moving2D { rig, clip, .. } = *m;
-                    clip.map(|c| (rig, *c))
+                RuntimeVal::ClipBuilder2D(mut m) => {
+                    m.lay();
+                    m.clip.take().map(|c| (m.rig, *c))
                 }
                 _ => None,
             };
             for name in names_of(Some(need_at(call, 0, "clips=[idle, walk, run]")?))? {
                 let (rig, c) = clip_named_2d(env, name, "pack_clips")?;
-                let mut c = c.clone();
+                let mut c = c.into_owned();
                 match &mut pack {
                     Some((_, first)) => {
                         // Keep packs one level deep: export and lint read only that far.
@@ -600,7 +601,7 @@ pub(crate) fn eval_gamedev_call_2d(
             let flip_b = bool_kw(&call.args, "flip_b", true)?;
             let sync_hb = bool_kw(&call.args, "sync_hitbox", true)?;
             let sname = str_kw(&call.args, "name", "pair_scene_2d")?;
-            let (rig, clip) = compose_pair_scene_2d(rig_a, clip_a, off_a, flip_a, rig_b, clip_b, off_b, flip_b, sync_hb, sname);
+            let (rig, clip) = compose_pair_scene_2d(rig_a, &clip_a, off_a, flip_a, rig_b, &clip_b, off_b, flip_b, sync_hb, sname);
             Ok(Moving2D::of(Box::new(rig), clip))
         }
 
@@ -664,6 +665,6 @@ pub(crate) fn eval_gamedev_call_2d(
 }
 
 /// The clip of `m` and its figure.
-fn clip_of_2d<'a>(m: &'a Moving2D, op: &str) -> Result<(&'a Box<Rig2D>, &'a Clip2D), String> {
-    m.clip.as_deref().map(|c| (&m.rig, c)).ok_or_else(|| format!("{op}() must follow a 2D clip stage"))
+fn clip_of_2d<'a>(m: &'a Moving2D, op: &str) -> Result<(&'a Box<Rig2D>, Cow<'a, Clip2D>), String> {
+    m.clip.as_deref().map(|c| (&m.rig, Cow::Borrowed(c))).ok_or_else(|| format!("{op}() must follow a 2D clip stage"))
 }

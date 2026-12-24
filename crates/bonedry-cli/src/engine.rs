@@ -33,6 +33,7 @@ use bonedry_solve::{
     CollisionResolveConfig, SdlsConfig, XpbdConfig,
 };
 use serde::Serialize;
+use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -156,7 +157,7 @@ impl Moving {
     }
 
     /// A clip in which the figure stands still.
-    fn stand(&self) -> Clip {
+    pub(crate) fn stand(&self) -> Clip {
         standing(&self.rig, Clip::new(self.name.clone(), self.duration, self.fps, self.looped))
     }
 
@@ -199,14 +200,13 @@ pub(crate) fn animated(val: RuntimeVal, op: &str) -> Result<Box<Moving>, String>
     }
 }
 
-/// A clip that a script has given a name, and its figure.
+/// A clip that a script has given a name, and its figure. After animate() alone the figure stands still.
 #[inline(never)]
-pub(crate) fn clip_named<'a>(env: &'a HashMap<String, RuntimeVal>, name: &str, op: &str) -> Result<(&'a Box<RigGraph>, &'a Clip), String> {
+pub(crate) fn clip_named<'a>(env: &'a HashMap<String, RuntimeVal>, name: &str, op: &str) -> Result<(&'a Box<RigGraph>, Cow<'a, Clip>), String> {
     match env.get(name) {
-        Some(RuntimeVal::ClipBuilder(m)) => m.clip.as_deref().map(|c| (&m.rig, c)),
-        _ => None,
+        Some(RuntimeVal::ClipBuilder(m)) => Ok((&m.rig, m.clip.as_deref().map_or_else(|| Cow::Owned(m.stand()), Cow::Borrowed))),
+        _ => Err(format!("{op}(): 3D clip '{name}' not found")),
     }
-    .ok_or_else(|| format!("{op}(): 3D clip '{name}' not found"))
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -1607,7 +1607,7 @@ impl BoneDryEngine {
                 let return_home = bool_kw(&call.args, "return_home", false)?;
                 let label = str_kw(&call.args, "label", "Proc->RL Blend")?.to_string();
 
-                let proc_head = slice_clip_head(proc_clip, at_t, fps);
+                let proc_head = slice_clip_head(&proc_clip, at_t, fps);
                 let merged_clip = if balances {
                     let shove_scale = f64_kw(&call.args, "shove_scale", 0.65)?;
                     let shoves = scaled_shoves(&[(0.45, 1.50, 0.35), (2.10, -1.40, 0.60)], shove_scale);
@@ -1690,7 +1690,7 @@ impl BoneDryEngine {
                 let (_, clip_b) = clip_named(env, name_at(call, 1, "to")?, "transition")?;
                 let duration = f64_kw(&call.args, "duration", 0.25)?;
                 let name = str_kw(&call.args, "name", "transition_clip")?;
-                Ok(Moving::of(rig.clone(), transition_inertial_quintic(clip_a, clip_b, duration, name.to_string())))
+                Ok(Moving::of(rig.clone(), transition_inertial_quintic(&clip_a, &clip_b, duration, name.to_string())))
             }
             "ik_track" => {
                 let m = animated(input, "ik_track")?;

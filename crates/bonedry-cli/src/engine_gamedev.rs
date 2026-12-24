@@ -17,6 +17,7 @@ use bonedry_motion::{
     CleanMocapConfig,
 };
 use bonedry_solve::ClothSim3DConfig;
+use std::borrow::Cow;
 use std::collections::HashMap;
 
 pub(crate) fn is_gamedev_3d_op(name: &str) -> bool {
@@ -259,7 +260,7 @@ impl BoneDryEngine {
                     _ => clip_named(env, name_at(call, 0, "clip")?, "mirror_clip")?,
                 };
                 let name = new_name(call, || format!("{}_mirrored", src.name))?;
-                Ok(Moving::of(rig.clone(), mirror_clip_3d(rig, src, name)))
+                Ok(Moving::of(rig.clone(), mirror_clip_3d(rig, &src, name)))
             }
 
             "additive_layer" => {
@@ -272,7 +273,7 @@ impl BoneDryEngine {
                 let mask = bones(rig, call, get_kw(&call.args, "mask"))?;
                 let weight = f64_kw(&call.args, "weight", 1.0)?;
                 let name = new_name(call, || format!("{}_{}", base.name, over.name))?;
-                Ok(Moving::of(rig.clone(), apply_additive_layer_3d(rig, base, over, &mask, weight, name)))
+                Ok(Moving::of(rig.clone(), apply_additive_layer_3d(rig, &base, &over, &mask, weight, name)))
             }
 
             "root_motion" => {
@@ -345,15 +346,15 @@ impl BoneDryEngine {
 
             "pack_clips" => {
                 let mut pack = match self.finish_val(input) {
-                    RuntimeVal::ClipBuilder(m) => {
-                        let Moving { rig, clip, .. } = *m;
-                        clip.map(|c| (rig, *c))
+                    RuntimeVal::ClipBuilder(mut m) => {
+                        let c = m.clip.take().map_or_else(|| m.stand(), |c| *c);
+                        Some((m.rig, c))
                     }
                     _ => None,
                 };
                 for name in names_of(Some(need_at(call, 0, "clips=[idle, walk, run]")?))? {
                     let (rig, c) = clip_named(env, name, "pack_clips")?;
-                    let mut c = c.clone();
+                    let mut c = c.into_owned();
                     match &mut pack {
                         Some((_, first)) => {
                             // Keep packs one level deep: export and lint read only that far.
@@ -452,7 +453,7 @@ impl BoneDryEngine {
                 let (src_rig, src_clip) = clip_named(env, src_name, "retarget")?;
                 let foot_lock = bool_kw(&call.args, "foot_lock", true)?;
                 let name = new_name(call, || format!("{}_retargeted", src_clip.name))?;
-                let made = retarget_clip_3d(src_rig, src_clip, &dst_rig, name, foot_lock);
+                let made = retarget_clip_3d(src_rig, &src_clip, &dst_rig, name, foot_lock);
                 Ok(Moving::of(dst_rig, made))
             }
 
@@ -479,7 +480,7 @@ impl BoneDryEngine {
                 let extra_dur = f64_kw(&call.args, "duration", 0.85)?;
                 let impulse = vec3_kw(&call.args, "impulse", Vec3::new(-2.8, 0.2, 1.4))?;
                 let name = new_name(call, || format!("{}_ragdoll", src.name))?;
-                Ok(Moving::of(rig.clone(), generate_ragdoll_death_3d(rig, src, trig, extra_dur, impulse, name)))
+                Ok(Moving::of(rig.clone(), generate_ragdoll_death_3d(rig, &src, trig, extra_dur, impulse, name)))
             }
 
             "pair_scene" => {
@@ -491,7 +492,7 @@ impl BoneDryEngine {
                 let yaw_b = f64_kw(&call.args, "yaw_b", 180.0)?;
                 let sync_hb = bool_kw(&call.args, "sync_hitbox", true)?;
                 let sname = str_kw(&call.args, "name", "pair_scene_3d")?;
-                let (rig, clip) = compose_pair_scene_3d(rig_a, clip_a, off_a, yaw_a, rig_b, clip_b, off_b, yaw_b, sync_hb, sname);
+                let (rig, clip) = compose_pair_scene_3d(rig_a, &clip_a, off_a, yaw_a, rig_b, &clip_b, off_b, yaw_b, sync_hb, sname);
                 Ok(Moving::of(Box::new(rig), clip))
             }
 
@@ -651,8 +652,8 @@ impl BoneDryEngine {
 }
 
 /// The clip of `m` and its figure.
-pub(crate) fn clip_of<'a>(m: &'a Moving, op: &str) -> Result<(&'a Box<RigGraph>, &'a Clip), String> {
-    m.clip.as_deref().map(|c| (&m.rig, c)).ok_or_else(|| format!("{op}() must follow a 3D clip stage"))
+pub(crate) fn clip_of<'a>(m: &'a Moving, op: &str) -> Result<(&'a Box<RigGraph>, Cow<'a, Clip>), String> {
+    m.clip.as_deref().map(|c| (&m.rig, Cow::Borrowed(c))).ok_or_else(|| format!("{op}() must follow a 3D clip stage"))
 }
 
 /// Move the garments and hair of a clip, and of the clips packed in it, by `cfg` from now on.

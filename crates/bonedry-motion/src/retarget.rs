@@ -3,7 +3,7 @@
 //! and automatic stance foot ground-clamping.
 
 use bonedry_core::{
-    Clip, Clip2D, LinkId, LinkTrack, LinkTrack2D, Quat, Rig2D, RigGraph, Transform, Transform2D,
+    Clip, Clip2D, ClothSim2DConfig, LinkId, LinkTrack, LinkTrack2D, Quat, Rig2D, RigGraph, Transform, Transform2D,
     Vec2, Vec3,
 };
 use std::collections::HashMap;
@@ -286,6 +286,20 @@ pub fn retarget_clip_3d_to_2d(
     out.times = src_clip.times.clone();
     out.events = src_clip.events.clone();
     out.root_motion_mode = src_clip.root_motion_mode;
+    out.holds = src_clip.holds.clone();
+    let fwd = src_clip.facing();
+    out.cloth_sim = src_clip.cloth_sim.as_ref().map(|s| {
+        let seen = |v: Vec3| Vec2::new(v.dot(fwd), v.z);
+        ClothSim2DConfig {
+            gravity: seen(s.gravity),
+            wind: seen(s.wind),
+            gust_amp: s.gust_amp,
+            gust_hz: s.gust_hz,
+            substeps: s.substeps,
+            iterations: s.iterations,
+            collide_body: s.collide_body,
+        }
+    });
 
     let nf = out.times.len();
     if nf == 0 || dst_rig.links.is_empty() {
@@ -306,7 +320,6 @@ pub fn retarget_clip_3d_to_2d(
             parent_of[j.child.0] = Some(j.parent);
         }
     }
-    let fwd = src_clip.facing();
     let scale_ratio = (find_hip_height_2d(dst_rig) / find_hip_height_3d(src_rig)).clamp(0.2, 5.0);
     if let Some(spd) = src_clip.declared_speed_mps {
         // The side view shows only the forward part of the travel.

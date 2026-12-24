@@ -94,6 +94,7 @@ pub fn clean_mocap_3d(rig: &RigGraph, clip: &mut Clip, cfg: CleanMocapConfig) {
     // 5. Optional loop-closure quintic wrap AFTER foot-locking so frame 0 == frame N-1 exactly
     if cfg.make_loop && nf >= 6 {
         clip.looped = true;
+        clip.holds.clear();
         let blend_len = (nf / 5).clamp(3, 12).min(nf - 1);
         for tr in &mut clip.link_tracks {
             if tr.positions.len() < nf || tr.rotations.len() < nf {

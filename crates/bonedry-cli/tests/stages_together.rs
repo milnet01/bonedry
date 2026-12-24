@@ -430,6 +430,56 @@ fn a_loose_chain_on_a_mirrored_figure_swings_the_mirrored_way() {
     assert!(gap < 0.01, "a bone is {gap:.3} m from its mirrored place");
 }
 
+#[test]
+fn a_cape_moves_again_once_the_held_poses_are_smoothed() {
+    let of = |stages: &str| solid(&format!("{HERO}c = {WALK} | cloth_sim(wind=(3,0,0)) | stepped(10) | {stages}\n"));
+    for stage in ["polish_motion()", "clean_mocap()", "clean_mocap(denoise=0, loop_blend=true)"] {
+        let (rig, c) = of(stage);
+        let steps = cape_steps(&rig, &c);
+        // The last frames, which every one of these changes.
+        let held = steps.len() - 2;
+        assert!(steps[held] > 1e-5, "{stage}: the cape holds still while the body moves");
+    }
+    let (_, c) = flat(&format!("{HERO_2D}c = {WALK_2D} | stepped(10) | polish_motion()\n"));
+    assert!(c.holds.is_empty(), "2D: the cape holds still while the body moves");
+}
+
+#[test]
+fn a_side_view_of_a_clip_keeps_its_wind_and_its_holds() {
+    for turn in ["", " | turn(90)"] {
+        let of = |stages: &str, after: &str| flat(&format!("{HERO}w = {WALK} | {stages}{turn}\nflat = biped_2d(\"f\") | cloth_cape()\nc = flat | retarget(\"w\"){after}\n")).1;
+        let gap = soft_gap_2d(&of("cloth_sim(wind=(4,2,1), gust=0)", ""), &of("event(\"x\", at=0.1)", " | cloth_sim(wind=(4,1), gust=0)"));
+        assert!(gap < 1e-9, "{turn}: the cape is {gap:.3} m from where the wind blows it");
+        let held = of("stepped(10)", "").holds;
+        assert!(held.len() > 4 && held[1] == held[0] && held[3] == held[4], "{held:?}");
+    }
+}
+
+#[test]
+fn an_empty_animation_is_packed_as_a_figure_that_stands() {
+    let idle = "idle = hero | animate(name=\"idle\", duration=0.6, fps=30)\n";
+    let names = |want: &[&str], got: Vec<(String, usize)>| {
+        assert_eq!(got.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>(), want);
+        assert!(got.iter().all(|(_, tracks)| *tracks > 3), "{got:?}");
+    };
+    for (pack, want) in [("idle | pack_clips([\"walk\"])", ["idle", "walk"]), ("walk | pack_clips([\"idle\"])", ["walk", "idle"]), ("pack_clips([\"idle\", \"walk\"])", ["idle", "walk"])] {
+        let c = solid(&format!("{HERO}{idle}walk = {WALK}\nc = {pack}\n")).1;
+        names(&want, c.all_clips().iter().map(|c| (c.name.clone(), c.link_tracks.len())).collect());
+        assert!(c.all_clips().iter().all(|c| c.cloth_tracks.len() == 1 && c.groom_tracks.len() == 1), "{pack}: a clip has no cape");
+        let c = flat(&format!("{HERO_2D}{idle}walk = {WALK_2D}\nc = {pack}\n")).1;
+        names(&want, c.all_clips().iter().map(|c| (c.name.clone(), c.link_tracks.len())).collect());
+        assert!(c.all_clips().iter().all(|c| c.cloth_tracks.len() == 1), "2D, {pack}: a clip has no cape");
+    }
+    for stage in ["transition(\"idle\", \"walk\")", "mirror_clip(\"idle\")", "pair_scene(\"idle\", \"walk\")"] {
+        run(&format!("{HERO}{idle}walk = {WALK}\nc = {stage}\n")).unwrap_or_else(|e| panic!("{e}"));
+        run(&format!("{HERO_2D}{idle}walk = {WALK_2D}\nc = {stage}\n")).unwrap_or_else(|e| panic!("2D: {e}"));
+    }
+    for hero in [HERO, HERO_2D] {
+        assert!(refusal(&format!("{hero}walk = {WALK}\nc = walk | pack_clips([\"hero\"])\n")).contains("'hero' not found"));
+        assert!(refusal(&format!("{hero}walk = {WALK}\nc = hero | pack_clips([\"hero\"])\n")).contains("'hero' not found"));
+    }
+}
+
 /// A post with a part that slides on it, and one that turns.
 fn post(axis: &str) -> String {
     format!("r = assembly_2d() | part_rect(\"base\", size=(0.1,0.1)) | part_rect(\"post\", size=(0.1,0.4), at=(0,0.3)) | part_rect(\"lift\", size=(0.1,0.1), at=(0.2,0.4)) | part_rect(\"arm\", size=(0.3,0.05), at=(-0.2,0.4)) | rig_2d(root=\"base\")
