@@ -3,7 +3,7 @@
 
 use crate::polish::plant_feet_2d;
 use crate::traversal::smooth_ride;
-use crate::d2::locomotion::{generate_step_cycle_2d, generate_walk_cycle_2d, WalkCycle2DConfig};
+use crate::d2::locomotion::{generate_step_cycle_2d, generate_walk_cycle_2d, Gait2D, WalkCycle2DConfig};
 use crate::d2::procedural::push_frame_poses_2d;
 use bonedry_core::{
     AnimEvent, Clip2D, HitboxKind, HitboxWindow2D, LinkId, LinkTrack2D, Rig2D, Transform2D, Vec2,
@@ -63,8 +63,11 @@ fn ground_clamp_2d(rig: &Rig2D, poses: &mut [Transform2D]) {
     let mut lift = 0.0_f64;
     for l in &rig.links {
         if l.name.contains("foot") || l.name.contains("shin") || l.tags.iter().any(|t| t.contains("foot")) {
-            let min_y = poses[l.id.0].pos.y;
-            let floor_ref = l.rest_world.pos.y.min(gy + 0.04);
+            // A leg with no foot bone stands on the far end of its shin.
+            let holds_more = rig.joints.iter().any(|j| j.parent == l.id && !j.is_loop_closure);
+            let sole = Vec2::new(if l.name.contains("shin") && !holds_more { l.bone_length.unwrap_or(0.0) } else { 0.0 }, 0.0);
+            let min_y = poses[l.id.0].transform_point(sole).y;
+            let floor_ref = l.rest_world.transform_point(sole).y.min(gy + 0.04);
             if min_y < floor_ref {
                 lift = lift.max(floor_ref - min_y);
             }
@@ -278,7 +281,7 @@ pub fn generate_crouch_walk_2d(
             arm_swing_rad: 0.28,
             ..WalkCycle2DConfig::default()
         },
-        0.15,
+        &Gait2D { crouch_m: 0.15, ..Gait2D::default() },
     )
     .0
 }
@@ -329,7 +332,7 @@ pub fn generate_strafe_pack_2d(
     fwd
 }
 
-/// 2D Quadruped `trot` or `gallop` gait for `quadruped_2d`.
+/// 2D Quadruped `trot` or `gallop` gait for `quadruped_2d`: every paw is planted while it is down.
 #[must_use]
 pub fn generate_quadruped_gait_2d(
     rig: &Rig2D,
@@ -340,55 +343,29 @@ pub fn generate_quadruped_gait_2d(
     speed: f64,
 ) -> Clip2D {
     let is_gallop = gait.eq_ignore_ascii_case("gallop") || gait.eq_ignore_ascii_case("run");
-    let dur = duration.max(if is_gallop { 0.45 } else { 0.65 });
-    let mut clip = Clip2D::new(name, dur, fps, true);
-    clip.declared_speed_mps = Some(speed.max(if is_gallop { 3.8 } else { 1.8 }));
-    let n = clip.num_frames();
-    let mut tracks = init_tracks_2d(rig, n);
-
-    let root = rig.root;
-    let legs: [(&str, &str, f64); 4] = if is_gallop {
-        [
-            ("thigh_BL", "shin_BL", 0.00),
-            ("thigh_BR", "shin_BR", 0.18),
-            ("thigh_FL", "shin_FL", 0.52),
-            ("thigh_FR", "shin_FR", 0.70),
-        ]
+    let hip = rig.links_with_tag("leg_L").first().copied().or_else(|| rig.link_id("thigh_BL")).unwrap_or(rig.root);
+    let leg = (rig.links[hip.0].rest_world.pos.y - rig.ground_y.unwrap_or(0.0)).max(0.05);
+    let base = WalkCycle2DConfig { forward_lean_rad: 0.02, softness: 0.04 * leg, ..WalkCycle2DConfig::default() };
+    let (min_dur, cfg, gait) = if is_gallop {
+        let cfg = WalkCycle2DConfig {
+            speed_mps: speed.max(3.8),
+            stride_m: 1.7 * leg,
+            step_height_m: 0.24 * leg,
+            bounce_m: 0.03 * leg,
+            stance_fraction: 0.25,
+            ..base
+        };
+        // Hind legs, then front legs, each pair a little apart.
+        (0.45, cfg, Gait2D { rock_rad: 0.08, leg_phases: Some([0.0, 0.18, 0.52, 0.70]), ..Gait2D::default() })
     } else {
-        [
-            ("thigh_FL", "shin_FL", 0.00),
-            ("thigh_BR", "shin_BR", 0.00),
-            ("thigh_FR", "shin_FR", 0.50),
-            ("thigh_BL", "shin_BL", 0.50),
-        ]
+        let cfg = WalkCycle2DConfig {
+            speed_mps: speed.max(1.8),
+            stride_m: 0.9 * leg,
+            step_height_m: 0.18 * leg,
+            bounce_m: 0.04 * leg,
+            ..base
+        };
+        (0.65, cfg, Gait2D::default())
     };
-
-    let amp = if is_gallop { 0.68 } else { 0.42 };
-    let bounce = if is_gallop { 0.08 } else { 0.03 };
-
-    for fi in 0..n {
-        let u = (fi as f64) / ((n - 1).max(1) as f64);
-        let th = 2.0 * PI * u;
-        let pitch = if is_gallop { 0.18 * th.sin() } else { 0.04 * (2.0 * th).sin() };
-        let dy = if is_gallop { bounce * th.cos() } else { bounce * (2.0 * th).sin() };
-        let mut d: HashMap<LinkId, (Vec2, f64)> = HashMap::new();
-        d.insert(root, (Vec2::new(0.0, dy), pitch));
-        for &(th_n, sh_n, ph) in &legs {
-            let p = 2.0 * PI * (u + ph);
-            let swing = amp * p.sin();
-            let lift = p.cos().max(0.0);
-            if let Some(tid) = rig.link_id(th_n) {
-                d.insert(tid, (Vec2::ZERO, swing));
-            }
-            if let Some(sid) = rig.link_id(sh_n) {
-                d.insert(sid, (Vec2::ZERO, -0.68 * lift));
-            }
-        }
-        let mut poses = eval_tree_world_2d(rig, &d);
-        ground_clamp_2d(rig, &mut poses);
-        push_frame_poses_2d(&mut tracks, &poses);
-    }
-
-    clip.link_tracks = tracks;
-    clip
+    generate_step_cycle_2d(rig, name.into(), duration.max(min_dur), fps, true, &cfg, &gait).0
 }

@@ -265,7 +265,7 @@ pub fn generate_ragdoll_death_2d(
 
     let start = src_clip.sample_all_links(rig, trig);
     let limp = limp_rig_2d(rig, &start);
-    let cfg = XpbdConfig2D { gravity: rig.gravity, velocity_damping: 0.4, angular_damping: 1.0, ..XpbdConfig2D::default() };
+    let cfg = XpbdConfig2D { gravity: rig.gravity, velocity_damping: 0.4, angular_damping: 1.0, substeps: 24, ..XpbdConfig2D::default() };
     let mut solver = XpbdSolver2D::from_rig(&limp, cfg);
     let t_prev = (trig - 1.0 / fps).max(0.0);
     let before = src_clip.sample_all_links(rig, t_prev);

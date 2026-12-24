@@ -22,7 +22,10 @@ const MAX_QUADRUPED_LEAN: f64 = 0.08;
 /// Parameters for [`generate_walk_cycle_2d`].
 #[derive(Debug, Clone)]
 pub struct WalkCycle2DConfig {
+    /// The stride wanted. The clip holds a whole number of cycles of two strides and travels at `speed_mps`, so the
+    /// strides taken are shorter than this, or up to 15% longer.
     pub stride_m: f64,
+    /// Travel along +X; below zero the figure walks backwards.
     pub speed_mps: f64,
     pub step_height_m: f64,
     pub bounce_m: f64,
@@ -52,6 +55,18 @@ impl Default for WalkCycle2DConfig {
     }
 }
 
+/// How a gait differs from a walk upright on two legs.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Gait2D {
+    /// The hips ride up to this much lower than the stride needs.
+    pub crouch_m: f64,
+    /// How far the body rocks to and fro, once a cycle, in radians.
+    pub rock_rad: f64,
+    /// When the hind left, hind right, front left and front right legs step, in parts of a cycle. When absent, each
+    /// front leg steps with the opposite hind leg.
+    pub leg_phases: Option<[f64; 4]>,
+}
+
 /// Generate a stride-synced, zero-foot-slide 2D walk/run cycle driven by semantic bone tags
 /// (`pelvis`, `spine`, `head`, `leg_L/R`, `shin_L/R`, `foot_L/R`, `arm_L/R`, `forearm_L/R`, `cape`/`tail`).
 /// Arms that reach the ground at rest walk as front legs instead of swinging.
@@ -64,7 +79,7 @@ pub fn generate_walk_cycle_2d(
     looped: bool,
     cfg: &WalkCycle2DConfig,
 ) -> Clip2D {
-    generate_step_cycle_2d(rig, name.into(), duration, fps, looped, cfg, 0.0).0
+    generate_step_cycle_2d(rig, name.into(), duration, fps, looped, cfg, &Gait2D::default()).0
 }
 
 /// Pose link `i`, unless it is posed already, so it keeps its rest offset from its parent, which
@@ -87,22 +102,20 @@ fn follow_parent_2d(
     }
 }
 
-/// Index of the frame a foot lands on, from its height on each frame of a loop whose last
-/// frame repeats the first. `None` for a foot that never leaves the ground.
-fn landing_frame(heights: &[f64]) -> Option<usize> {
+/// The frames a foot lands on, from its height on each frame of a loop whose last frame repeats
+/// the first. None for a foot that never leaves the ground.
+fn landing_frames(heights: &[f64]) -> Vec<usize> {
     let n = heights.len().saturating_sub(1);
-    let lowest = (0..n).min_by(|&a, &b| heights[a].total_cmp(&heights[b]))?;
+    let lowest = heights.iter().copied().fold(f64::MAX, f64::min);
     let highest = heights.iter().copied().fold(f64::MIN, f64::max);
     // Down: within 2% of the foot's own rise and fall, so rig size does not matter.
-    let down = heights[lowest] + 0.02 * (highest - heights[lowest]);
-    // Step back from the lowest frame to the first one on the ground.
-    (0..n).map(|back| (lowest + n - back) % n).find(|&k| heights[(k + n - 1) % n] > down)
+    let down = lowest + 0.02 * (highest - lowest);
+    (0..n).filter(|&k| heights[k] <= down && heights[(k + n - 1) % n] > down).collect()
 }
 
 /// [`generate_walk_cycle_2d`] plus the time each foot lands, as (`footstep_L` / `footstep_R`, seconds)
 /// in time order. Read from the finished steps, not the stance phase: at a stride too long for
 /// the legs, the foot reaches the ground well after stance begins. Front legs report no landing.
-/// The hips ride up to `crouch_m` lower than the stride needs.
 pub(crate) fn generate_step_cycle_2d(
     rig: &Rig2D,
     name: String,
@@ -110,9 +123,16 @@ pub(crate) fn generate_step_cycle_2d(
     fps: f64,
     looped: bool,
     cfg: &WalkCycle2DConfig,
-    crouch_m: f64,
+    gait: &Gait2D,
 ) -> (Clip2D, Vec<(&'static str, f64)>) {
     let mut clip = Clip2D::new(name, duration, fps, looped);
+    // The body covers two strides a cycle. Length and speed are kept as asked; the stride gives way.
+    let wanted = cfg.stride_m.abs().max(1e-3);
+    let speed = if cfg.speed_mps.is_finite() { cfg.speed_mps } else { 0.0 };
+    let travel = speed * clip.duration;
+    let most = clip.num_frames() as f64 / 4.0;
+    let cycles = (travel.abs() / (2.0 * wanted * 1.15)).ceil().clamp(1.0, most.max(1.0)).floor();
+    let cfg = &WalkCycle2DConfig { stride_m: travel / (2.0 * cycles), speed_mps: speed, ..cfg.clone() };
     clip.declared_speed_mps = Some(cfg.speed_mps);
     let n = clip.num_frames();
     let mut tracks = init_link_tracks_2d(rig, n);
@@ -126,41 +146,40 @@ pub(crate) fn generate_step_cycle_2d(
     let ground_y = rig.ground_y.unwrap_or(0.0);
 
     // Discover left/right legs and arms by semantic tags or conventional names
-    let find_link = |tag: &str, fallback: &str| -> Option<LinkId> {
-        rig.links_with_tag(tag)
-            .first()
-            .copied()
-            .or_else(|| rig.link_id(fallback))
+    let find_link = |tag: &str, names: &[&str]| -> Option<LinkId> {
+        let tagged = rig.links_with_tag(tag).first().copied();
+        tagged.or_else(|| names.iter().find_map(|name| rig.link_id(name)))
     };
 
     // (upper, lower, foot, phase, bend, footstep event)
     let mut legs: Vec<(LinkId, LinkId, Option<LinkId>, f64, i8, Option<&'static str>)> = [
-        ("leg_L", "thigh_L", "shin_L", "shin_L", "foot_L", 0.25, 1i8, "footstep_L"),
-        ("leg_R", "thigh_R", "shin_R", "shin_R", "foot_R", 0.75, 1i8, "footstep_R"),
+        ("leg_L", ["thigh_L", "thigh_BL"], "shin_L", "shin_BL", "foot_L", 0.25, "footstep_L"),
+        ("leg_R", ["thigh_R", "thigh_BR"], "shin_R", "shin_BR", "foot_R", 0.75, "footstep_R"),
     ]
     .iter()
-    .filter_map(|&(ut, un, lt, ln, ft, phase, bend, step)| {
-        let u = find_link(ut, un)?;
-        let l = find_link(lt, ln).or_else(|| {
+    .enumerate()
+    .filter_map(|(i, &(ut, un, lt, ln, ft, phase, step))| {
+        let u = find_link(ut, &un)?;
+        let l = find_link(lt, &[lt, ln]).or_else(|| {
             rig.joints
                 .iter()
                 .find(|j| j.parent == u && !j.is_loop_closure)
                 .map(|j| j.child)
         })?;
         // A leg with no foot bone may carry the foot tag on its shin, as `build_quadruped_2d` does.
-        let f = find_link(ft, ft).filter(|&f| f != l);
-        Some((u, l, f, phase, bend, Some(step)))
+        let f = find_link(ft, &[ft]).filter(|&f| f != l);
+        Some((u, l, f, gait.leg_phases.map_or(phase, |p| p[i]), 1, Some(step)))
     })
     .collect();
 
     let mut arms: Vec<(LinkId, Option<LinkId>, f64)> = [
-        ("arm_L", "upper_arm_L", "forearm_L", 0.5),
-        ("arm_R", "upper_arm_R", "forearm_R", 0.0),
+        ("arm_L", ["upper_arm_L", "thigh_FL"], ["forearm_L", "shin_FL"], 0.5),
+        ("arm_R", ["upper_arm_R", "thigh_FR"], ["forearm_R", "shin_FR"], 0.0),
     ]
     .iter()
     .filter_map(|&(ut, un, ln, phase)| {
-        let u = find_link(ut, un)?;
-        let l = find_link(ln, ln).or_else(|| {
+        let u = find_link(ut, &un)?;
+        let l = find_link(ln[0], &ln).or_else(|| {
             rig.joints
                 .iter()
                 .find(|j| j.parent == u && !j.is_loop_closure)
@@ -189,7 +208,9 @@ pub(crate) fn generate_step_cycle_2d(
             });
             if let Some(lower) = paw {
                 let foot = rig.joints.iter().find(|j| j.parent == lower && !j.is_loop_closure).map(|j| j.child);
-                legs.push((upper, lower, foot, arm_phase + 0.25, -1, None));
+                let side = usize::from(arm_phase < 0.25);
+                let phase = gait.leg_phases.map_or(arm_phase + 0.25, |p| p[2 + side]);
+                legs.push((upper, lower, foot, phase, -1, None));
                 lean = lean.min(MAX_QUADRUPED_LEAN);
             } else {
                 arms.push((upper, lower, arm_phase));
@@ -202,7 +223,7 @@ pub(crate) fn generate_step_cycle_2d(
         parent_of[j.child.0] = Some(j.parent);
     }
 
-    let phase = |fi: usize| (fi as f64) / ((n - 1).max(1) as f64);
+    let phase = |fi: usize| cycles * (fi as f64) / ((n - 1).max(1) as f64);
 
     // The body covers two strides a cycle, so a planted foot moves back that fast.
     let beta = stance_beta(cfg.stance_fraction);
@@ -233,7 +254,7 @@ pub(crate) fn generate_step_cycle_2d(
         let bob = -cfg.bounce_m * (2.0 * theta).cos();
         (
             pelvis_rest.pos + Vec2::new(0.0, bob - drop),
-            -lean + 0.03 * (2.0 * theta).sin(),
+            -lean + 0.03 * (2.0 * theta).sin() + gait.rock_rad * theta.sin(),
         )
     };
     // Where the leg joins the body. A front leg hangs from the spine, all of which turns by the same amount, less
@@ -278,7 +299,7 @@ pub(crate) fn generate_step_cycle_2d(
             }
         }
     }
-    let hip_drop = (hip_drop + crouch_m).min(hip_drop_cap);
+    let hip_drop = (hip_drop + gait.crouch_m).min(hip_drop_cap);
 
     let mut foot_heights = vec![Vec::with_capacity(n); legs.len()];
     for fi in 0..n {
@@ -381,11 +402,11 @@ pub(crate) fn generate_step_cycle_2d(
         );
     }
 
-    let mut landings: Vec<(&'static str, f64)> = legs
-        .iter()
-        .zip(&foot_heights)
-        .filter_map(|(&(.., step), heights)| Some((step?, clip.times[landing_frame(heights)?])))
-        .collect();
+    let mut landings: Vec<(&'static str, f64)> = Vec::new();
+    for (&(.., step), heights) in legs.iter().zip(&foot_heights) {
+        let Some(step) = step else { continue };
+        landings.extend(landing_frames(heights).into_iter().map(|k| (step, clip.times[k])));
+    }
     landings.sort_by(|a, b| a.1.total_cmp(&b.1));
     (clip, landings)
 }

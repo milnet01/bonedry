@@ -6,7 +6,7 @@ use crate::{merge_pack_reports, LintConfig};
 use bonedry_bind::deform_skinned_mesh_2d;
 use bonedry_core::d2::angle_diff;
 use bonedry_core::{
-    Clip2D, Joint2D, JointKind2D, LinkId, LintIssue, LintReport, LintRuleAddon, LintSeverity, Rig2D,
+    Clip2D, Joint2D, JointKind2D, Link2D, LinkId, LintIssue, LintReport, LintRuleAddon, LintSeverity, Rig2D,
     RootMotionMode, Rot2, SweptCollision, Transform2D, Vec2, Vec3,
 };
 use bonedry_solve::{link_pair_distance_2d, ColliderSet2D};
@@ -129,15 +129,10 @@ fn check_smoothness_and_limits_2d(rig: &Rig2D, clip: &Clip2D, cfg: &LintConfig) 
             let v0 = (tr.positions[1] - tr.positions[0]) / dt;
             let v1 = (tr.positions[n - 1] - tr.positions[n - 2]) / dt;
             // Curvature-calibrated seam tolerance (check both sides of the seam)
-            let acc_scale = if n >= 4 {
-                let a0 = (tr.positions[2] - tr.positions[1] * 2.0 + tr.positions[0]).length() / dt;
-                let a1 = (tr.positions[n - 1] - tr.positions[n - 2] * 2.0 + tr.positions[n - 3]).length() / dt;
-                a0.max(a1)
-            } else {
-                0.0
-            };
+            let bends: Vec<f64> = tr.positions.windows(3).map(|p| (p[2] - p[1] * 2.0 + p[0]).length() / dt).collect();
+            let acc_scale = bend_allowance(&bends);
             let v_jump = v0.distance(v1);
-            if v_jump > cfg.loop_vel_tol_mps + 2.0 * acc_scale {
+            if v_jump > cfg.loop_vel_tol_mps + acc_scale {
                 rep.push(LintIssue {
                     severity: LintSeverity::Warning,
                     code: "LOOP_SEAM_VEL_2D".into(),
@@ -154,14 +149,10 @@ fn check_smoothness_and_limits_2d(rig: &Rig2D, clip: &Clip2D, cfg: &LintConfig) 
             let w0 = angle_diff(tr.angles[0], tr.angles[1]) / dt;
             let w1 = angle_diff(tr.angles[n - 2], tr.angles[n - 1]) / dt;
             let w_jump = (w0 - w1).abs();
-            let alpha_scale = if n >= 4 {
-                let da0 = (angle_diff(tr.angles[1], tr.angles[2]) - angle_diff(tr.angles[0], tr.angles[1])).abs() / dt;
-                let da1 = (angle_diff(tr.angles[n - 2], tr.angles[n - 1]) - angle_diff(tr.angles[n - 3], tr.angles[n - 2])).abs() / dt;
-                da0.max(da1)
-            } else {
-                0.0
-            };
-            if !clip.is_stylized_stepped && w_jump > cfg.loop_rot_vel_tol_radps + 2.0 * alpha_scale {
+            let bends: Vec<f64> =
+                tr.angles.windows(3).map(|a| (angle_diff(a[1], a[2]) - angle_diff(a[0], a[1])).abs() / dt).collect();
+            let alpha_scale = bend_allowance(&bends);
+            if !clip.is_stylized_stepped && w_jump > cfg.loop_rot_vel_tol_radps + alpha_scale {
                 rep.push(LintIssue {
                     severity: LintSeverity::Warning,
                     code: "LOOP_SEAM_ROT_2D".into(),
@@ -267,6 +258,14 @@ fn check_smoothness_and_limits_2d(rig: &Rig2D, clip: &Clip2D, cfg: &LintConfig) 
     rep
 }
 
+/// How far the speed may change from one frame to the next across the loop seam, given how far it changes at each frame
+/// inside the clip: twice the change on either side, or a little more than the clip's own sharpest turn. A clip of
+/// several strides makes the turn at its seam inside it too.
+fn bend_allowance(bends: &[f64]) -> f64 {
+    let [first, .., last] = bends else { return 0.0 };
+    (2.0 * first.max(*last)).max(1.1 * bends.iter().copied().fold(0.0, f64::max))
+}
+
 /// Check 2D foot slide during ground stance & 2D skinned mesh triangle inversion (`SKIN_FOLD_2D`).
 fn check_organic_and_skinning_2d(
     rig: &Rig2D,
@@ -288,15 +287,12 @@ fn check_organic_and_skinning_2d(
             RootMotionMode::Extract => 0.0,
             _ => c.declared_speed_mps.unwrap_or(0.0),
         };
-        let foot_links: Vec<LinkId> = rig
-            .links
-            .iter()
-            .filter(|l| {
-                l.tags.iter().any(|t| t.starts_with("foot"))
-                    || l.name.to_ascii_lowercase().contains("foot")
-            })
-            .map(|l| l.id)
-            .collect();
+        let is_foot = |l: &Link2D| l.tags.iter().any(|t| t.starts_with("foot")) || l.name.to_ascii_lowercase().contains("foot");
+        let sole = |l: &Link2D| l.rest_world.pos.y.min(rig.bone_segment_world(l.id).1.y);
+        let ground = rig.links.iter().filter(|l| is_foot(l)).map(sole).fold(f64::INFINITY, f64::min);
+        // A hand that stands on the ground at rest is a front paw.
+        let is_paw = |l: &Link2D| l.tags.iter().any(|t| t.starts_with("hand")) && sole(l) < ground + 0.02;
+        let foot_links = rig.links.iter().filter(|l| is_foot(l) || is_paw(l)).map(|l| l.id);
 
         for fid in foot_links {
             let Some(tr) = c.link_tracks.iter().find(|t| t.link_id == fid) else {

@@ -2,7 +2,7 @@ use bonedry_bind::{build_biped_2d, build_quadruped_2d};
 use bonedry_core::{AnimEvent, Clip2D, LinkId, LinkTrack2D, Rig2D, RootMotionMode, Rot2, SlotSwap2D, Vec2};
 use bonedry_lint::{lint_rig_and_clip_2d, LintConfig};
 use bonedry_motion::{
-    apply_motion_polish_2d, generate_dodge_roll_2d, apply_additive_layer_2d, apply_hitstop_2d, apply_root_motion_2d, apply_squash_stretch_2d, generate_crouch_walk_2d, generate_jump_cycle_2d, generate_run_cycle_2d, generate_strafe_pack_2d, generate_walk_cycle_2d,
+    apply_motion_polish_2d, generate_dodge_roll_2d, apply_additive_layer_2d, apply_hitstop_2d, apply_root_motion_2d, apply_squash_stretch_2d, generate_crouch_walk_2d, generate_jump_arc_2d, generate_quadruped_gait_2d, generate_jump_cycle_2d, generate_run_cycle_2d, generate_strafe_pack_2d, generate_walk_cycle_2d,
     mirror_clip_2d, rollout_rig2d_policy, spring_decay_vec2, transition_inertial_quintic_2d, PolicyLayer,
     PolicyMetadata, PolicyMlp, RigRl2DEnv, RigRl2DSpec, WalkCycle2DConfig,
 };
@@ -112,8 +112,7 @@ fn walk_and_crouch_2d_keep_the_planted_foot_down() {
     }
 }
 
-/// A foot within 15 mm of the ground moves back at the speed its stride sets, to 0.2 m/s. The
-/// foot-slide lint compares it with the clip's declared speed instead.
+/// A foot within 15 mm of the ground moves back at the clip's speed, to 0.2 m/s.
 #[test]
 fn walk_and_crouch_2d_feet_do_not_slide() {
     let rig = build_biped_2d("hero", "side");
@@ -122,17 +121,16 @@ fn walk_and_crouch_2d_feet_do_not_slide() {
         let cfg = WalkCycle2DConfig { stride_m, ..WalkCycle2DConfig::default() };
         for fps in [30.0, 60.0] {
             let name = format!("walk_{stride_m}_{fps}");
-            clips.push((stride_m, generate_walk_cycle_2d(&rig, name, 1.0, fps, true, &cfg)));
+            clips.push(generate_walk_cycle_2d(&rig, name, 1.0, fps, true, &cfg));
         }
-        clips.push((stride_m, generate_crouch_walk_2d(&rig, format!("crouch_{stride_m}"), 1.0, 30.0, 0.8, stride_m)));
+        clips.push(generate_crouch_walk_2d(&rig, format!("crouch_{stride_m}"), 1.0, 30.0, 0.8, stride_m));
     }
-    for (stride, clip) in &clips {
+    for clip in &clips {
         for foot in ["foot_L", "foot_R"] {
             let p = &track_2d(clip, foot).positions;
             let low = p.iter().map(|p| p.y).fold(f64::MAX, f64::min) + 0.015;
             for w in p.windows(2).filter(|w| w[0].y <= low && w[1].y <= low) {
-                // The body covers two strides in the one-second clip.
-                let slide = ((w[1].x - w[0].x) * clip.fps + 2.0 * stride).abs();
+                let slide = ((w[1].x - w[0].x) * clip.fps + clip.declared_speed_mps.unwrap()).abs();
                 assert!(slide < 0.2, "{}: {foot} slides at {slide:.2} m/s", clip.name);
             }
         }
@@ -200,7 +198,7 @@ fn walk_run_and_crouch_2d_keep_quadruped_legs_joined_and_planted() {
         generate_run_cycle_2d(&dog, "run", 0.6, 200.0, 2.5, 0.85),
         generate_crouch_walk_2d(&dog, "crouch", 1.0, 120.0, 0.8, 0.5),
     ];
-    for (clip, stride) in clips.iter().zip([0.5, 0.85, 0.5]) {
+    for clip in &clips {
         for (body, thigh, shin) in [
             ("pelvis", "thigh_BL", "shin_BL"),
             ("pelvis", "thigh_BR", "shin_BR"),
@@ -227,9 +225,8 @@ fn walk_run_and_crouch_2d_keep_quadruped_legs_joined_and_planted() {
                 let height = paw.y - paw_rest;
                 assert!(height > -0.002, "{}: {shin} sinks {:.3} m into the ground", clip.name, -height);
                 down += usize::from(height < 0.002);
-                // The body covers two strides a clip.
                 if let Some(x) = planted_at.filter(|_| height < 0.002) {
-                    let slide = ((paw.x - x) * clip.fps + 2.0 * stride / clip.duration).abs();
+                    let slide = ((paw.x - x) * clip.fps + clip.declared_speed_mps.unwrap()).abs();
                     assert!(slide < 0.2, "{}: {shin} slides at {slide:.2} m/s on frame {k}", clip.name);
                 }
                 planted_at = (height < 0.002).then_some(paw.x);
@@ -526,4 +523,95 @@ fn a_2d_figure_floats_without_gravity() {
     for tr in &clip.link_tracks {
         assert!(tr.positions[0].distance(*tr.positions.last().unwrap()) < 1e-3, "{}", tr.link_name);
     }
+}
+
+/// Whatever length, stride and speed are asked for, the feet keep up with the speed that the clip declares, and the
+/// clip keeps its length (BONEDRY-0071).
+#[test]
+fn a_2d_figure_moves_as_fast_as_its_feet() {
+    let mut wrong = Vec::new();
+    for rig in [build_biped_2d("hero", "side"), build_quadruped_2d("dog")] {
+        for duration in [0.6, 1.0, 2.0, 3.1] {
+            for (stride_m, speed_mps) in [(0.72, 1.4), (0.5, 1.4), (0.6, 0.8)] {
+                let cfg = WalkCycle2DConfig { stride_m, speed_mps, ..WalkCycle2DConfig::default() };
+                let clip = generate_walk_cycle_2d(&rig, "walk", duration, 60.0, true, &cfg);
+                assert_eq!((clip.duration, clip.declared_speed_mps), (duration, Some(speed_mps)));
+                let rep = lint_rig_and_clip_2d(&rig, Some(&clip), &LintConfig::default(), &[]);
+                let slides = rep.issues.iter().filter(|i| i.code == "FOOT_SLIDE_2D");
+                wrong.extend(slides.map(|i| format!("{} {duration} s, {stride_m} m at {speed_mps}: {}", rig.name, i.message)));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+    let rig = build_biped_2d("hero", "side");
+    let long = generate_run_cycle_2d(&rig, "run", 1.4, 60.0, 2.5, 0.85);
+    assert_eq!(long.events.len(), 4, "two strides of the run fit in the clip: {:?}", long.events);
+    // Walking backwards, the feet go the other way.
+    let back = generate_walk_cycle_2d(&rig, "back", 1.0, 60.0, true, &WalkCycle2DConfig { speed_mps: -1.0, ..WalkCycle2DConfig::default() });
+    let rep = lint_rig_and_clip_2d(&rig, Some(&back), &LintConfig::default(), &[]);
+    assert!(rep.issues.iter().all(|i| i.code != "FOOT_SLIDE_2D"), "{:?}", rep.issues);
+}
+
+/// Lowest point that the end of a paw reaches over the ground it stands on at rest, and its highest.
+fn paw_heights(dog: &Rig2D, clip: &Clip2D, shin: &str) -> (f64, f64) {
+    let id = dog.link_id(shin).unwrap();
+    let tip = Vec2::new(dog.links[id.0].bone_length.unwrap(), 0.0);
+    let rest = dog.bone_segment_world(id).1.y;
+    let heights = clip.times.iter().map(|&t| clip.sample_link_pose(id, t).unwrap().transform_point(tip).y - rest);
+    heights.fold((f64::MAX, f64::MIN), |(lo, hi), h| (lo.min(h), hi.max(h)))
+}
+
+/// A trotting or galloping animal plants all four paws, and nothing of it goes into the ground (BONEDRY-0040).
+#[test]
+fn a_2d_quadruped_gait_plants_its_paws() {
+    let dog = build_quadruped_2d("dog");
+    let shins = ["shin_BL", "shin_BR", "shin_FL", "shin_FR"];
+    for (gait, duration, speed) in [("trot", 0.8, 1.8), ("trot", 1.5, 2.5), ("gallop", 0.5, 4.0), ("gallop", 1.3, 5.0)] {
+        let clip = generate_quadruped_gait_2d(&dog, gait, duration, 60.0, gait, speed);
+        assert_eq!((clip.duration, clip.declared_speed_mps), (duration, Some(speed)));
+        let rep = lint_rig_and_clip_2d(&dog, Some(&clip), &LintConfig::default(), &[]);
+        let slides: Vec<_> = rep.issues.iter().filter(|i| i.code == "FOOT_SLIDE_2D").map(|i| &i.message).collect();
+        assert!(slides.is_empty(), "{gait} {duration} s at {speed}: {slides:#?}");
+        for shin in shins {
+            let (low, high) = paw_heights(&dog, &clip, shin);
+            assert!(low.abs() < 0.002 && high > 0.04, "{gait} at {speed}: {shin} moves between {low:.3} and {high:.3} m");
+            let knee = clip.link_tracks.iter().find(|t| t.link_name == shin).unwrap();
+            assert!(knee.positions.iter().all(|p| p.y > 0.08), "{gait} at {speed}: the knee of {shin} is on the ground");
+        }
+    }
+    // The slide check sees the front paws, though they are tagged as hands.
+    let mut clip = generate_quadruped_gait_2d(&dog, "trot", 0.8, 60.0, "trot", 1.8);
+    clip.declared_speed_mps = Some(3.0);
+    let rep = lint_rig_and_clip_2d(&dog, Some(&clip), &LintConfig::default(), &[]);
+    let seen = |s: &str| rep.issues.iter().any(|i| i.code == "FOOT_SLIDE_2D" && i.links == [s.to_string()]);
+    assert!(shins.iter().all(|s| seen(s)), "{:?}", rep.issues);
+    // Crouching for a jump keeps the paws out of the ground.
+    let clip = generate_jump_arc_2d(&dog, "arc", 0.9, 60.0, 0.5, 1.0);
+    for shin in shins {
+        let (low, _) = paw_heights(&dog, &clip, shin);
+        assert!(low > -0.002, "{shin} goes {:.3} m into the ground", -low);
+    }
+}
+
+/// A fast gait drawn with few frames is not a jump at the loop seam; a movement that turns back sharply there is.
+#[test]
+fn the_2d_loop_seam_is_judged_by_the_clips_own_turns() {
+    let dog = build_quadruped_2d("dog");
+    let jumps = |clip: &Clip2D| {
+        let rep = lint_rig_and_clip_2d(&dog, Some(clip), &LintConfig::default(), &[]);
+        rep.issues.into_iter().filter(|i| i.code.starts_with("LOOP_SEAM")).map(|i| i.message).collect::<Vec<_>>()
+    };
+    for (gait, duration, speed) in [("gallop", 0.9, 4.0), ("gallop", 0.6, 3.8), ("trot", 0.8, 1.8), ("trot", 1.0, 2.5)] {
+        let clip = generate_quadruped_gait_2d(&dog, gait, duration, 30.0, gait, speed);
+        assert!(jumps(&clip).is_empty(), "{gait} {duration} s at {speed}: {:?}", jumps(&clip));
+    }
+    let mut clip = generate_quadruped_gait_2d(&dog, "trot", 1.0, 30.0, "trot", 1.8);
+    let last = (clip.num_frames() - 1) as f64;
+    for tr in &mut clip.link_tracks {
+        for k in 0..tr.positions.len() {
+            let arc = (std::f64::consts::PI * k as f64 / last).sin();
+            (tr.positions[k], tr.angles[k]) = (Vec2::new(0.0, 0.3 * arc), 0.8 * arc);
+        }
+    }
+    assert_eq!(jumps(&clip).len(), 2 * dog.links.len());
 }

@@ -1,6 +1,6 @@
 //! 2D Gamedev Action, Combat, Pose-Mirroring, Upper-Body Layering & Root-Motion Generators.
 
-use crate::d2::locomotion::{generate_step_cycle_2d, WalkCycle2DConfig};
+use crate::d2::locomotion::{generate_step_cycle_2d, Gait2D, WalkCycle2DConfig};
 use crate::d2::procedural::{init_link_tracks_2d, push_frame_poses_2d};
 use crate::gamedev::{layer_events, other_side, RUN_STANCE};
 use bonedry_core::d2::angle_diff;
@@ -140,7 +140,7 @@ pub fn generate_run_cycle_2d(
             stance_fraction: RUN_STANCE,
             ..WalkCycle2DConfig::default()
         },
-        0.0,
+        &Gait2D::default(),
     );
     for (name, time) in landings {
         clip.events.push(AnimEvent { time, name: name.into(), value: Some("run".into()) });
