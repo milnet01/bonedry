@@ -501,6 +501,102 @@ impl RigGraph {
             .fold(0.0, f64::max)
     }
 
+    /// Make the rig `factor` times as large, of the same material. Joints, motors and tendons grow as strong
+    /// as the new weight needs: a weight grows with the cube of the size, a turning force with its fourth power.
+    pub fn scale_by(&mut self, factor: f64) {
+        let resize = |mesh: &mut Arc<TriMesh>| Arc::make_mut(mesh).scale_by(factor);
+        let (weight, time) = (factor.powi(3), factor.sqrt());
+        for l in &mut self.links {
+            l.rest_world.pos *= factor;
+            if let Some(tail) = &mut l.bone_tail_local {
+                *tail *= factor;
+            }
+            l.mesh.iter_mut().chain(&mut l.collision_hulls).chain(l.lod_meshes.iter_mut().map(|(_, m)| m)).for_each(resize);
+            if let SkinBinding::Skinned { cor_centers: Some(centers), .. } = &mut l.skin {
+                centers.iter_mut().for_each(|c| *c *= factor);
+            }
+            let body = &mut l.inertial;
+            body.mass *= weight;
+            body.volume *= weight;
+            body.com_local *= factor;
+            body.inertia_com = body.inertia_com.scale(factor.powi(5));
+            body.diag_inertia *= factor.powi(5);
+            body.max_radius_from_com *= factor;
+        }
+        // How far a softness in m/N gives under a weight that has grown.
+        let give = factor / weight;
+        let mut travels = Vec::with_capacity(self.joints.len());
+        for j in &mut self.joints {
+            j.anchor_parent *= factor;
+            j.anchor_child *= factor;
+            // A slider's force and travel; a turning joint's torque and angle.
+            let (force, travel) = match &mut j.kind {
+                JointKind::Slider { range, .. } => {
+                    *range = range.map(|(lo, hi)| (lo * factor, hi * factor));
+                    (weight, factor)
+                }
+                _ => (weight * factor, 1.0),
+            };
+            j.max_torque = j.max_torque.map(|t| t * force);
+            j.damping *= force * time / travel;
+            j.armature *= force * factor / travel;
+            for a in self.actuators.iter_mut().filter(|a| a.joint == j.id) {
+                a.kp *= force / travel;
+                a.ctrl_range = a.ctrl_range.map(|(lo, hi)| (lo * travel, hi * travel));
+            }
+            travels.push(travel);
+        }
+        for e in &mut self.equalities {
+            match e {
+                EqualityConstraint::Connect { anchor_a, anchor_b, compliance, .. } | EqualityConstraint::Weld { anchor_a, anchor_b, compliance, .. } => {
+                    *anchor_a *= factor;
+                    *anchor_b *= factor;
+                    *compliance *= give;
+                }
+                EqualityConstraint::GearCouple { master_joint, slave_joint, ratio, phase_offset, .. } => {
+                    *ratio *= travels[slave_joint.0] / travels[master_joint.0];
+                    *phase_offset *= travels[slave_joint.0];
+                }
+            }
+        }
+        for p in &mut self.pistons {
+            p.base_anchor *= factor;
+            p.target_anchor *= factor;
+            p.stroke_range = (p.stroke_range.0 * factor, p.stroke_range.1 * factor);
+            p.compliance *= give;
+        }
+        for t in &mut self.tendons {
+            t.via_sites.iter_mut().for_each(|(_, site)| *site *= factor);
+            t.stiffness *= weight / factor;
+            t.damping *= weight / factor * time;
+        }
+        for sm in &mut self.skinned_meshes {
+            sm.rest_world.pos *= factor;
+            resize(&mut sm.mesh);
+            sm.inverse_bind_transforms.iter_mut().for_each(|ib| ib.pos *= factor);
+            sm.cor_centers.iter_mut().flatten().for_each(|c| *c *= factor);
+        }
+        for c in &mut self.cloths {
+            c.rest_positions.iter_mut().for_each(|p| *p *= factor);
+            c.pins.iter_mut().for_each(|pin| pin.local_offset *= factor);
+            c.material.thickness *= factor;
+        }
+        for g in &mut self.grooms {
+            g.guide_roots_local.iter_mut().chain(g.guide_rest_cvs.iter_mut().flatten()).for_each(|p| *p *= factor);
+            g.width_root *= factor;
+            g.width_tip *= factor;
+            g.material.thickness *= factor;
+        }
+        self.sockets.iter_mut().for_each(|s| s.local_offset *= factor);
+        for p in &mut self.equipped_props {
+            p.local_offset *= factor;
+            resize(&mut p.mesh);
+            p.base_local *= factor;
+            p.tip_local *= factor;
+            p.offhand_grip_local.iter_mut().for_each(|g| *g *= factor);
+        }
+    }
+
     pub fn total_mass(&self) -> f64 {
         self.links.iter().map(|l| l.inertial.mass).sum()
     }

@@ -1137,34 +1137,7 @@ impl BoneDryEngine {
                     .transpose()?
                     .unwrap_or(1.0)
                     .clamp(0.15, 5.0);
-                for l in &mut rig.links {
-                    l.rest_world.pos = l.rest_world.pos * factor;
-                    if let Some(ref mut bt) = l.bone_tail_local {
-                        *bt = *bt * factor;
-                    }
-                    if let Some(ref m) = l.mesh {
-                        let mut nm = (**m).clone();
-                        nm.scale_by(factor);
-                        l.mesh = Some(Arc::new(nm));
-                    }
-                }
-                for sm in &mut rig.skinned_meshes {
-                    sm.rest_world.pos = sm.rest_world.pos * factor;
-                    let mut nm = (*sm.mesh).clone();
-                    nm.scale_by(factor);
-                    sm.mesh = Arc::new(nm);
-                    for ib in &mut sm.inverse_bind_transforms {
-                        ib.pos = ib.pos * factor;
-                    }
-                    if let Some(ref mut cors) = sm.cor_centers {
-                        for c in cors {
-                            *c = *c * factor;
-                        }
-                    }
-                }
-                for s in &mut rig.sockets {
-                    s.local_offset = s.local_offset * factor;
-                }
+                rig.scale_by(factor);
                 Ok(RuntimeVal::Rig(rig))
             }
             "turn" => {

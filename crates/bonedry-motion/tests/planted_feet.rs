@@ -4,7 +4,8 @@ use bonedry_bind::{build_biped_2d, build_standard_biped_rig, GvbConfig};
 use bonedry_core::{Clip, Clip2D, LintReport, Rig2D, RigGraph, Rot2, Vec2, Vec3};
 use bonedry_lint::{lint_rig_and_clip, lint_rig_and_clip_2d, LintConfig};
 use bonedry_motion::{
-    apply_foot_lock_2d, generate_dodge_roll_2d, generate_dodge_roll_3d, generate_jump_arc_2d, generate_jump_arc_3d,
+    apply_additive_layer_2d, apply_additive_layer_3d, apply_foot_lock_2d, apply_squash_stretch_2d, apply_squash_stretch_3d, generate_crouch_walk_3d, generate_run_cycle_2d,
+    generate_run_cycle_3d, generate_swing_attack_3d, generate_walk_cycle, StrideWheelConfig, generate_dodge_roll_2d, generate_dodge_roll_3d, generate_jump_arc_2d, generate_jump_arc_3d,
 };
 
 use std::f64::consts::PI;
@@ -103,6 +104,74 @@ fn jump_and_dodge_2d_stand_on_their_feet() {
         check(generate_jump_arc_2d(&rig, "2D jump", 0.75, fps, 0.65, 0.6), fps, 0.6);
         check(generate_dodge_roll_2d(&rig, "2D dodge", 0.62, fps, 1.0, 1.35), fps, 1.35);
         check(generate_dodge_roll_2d(&rig, "2D dodge back", 0.62, fps, -1.0, 1.35), fps, -1.35);
+    }
+}
+
+/// A crouching walk and a layered chest leave no bone behind (BONEDRY-0072, 0052).
+#[test]
+fn crouching_and_layered_bodies_stay_joined() {
+    let rig: RigGraph =
+        build_standard_biped_rig("hero", &GvbConfig { resolution: 16, compute_cor: false, ..GvbConfig::default() }).unwrap();
+    let id = |n: &str| rig.link_id(n).unwrap();
+    let crouch = generate_crouch_walk_3d(&rig, "crouch", 30.0, 0.8, 0.55);
+    let run = generate_run_cycle_3d(&rig, "run", 30.0, 3.2, 1.25, Vec3::X);
+    let swing = generate_swing_attack_3d(&rig, "swing", 0.6, 30.0, "right", 30.0, 0.24);
+    let chest = apply_additive_layer_3d(&rig, &run, &swing, &[id("chest")], 1.0, "chest");
+    for clip in [&crouch, &chest] {
+        for j in &rig.joints {
+            let (a, b) = (&clip.link_tracks[j.parent.0], &clip.link_tracks[j.child.0]);
+            for k in 0..clip.num_frames() {
+                let gap = a.positions[k] + a.rotations[k].rotate_vec3(j.anchor_parent) - b.positions[k] - b.rotations[k].rotate_vec3(j.anchor_child);
+                // A walk itself leaves 2 mm at the chest, which turns against the hips.
+                assert!(gap.length() < 4e-3, "{}: {} is {:.3} m off {} at frame {k}", clip.name, b.link_name, gap.length(), a.link_name);
+            }
+        }
+    }
+    let walk = generate_walk_cycle(&rig, "walk", 30.0, &StrideWheelConfig { speed_mps: 0.8, stride_length_m: 0.55, ..Default::default() });
+    let hips = |c: &Clip| c.link_tracks[id("pelvis").0].positions.iter().map(|p| p.z).sum::<f64>() / c.num_frames() as f64;
+    assert!(hips(&walk) - hips(&crouch) > 0.1, "a crouch lowers the hips from {} to {}", hips(&walk), hips(&crouch));
+    assert_clean("crouch", 30.0, &lint_rig_and_clip(&rig, Some(&crouch), &config(), &[]));
+
+    let flat = build_biped_2d("hero", "side");
+    let torso = flat.link_id("torso").unwrap();
+    let run = generate_run_cycle_2d(&flat, "run", 0.6, 30.0, 2.5, 1.0);
+    let mut lean = run.clone();
+    lean.link_tracks[torso.0].angles.iter_mut().for_each(|a| *a += 0.4);
+    let layered = apply_additive_layer_2d(&flat, &run, &lean, &[torso], 1.0, "torso 2D");
+    let gap = |clip: &Clip2D, a: usize, b: usize, k: usize| {
+        let j = flat.joints.iter().find(|j| (j.parent.0, j.child.0) == (a, b)).unwrap();
+        let (a, b) = (&clip.link_tracks[a], &clip.link_tracks[b]);
+        (a.positions[k] + Rot2::from_angle(a.angles[k]).rotate(j.anchor_parent) - b.positions[k] - Rot2::from_angle(b.angles[k]).rotate(j.anchor_child)).length()
+    };
+    for j in &flat.joints {
+        for k in 0..layered.num_frames() {
+            let (now, before) = (gap(&layered, j.parent.0, j.child.0, k), gap(&run, j.parent.0, j.child.0, k));
+            // The torso takes the other clip's place on the hips; every other joint is the run's own.
+            assert!(j.child == torso || (now - before).abs() < 1e-3, "2D {}: {now:.3} m apart at frame {k}, {before:.3} before", j.name);
+        }
+    }
+}
+
+/// A layer that weighs nothing changes nothing, on a squashed body too (BONEDRY-0052).
+#[test]
+fn a_layer_of_no_weight_changes_nothing() {
+    let rig = build_standard_biped_rig("hero", &GvbConfig { resolution: 16, compute_cor: false, ..GvbConfig::default() }).unwrap();
+    let mut run = generate_run_cycle_3d(&rig, "run", 30.0, 3.2, 1.25, Vec3::X);
+    apply_squash_stretch_3d(&rig, &mut run, &[], 0.4, None, 0.2);
+    let same = apply_additive_layer_3d(&rig, &run, &run, &[rig.link_id("chest").unwrap()], 0.0, "same");
+    for (a, b) in run.link_tracks.iter().zip(&same.link_tracks) {
+        for k in 0..run.num_frames() {
+            assert!((a.positions[k] - b.positions[k]).length() < 1e-9 && (a.scales[k] - b.scales[k]).length() < 1e-9, "{} at frame {k}", a.link_name);
+        }
+    }
+    let flat = build_biped_2d("hero", "side");
+    let mut run = generate_run_cycle_2d(&flat, "run", 0.6, 30.0, 2.5, 1.0);
+    apply_squash_stretch_2d(&flat, &mut run, &[], 0.4);
+    let same = apply_additive_layer_2d(&flat, &run, &run, &[flat.link_id("torso").unwrap()], 0.0, "same");
+    for (a, b) in run.link_tracks.iter().zip(&same.link_tracks) {
+        for k in 0..run.num_frames() {
+            assert!((a.positions[k] - b.positions[k]).length() < 1e-9 && (a.scales[k] - b.scales[k]).length() < 1e-9, "2D {} at frame {k}", a.link_name);
+        }
     }
 }
 

@@ -1,4 +1,5 @@
 use bonedry_cli::BoneDryEngine;
+use bonedry_core::{ActuatorSpec, EqualityConstraint, LinkId, PistonSpec, Vec3};
 use std::path::{Path, PathBuf};
 
 fn repo_root() -> PathBuf {
@@ -787,4 +788,107 @@ fn turn_refuses_a_missing_angle_or_input() {
         let err = eval_glb(script).unwrap_err();
         assert!(err.contains(want), "{err}");
     }
+}
+
+/// A rig made twice as large is the rig its script gives with every length doubled (BONEDRY-0051).
+#[test]
+fn a_scaled_rig_is_the_rig_built_at_that_size() {
+    let script = r#"
+rig = assembly() | part_box("base", size=(@0.4,@0.4,@0.1)) | part_box("arm", size=(@0.05,@0.06,@0.3), at=(@0.1,0,@0.2))
+  | part_box("slide", size=(@0.05,@0.05,@0.1), at=(@0.1,0,@0.4)) | rig_from_parts(root="base")
+  | joint("turn", parent="base", child="arm", type="hinge", anchor=(@0.1,0,@0.05), axis=(0,1,0), range=(-90,90))
+  | joint("push", parent="arm", child="slide", type="slider", anchor=(@0.1,0,@0.35), axis=(0,0,1), range=(@-0.05,@0.05))
+  | loop_connect("c", a="base", b="slide", at=(@0.1,0,@0.2)) | tendon("t", via=[("base",(@0.1,0,0)),("slide",(@0.1,0,@0.4))])
+  | socket("grip", parent="arm", at=(0,0,@0.1)) | gear_couple("rack", master="turn", slave="push", ratio=@0.02, phase=@0.01)
+"#;
+    let build = |scale: f64| {
+        let mut sized = script.split('@');
+        let mut text = sized.next().unwrap().to_string();
+        for part in sized {
+            let end = part.find(|c: char| !matches!(c, '0'..='9' | '.' | '-')).unwrap();
+            text += &format!("{}{}", part[..end].parse::<f64>().unwrap() * scale, &part[end..]);
+        }
+        let mut engine = BoneDryEngine::new_in_memory();
+        engine.eval_script(&text, false, &[], None).expect(&text);
+        let mut rig = engine.store.current.rig.as_deref().unwrap().clone();
+        rig.links[1].collision_hulls = vec![rig.links[1].mesh.clone().unwrap()];
+        rig.links[1].lod_meshes = vec![(1, rig.links[1].mesh.clone().unwrap())];
+        for j in &mut rig.joints {
+            (j.max_torque, j.damping, j.armature) = (Some(1.0), 1.0, 1.0);
+        }
+        rig.actuators = [0, 1].map(|j| ActuatorSpec { name: "motor".into(), joint: rig.joints[j].id, gear: 1.0, ctrl_range: None, kp: 1.0 }).into();
+        for e in &mut rig.equalities {
+            if let EqualityConstraint::Connect { compliance, .. } = e {
+                *compliance = 1.0;
+            }
+        }
+        rig.pistons = vec![PistonSpec {
+            name: "ram".into(), base_link: LinkId(0), base_anchor: Vec3::X * scale, target_link: LinkId(1), target_anchor: Vec3::Y * scale,
+            cylinder_link: LinkId(1), rod_link: LinkId(2), stroke_range: (0.1 * scale, 0.2 * scale), compliance: 1.0,
+        }];
+        (rig.tendons[0].stiffness, rig.tendons[0].damping) = (1.0, 1.0);
+        rig
+    };
+    fn same(at: &str, a: &serde_json::Value, b: &serde_json::Value) {
+        use serde_json::Value::{Array, Number, Object};
+        // How strong a joint, tendon or thread is, no length in the script says.
+        let strength = ["damping", "armature", "stiffness", "thickness", "max_torque", "kp", "compliance"].iter().any(|s| at.ends_with(s));
+        match (a, b) {
+            (Array(x), Array(y)) => {
+                assert_eq!(x.len(), y.len(), "{at}");
+                x.iter().zip(y).enumerate().for_each(|(i, (x, y))| same(&format!("{at}/{i}"), x, y));
+            }
+            (Object(x), Object(y)) => {
+                assert_eq!(x.len(), y.len(), "{at}");
+                x.iter().for_each(|(k, v)| same(&format!("{at}/{k}"), v, &y[k]));
+            }
+            (Number(x), Number(y)) if !strength => {
+                let (x, y) = (x.as_f64().unwrap(), y.as_f64().unwrap());
+                assert!((x - y).abs() <= 1e-6 * (1.0 + x.abs()), "{at}: {x} is not {y}");
+            }
+            _ => assert!(strength || a == b, "{at}: {a} is not {b}"),
+        }
+    }
+    let (mut scaled, built) = (build(1.0), build(2.0));
+    scaled.scale_by(2.0);
+    // A cape hangs a fixed distance off its bone, so it is compared with itself.
+    let mut caped = BoneDryEngine::new_in_memory();
+    caped.eval_script("r = biped_rig(\"hero\", res=16, cor=false) | cloth_cape() | groom_curves()\ns = r | scale_rig(2.0)", false, &[], None).unwrap();
+    let big = caped.store.current.rig.as_deref().unwrap().clone();
+    caped.eval_script("r = biped_rig(\"hero\", res=16, cor=false) | cloth_cape() | groom_curves()", false, &[], None).unwrap();
+    let small = caped.store.current.rig.as_deref().unwrap();
+    let points = |r: &bonedry_core::RigGraph| {
+        let (cape, hair) = (&r.cloths[0], &r.grooms[0]);
+        let pins = cape.pins.iter().map(|p| p.local_offset);
+        cape.rest_positions.iter().copied().chain(pins).chain(hair.guide_rest_cvs.iter().flatten().copied()).collect::<Vec<_>>()
+    };
+    assert!(points(small).iter().zip(points(&big)).all(|(a, b)| (*a * 2.0 - b).length() < 1e-9));
+    same("rig", &serde_json::to_value(&scaled).unwrap(), &serde_json::to_value(&built).unwrap());
+    for (a, b) in scaled.links.iter().zip(&built.links) {
+        let shapes = |l: &bonedry_core::Link| {
+            let all = l.mesh.iter().chain(&l.collision_hulls).chain(l.lod_meshes.iter().map(|(_, m)| m));
+            all.flat_map(|m| m.positions.clone()).collect::<Vec<_>>()
+        };
+        let (a, b) = (shapes(a), shapes(b));
+        assert!(a.len() == b.len() && a.iter().zip(&b).all(|(p, q)| (*p - *q).length() < 1e-6));
+    }
+    // Eight times the weight, on levers twice as long, falling for √2 times as long.
+    let (turn, push, cord, time) = (&scaled.joints[0], &scaled.joints[1], &scaled.tendons[0], 2f64.sqrt());
+    let EqualityConstraint::Connect { compliance: pin, .. } = &scaled.equalities[0] else { panic!("the loop comes first") };
+    for (what, is, want) in [
+        ("a hinge's torque", turn.max_torque.unwrap(), 16.0), ("a hinge's damping", turn.damping, 16.0 * time), ("a hinge's armature", turn.armature, 32.0),
+        ("a slider's force", push.max_torque.unwrap(), 8.0), ("a slider's damping", push.damping, 4.0 * time), ("a slider's armature", push.armature, 8.0),
+        ("a hinge motor", scaled.actuators[0].kp, 16.0), ("a slider motor", scaled.actuators[1].kp, 4.0),
+        ("a tendon's stiffness", cord.stiffness, 4.0), ("a tendon's damping", cord.damping, 4.0 * time),
+        ("a pin's give", *pin, 0.25), ("a piston's give", scaled.pistons[0].compliance, 0.25),
+    ] {
+        assert!((is - want).abs() < 1e-9, "{what} is {is} times as large, not {want}");
+    }
+}
+
+/// A crouch bends a pair of legs, so a rig without one is refused (BONEDRY-0072).
+#[test]
+fn crouch_walk_refuses_a_rig_without_two_legs() {
+    let err = eval_glb("q = quadruped_rig(\"wolf\") | animate(name=\"c\", duration=1.0, fps=30) | crouch_walk()\n").unwrap_err();
+    assert!(err.contains("leg_L"), "{err}");
 }

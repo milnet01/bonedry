@@ -52,7 +52,7 @@ struct BvhNode {
     name: String,
     parent: Option<usize>,
     offset: Vec3,
-    end_site_offset: Option<Vec3>,
+    end_sites: Vec<Vec3>,
     channels: Vec<BvhChannel>,
     channel_start: usize,
     children: Vec<usize>,
@@ -249,7 +249,7 @@ pub fn import_bvh_str(
                     name,
                     parent,
                     offset: Vec3::ZERO,
-                    end_site_offset: None,
+                    end_sites: Vec::new(),
                     channels: Vec::new(),
                     channel_start: total_channels,
                     children: Vec::new(),
@@ -282,7 +282,7 @@ pub fn import_bvh_str(
                     .last()
                     .ok_or_else(|| "BVH: OFFSET outside joint block".to_string())?;
                 if in_end_site {
-                    nodes[cur].end_site_offset = Some(v);
+                    nodes[cur].end_sites.push(v);
                 } else {
                     nodes[cur].offset = v;
                 }
@@ -391,7 +391,7 @@ pub fn import_bvh_str(
         };
         min_up = min_up.min(up_v);
         max_up = max_up.max(up_v);
-        if let Some(end_off) = node.end_site_offset {
+        for &end_off in &node.end_sites {
             let ep = p + end_off;
             let eup = if opts.up_axis.eq_ignore_ascii_case(&'z') {
                 ep.z
@@ -422,7 +422,7 @@ pub fn import_bvh_str(
             off
         };
         min_z = min_z.min(rest_pos[ni].z);
-        if let Some(end_off) = node.end_site_offset {
+        for &end_off in &node.end_sites {
             let e = rest_pos[ni] + convert_vec(end_off, opts.up_axis, scale);
             min_z = min_z.min(e.z);
         }
@@ -437,7 +437,7 @@ pub fn import_bvh_str(
     for (ni, node) in nodes.iter().enumerate() {
         let tail_local = if let Some(&first_child) = node.children.first() {
             rest_pos[first_child] - rest_pos[ni]
-        } else if let Some(end_off) = node.end_site_offset {
+        } else if let Some(&end_off) = node.end_sites.last() {
             convert_vec(end_off, opts.up_axis, scale)
         } else {
             Vec3::new(0.0, 0.0, 0.12)
@@ -591,7 +591,7 @@ pub fn import_bvh_str(
                 } else {
                     off
                 };
-                world_pos[ni] = Vec3::new(root_p.x, root_p.y, root_p.z + ground_shift);
+                world_pos[ni] = root_p;
                 world_rot[ni] = q_local;
             }
 
@@ -605,6 +605,19 @@ pub fn import_bvh_str(
             link_tracks[ni].positions.push(world_pos[ni]);
             link_tracks[ni].rotations.push(q);
         }
+    }
+
+    // Files write the root's height from the ground, from its rest place or from nothing, so the lowest
+    // point of the whole clip goes on the ground.
+    let mut low = f64::INFINITY;
+    for (tr, node) in link_tracks.iter().zip(&nodes) {
+        let ends: Vec<Vec3> = node.end_sites.iter().map(|&end| convert_vec(end, opts.up_axis, scale)).collect();
+        for (pos, rot) in tr.positions.iter().zip(&tr.rotations) {
+            low = ends.iter().fold(low.min(pos.z), |low, &end| low.min(pos.z + rot.rotate_vec3(end).z));
+        }
+    }
+    for pos in link_tracks.iter_mut().flat_map(|tr| &mut tr.positions) {
+        pos.z -= low;
     }
 
     clip.link_tracks = link_tracks;
@@ -695,5 +708,28 @@ Frame Time: 0.0333333
         let pelvis_tr = &clip.link_tracks[0];
         assert!((pelvis_tr.positions[0].z - 0.95).abs() < 0.06);
         assert!((pelvis_tr.positions[3].x - 0.30).abs() < 0.02);
+    }
+
+    /// Whether the root's place is written in its OFFSET, its channels or both, the lowest point of the
+    /// clip is on the ground (BONEDRY-0050).
+    #[test]
+    fn a_loaded_bvh_stands_on_the_ground() {
+        let lifted = SAMPLE_BVH.replace("OFFSET 0.0 95.0 0.0", "OFFSET 0.0 0.0 0.0");
+        let sunk = lifted.replace("\n0.0 9", "\n0.0 0");
+        // A second end, a metre below the first one written.
+        let two_ends = SAMPLE_BVH.replacen("End Site", "End Site\n{\nOFFSET 0.0 -300.0 0.0\n}\nEnd Site", 1);
+        let (_, clip) = import_bvh_str(&two_ends, "walk", BvhImportOptions::default()).unwrap();
+        let head = clip.link_tracks.iter().find(|t| t.link_name == "head").unwrap();
+        assert!(head.positions[0].z > 2.9, "the head is {} m up, with an end 3 m below it", head.positions[0].z);
+        for text in [SAMPLE_BVH, &lifted, &sunk] {
+            let (rig, clip) = import_bvh_str(text, "walk", BvhImportOptions::default()).unwrap();
+            let lowest = |k: usize| {
+                let point = |t: &LinkTrack, tail: Vec3| (t.positions[k] + t.rotations[k].rotate_vec3(tail)).z;
+                let ends = |t: &LinkTrack| t.positions[k].z.min(point(t, rig.links[t.link_id.0].bone_tail_local.unwrap()));
+                clip.link_tracks.iter().map(ends).fold(f64::INFINITY, f64::min)
+            };
+            let low = (0..clip.num_frames()).map(lowest).fold(f64::INFINITY, f64::min);
+            assert!(low.abs() < 1e-6, "the lowest point is at {low} m");
+        }
     }
 }

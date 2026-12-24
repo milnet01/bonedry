@@ -514,7 +514,8 @@ pub fn apply_additive_layer_3d(
         let ov_poses = overlay.sample_all_links(rig, t_ov);
 
         let mut blended = base_poses.clone();
-        // BFS top-down so masked children inherit their parent's blended world transform
+        let mut moved = vec![false; rig.links.len()];
+        // BFS top-down so children inherit their parent's blended world transform
         let mut q = std::collections::VecDeque::new();
         q.push_back(rig.root);
         let mut vis = vec![false; rig.links.len()];
@@ -522,23 +523,21 @@ pub fn apply_additive_layer_3d(
             vis[rig.root.0] = true;
         }
         while let Some(lid) = q.pop_front() {
-            if mask.contains(&lid) {
-                if let Some(&pid) = parent_of.get(&lid) {
-                    let b_loc = base_poses[pid.0].inverse_rigid().compose(&base_poses[lid.0]);
-                    let o_loc = ov_poses[pid.0].inverse_rigid().compose(&ov_poses[lid.0]);
-                    let loc = Transform {
-                        pos: b_loc.pos.lerp(o_loc.pos, w),
-                        rot: b_loc.rot.slerp(o_loc.rot, w),
-                        scale: b_loc.scale.lerp(o_loc.scale, w),
-                    };
-                    blended[lid.0] = blended[pid.0].compose(&loc);
-                } else {
-                    blended[lid.0] = Transform {
-                        pos: base_poses[lid.0].pos.lerp(ov_poses[lid.0].pos, w),
-                        rot: base_poses[lid.0].rot.slerp(ov_poses[lid.0].rot, w),
-                        scale: base_poses[lid.0].scale.lerp(ov_poses[lid.0].scale, w),
-                    };
-                }
+            let parent = parent_of.get(&lid).map(|p| p.0);
+            let layered = mask.contains(&lid);
+            // What hangs from a layered bone goes along with it.
+            if layered || parent.is_some_and(|p| moved[p]) {
+                let w = if layered { w } else { 0.0 };
+                // Where a bone sits on its parent. A squashed bone's scale is not its children's, so it stays out.
+                let on_parent = |poses: &[Transform]| {
+                    let place = |i: usize| Transform::from_pos_rot(poses[i].pos, poses[i].rot);
+                    parent.map_or(place(lid.0), |p| place(p).inverse_rigid().compose(&place(lid.0)))
+                };
+                let (b, o) = (on_parent(&base_poses), on_parent(&ov_poses));
+                let place = Transform::from_pos_rot(b.pos.lerp(o.pos, w), b.rot.slerp(o.rot, w));
+                let held = parent.map_or(place, |p| Transform::from_pos_rot(blended[p].pos, blended[p].rot).compose(&place));
+                blended[lid.0] = Transform { scale: base_poses[lid.0].scale.lerp(ov_poses[lid.0].scale, w), ..held };
+                moved[lid.0] = true;
             }
             if let Some(ch) = children_of.get(&lid) {
                 for &c in ch {

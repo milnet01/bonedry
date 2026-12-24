@@ -414,6 +414,7 @@ pub fn apply_additive_layer_2d(
         let ov_poses = overlay.sample_all_links(rig, t_ov);
 
         let mut blended = base_poses.clone();
+        let mut moved = vec![false; rig.links.len()];
         let mut q = VecDeque::new();
         let mut vis = vec![false; rig.links.len()];
         if !rig.links.is_empty() {
@@ -421,29 +422,26 @@ pub fn apply_additive_layer_2d(
             vis[rig.root.0] = true;
         }
         while let Some(lid) = q.pop_front() {
-            if mask.contains(&lid) {
-                if let Some(&pid) = parent_of.get(&lid) {
-                    let b_loc = base_poses[pid.0].inverse().compose(&base_poses[lid.0]);
-                    let o_loc = ov_poses[pid.0].inverse().compose(&ov_poses[lid.0]);
-                    let b_ang = b_loc.rot.angle();
-                    let da = angle_diff(b_ang, o_loc.rot.angle());
-                    let loc = Transform2D {
-                        pos: b_loc.pos.lerp(o_loc.pos, w),
-                        rot: Rot2::from_angle(b_ang + da * w),
-                        scale: b_loc.scale.lerp(o_loc.scale, w),
-                        shear: b_loc.shear.lerp(o_loc.shear, w),
-                    };
-                    blended[lid.0] = blended[pid.0].compose(&loc);
-                } else {
-                    let b_ang = base_poses[lid.0].rot.angle();
-                    let da = angle_diff(b_ang, ov_poses[lid.0].rot.angle());
-                    blended[lid.0] = Transform2D {
-                        pos: base_poses[lid.0].pos.lerp(ov_poses[lid.0].pos, w),
-                        rot: Rot2::from_angle(b_ang + da * w),
-                        scale: base_poses[lid.0].scale.lerp(ov_poses[lid.0].scale, w),
-                        shear: base_poses[lid.0].shear.lerp(ov_poses[lid.0].shear, w),
-                    };
-                }
+            let parent = parent_of.get(&lid).map(|p| p.0);
+            let layered = mask.contains(&lid);
+            // What hangs from a layered bone goes along with it.
+            if layered || parent.is_some_and(|p| moved[p]) {
+                let w = if layered { w } else { 0.0 };
+                // Where a bone sits on its parent. A squashed bone's scale is not its children's, so it stays out.
+                let on_parent = |poses: &[Transform2D]| {
+                    let place = |i: usize| Transform2D::from_pos_rot(poses[i].pos, poses[i].rot);
+                    parent.map_or(place(lid.0), |p| place(p).inverse().compose(&place(lid.0)))
+                };
+                let (b, o) = (on_parent(&base_poses), on_parent(&ov_poses));
+                let angle = b.rot.angle() + angle_diff(b.rot.angle(), o.rot.angle()) * w;
+                let place = Transform2D::from_pos_angle(b.pos.lerp(o.pos, w), angle);
+                let held = parent.map_or(place, |p| Transform2D::from_pos_rot(blended[p].pos, blended[p].rot).compose(&place));
+                blended[lid.0] = Transform2D {
+                    scale: base_poses[lid.0].scale.lerp(ov_poses[lid.0].scale, w),
+                    shear: base_poses[lid.0].shear.lerp(ov_poses[lid.0].shear, w),
+                    ..held
+                };
+                moved[lid.0] = true;
             }
             if let Some(ch) = children_of.get(&lid) {
                 for &c in ch {

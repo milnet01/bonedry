@@ -684,6 +684,16 @@ pub fn import_glb_animated_bytes(bytes: &[u8]) -> Result<(RigGraph, Vec<Clip>), 
             skin: SkinBinding::Rigid { link_id: id },
         });
     }
+    // The root is the node with the most nodes below it, among those that hang from no other.
+    let mut below = vec![0usize; n];
+    for &i in order.iter().rev() {
+        if let Some(p) = parent_of[i] {
+            below[p] += below[i] + 1;
+        }
+    }
+    if let Some(root) = (0..n).filter(|&i| parent_of[i].is_none()).max_by_key(|&i| (below[i], std::cmp::Reverse(i))) {
+        rig.root = LinkId(root);
+    }
     for (ni, p_opt) in parent_of.iter().enumerate() {
         if let Some(pi) = *p_opt {
             rig.add_joint_world(

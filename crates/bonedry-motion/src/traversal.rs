@@ -1,7 +1,7 @@
 //! 3D Action-Game Traversal & Quadruped Locomotion Suite:
 //! `jump_arc`, `dodge_roll`, `crouch_walk`, `strafe_pack` (4/8-way blendspace), and `quadruped_gait`.
 
-use crate::locomotion::{generate_step_cycle, generate_walk_cycle, StrideWheelConfig};
+use crate::locomotion::{generate_step_cycle, StrideWheelConfig};
 use crate::polish::plant_feet_3d;
 use bonedry_core::{
     AnimEvent, Clip, HitboxKind, HitboxWindow3D, LinkId, LinkTrack, Quat, RigGraph, Transform, Vec3,
@@ -333,30 +333,17 @@ pub fn generate_crouch_walk_3d(
     speed: f64,
     stride: f64,
 ) -> Clip {
-    let mut clip = generate_walk_cycle(
-        rig,
-        name,
-        fps,
-        &StrideWheelConfig {
-            speed_mps: speed.clamp(0.4, 1.4),
-            stride_length_m: stride.clamp(0.35, 0.85),
-            step_height_m: 0.07,
-            bounce_m: 0.015,
-            lean_gain: 0.24,
-            arm_swing_rad: 0.26,
-            ..StrideWheelConfig::default()
-        },
-    );
-    // Lower upper body smoothly into a stealth crouch while keeping feet on floor
-    let drop = 0.16;
-    for tr in &mut clip.link_tracks {
-        if !tr.link_name.contains("foot") {
-            let factor = if tr.link_name.contains("shin") { 0.45 } else { 1.0 };
-            for p in &mut tr.positions {
-                p.z = (p.z - drop * factor).max(0.04);
-            }
-        }
-    }
+    let cfg = StrideWheelConfig {
+        speed_mps: speed.clamp(0.4, 1.4),
+        stride_length_m: stride.clamp(0.35, 0.85),
+        step_height_m: 0.07,
+        bounce_m: 0.015,
+        lean_gain: 0.24,
+        arm_swing_rad: 0.26,
+        ..StrideWheelConfig::default()
+    };
+    // The hips sit 0.16 m lower than in a walk, and the knees bend to match.
+    let mut clip = generate_step_cycle(rig, name.into(), fps, &cfg, cfg.forward, 0.16);
     for footstep in &mut clip.events {
         footstep.name = footstep.name.replace("footstep", "footstep_stealth");
         footstep.value = None;
@@ -398,7 +385,7 @@ pub fn generate_strafe_pack_3d(
     };
     let mut clips = dirs
         .iter()
-        .map(|&(suffix, x, y)| generate_step_cycle(rig, format!("{base}_{suffix}"), fps, &cfg, Vec3::new(x, y, 0.0)));
+        .map(|&(suffix, x, y)| generate_step_cycle(rig, format!("{base}_{suffix}"), fps, &cfg, Vec3::new(x, y, 0.0), 0.0));
     let mut primary = clips.next().expect("a strafe pack has at least one direction");
     primary.packed_clips.extend(clips);
     primary

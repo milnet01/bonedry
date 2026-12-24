@@ -122,11 +122,11 @@ pub fn generate_walk_cycle(
     fps: f64,
     cfg: &StrideWheelConfig,
 ) -> Clip {
-    generate_step_cycle(rig, name.into(), fps, cfg, cfg.forward)
+    generate_step_cycle(rig, name.into(), fps, cfg, cfg.forward, 0.0)
 }
 
 /// `generate_walk_cycle` stepping along the horizontal direction `travel` while the body faces `cfg.forward`.
-pub(crate) fn generate_step_cycle(rig: &RigGraph, name: String, fps: f64, cfg: &StrideWheelConfig, travel: Vec3) -> Clip {
+pub(crate) fn generate_step_cycle(rig: &RigGraph, name: String, fps: f64, cfg: &StrideWheelConfig, travel: Vec3, crouch: f64) -> Clip {
     let speed = cfg.speed_mps.max(0.1);
     // Character frame: `fwd` is the horizontal facing direction, `left` = up x fwd.
     let fwd = {
@@ -246,8 +246,8 @@ pub(crate) fn generate_step_cycle(rig: &RigGraph, name: String, fps: f64, cfg: &
     let across = if ahead < 0.0 { step_dir.cross(Vec3::Z) } else { Vec3::Z.cross(step_dir) };
     let stagger = across * (SIDESTEP_STAGGER * stride * (1.0 - ahead.abs()));
 
-    // Lower the hips for the whole clip by the least amount (at most MAX_HIP_DROP) that keeps
-    // every ankle target within MAX_LEG_REACH of its leg's length: near full extension two-bone
+    // Lower the hips for the whole clip by `crouch` and the least amount (at most MAX_HIP_DROP in all) that
+    // keeps every ankle target within MAX_LEG_REACH of its leg's length: near full extension two-bone
     // IK swings the knee through tens of degrees per frame, a visible knee snap (BONEDRY-0017).
     let mut hip_drop = 0.0f64;
     let mut hip_drop_cap = f64::INFINITY;
@@ -270,7 +270,8 @@ pub(crate) fn generate_step_cycle(rig: &RigGraph, name: String, fps: f64, cfg: &
             }
         }
     }
-    let hip_drop = hip_drop.min(hip_drop_cap);
+    // A figure with no leg_L or leg_R bones has nothing to bend.
+    let hip_drop = if hip_drop_cap.is_finite() { (hip_drop + crouch).min(hip_drop_cap) } else { 0.0 };
 
     for &t in &clip.times {
         let u = (t / duration).clamp(0.0, 1.0);

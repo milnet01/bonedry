@@ -217,6 +217,18 @@ run = bare | cloth_cape("cape") | animate(name="run", duration=0.5, fps=20) | ru
     assert_eq!([clip.cloth_tracks.len(), clip.packed_clips[0].cloth_tracks.len()], [1, 1]);
 }
 
+/// The bone that holds the others is the root, wherever the file lists it (BONEDRY-0049).
+#[test]
+fn a_glb_that_lists_its_root_last_keeps_its_skeleton() {
+    let nodes = serde_json::json!([
+        { "name": "hand" }, { "name": "arm", "children": [0] }, { "name": "lamp" }, { "name": "hips", "children": [1] }
+    ]);
+    let (rig, _) = import_glb_animated_bytes(&glb(&serde_json::json!({ "nodes": nodes }).to_string(), &[])).unwrap();
+    assert_eq!(rig.links[rig.root.0].name, "hips");
+    assert_eq!(rig.partition_spanning_tree().0.len(), 2);
+    assert!(rig.joints.iter().all(|j| !j.is_loop_closure));
+}
+
 /// A clip goes when the rig it moves is replaced, so nothing looks up its bones in the new one (BONEDRY-0045).
 #[test]
 fn a_new_rig_drops_the_old_clip() {

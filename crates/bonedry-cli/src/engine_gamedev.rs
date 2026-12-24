@@ -960,6 +960,9 @@ impl BoneDryEngine {
                 else {
                     return Err("crouch_walk() must follow animate()".into());
                 };
+                if ["leg_L", "leg_R"].iter().any(|side| rig.links_with_tag(side).len() < 2) {
+                    return Err("crouch_walk() needs two legs, each of two or more bones tagged leg_L or leg_R".into());
+                }
                 let speed = get_kw(&call.args, "speed")
                     .map(|v| v.as_f64())
                     .transpose()?
