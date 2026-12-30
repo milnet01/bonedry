@@ -1,6 +1,6 @@
 <!-- ants-roadmap-format: 1 -->
 <!-- Generated from the Ants Terminal roadmap store. Edit it with roadmap_log; hand edits are discarded by the next write. -->
-<!-- ants-roadmap-id-high-water: BONEDRY=145 -->
+<!-- ants-roadmap-id-high-water: BONEDRY=150 -->
 # BoneDry (fork) — Roadmap
 
 Work on the milnet01/bonedry fork only (branch ants-integration). Upstream keeps no roadmap.
@@ -140,8 +140,10 @@ Work on the milnet01/bonedry fork only (branch ants-integration). Upstream keeps
   Kind: chore.
   Source: user.
 
-- 📋 [BONEDRY-0011] **Make actuate() on a ball joint move it, or refuse it.**
+- ✅ [BONEDRY-0011] **Make actuate() on a ball joint move it, or refuse it.**
   bone() joins bones with ball joints (j_<bone>). actuate() accepts one, but the XPBD solver (crates/bonedry-solve/src/xpbd.rs) drives only hinge and slider joints, so the clip comes out frozen with no warning (found 2026-12-08 on BONEDRY-0005). Upstream PR candidate.
+  Done 2026-12-24 in 28d8497 (with BONEDRY-0108): actuate() refuses a
+  ball joint by name.
   **Layman:** Asking BoneDry to bend a character bone silently does nothing.
   Kind: fix.
   Source: planned.
@@ -1490,28 +1492,81 @@ run: show each fault before fixing it.
   Source: write-code-2026-12-30.
   Priority: 3 — It shows in common movements.
 
-- 📋 [BONEDRY-0143] **Let a planted foot stay within reach of a straight leg.**
+- ✅ [BONEDRY-0143] **Let a planted foot stay within reach of a straight leg.**
   foot_lock puts the foot on the ground where the leg is too short for it.
   humanoid_balance_rig stands on straight legs, and its ankles come up to
   14 mm apart in idle_breathe.
+  Done 2026-12-31 in a4a4cee.
   **Layman:** The ankles of a figure that stands with straight legs can come apart by about a centimetre.
   Kind: fix.
   Source: write-code-2026-12-30.
   Priority: 4 — Small, and only for straight legs.
 
-- 📋 [BONEDRY-0144] **Raise the heel where a foot cannot stand flat.**
+- ✅ [BONEDRY-0144] **Raise the heel where a foot cannot stand flat.**
   In crouch_walk and in a pure sidestep, humanoid_balance_rig bends its
   ankles past their 0.7 rad range (to 0.95) while the foot stands flat, and
   the lint reports it. The figure should stand on its toes instead.
+  Done 2026-12-31 in fea554e.
   **Layman:** In a deep crouch a figure bends its ankles further than they go; it should lift its heels.
   Kind: fix.
   Source: write-code-2026-12-30.
   Priority: 4 — Only a figure with limited ankles, in a crouch or sidestep.
 
-- 📋 [BONEDRY-0145] **Grip a weapon with both hands on a figure of parts.**
+- ✅ [BONEDRY-0145] **Grip a weapon with both hands on a figure of parts.**
   apply_two_hand_grip_3d takes the middle of the upper arm for the
   shoulder, as the walk did before BONEDRY-0139. Seen by reading; not tried.
+  Done 2026-12-31 in 5685579, 8f6b52b.
   **Layman:** A block figure may hold a two-handed weapon with a dislocated arm.
   Kind: fix.
   Source: write-code-2026-12-30.
   Priority: 4 — Seen by reading only.
+
+- ✅ [BONEDRY-0146] **Put a weapon in the hand of a figure of parts.**
+  equip() without a socket, and swing_attack()'s hitbox and smear without a
+  weapon, take +Z of the forearm for the way to the hand. On
+  humanoid_balance_rig that is the way back to the shoulder.
+  Done 2026-12-31 in 7e088d0, 8f6b52b.
+  **Layman:** A block figure holds its sword near the elbow, pointing back at its shoulder.
+  Kind: fix.
+  Source: write-code-2026-12-31.
+  Priority: 4 — Only figures built from parts.
+
+- ✅ [BONEDRY-0147] **Grip a weapon with both hands in 2D with the hand on and short arms whole.**
+  apply_two_hand_grip_2d leaves what hangs from the arm behind, and takes
+  arm bones shorter than 0.10 m for 0.10 m, as the 3D one did before
+  BONEDRY-0145.
+  Done 2026-12-31 in d09e0a2, 8f6b52b.
+  **Layman:** A flat figure with hand bones may leave a hand behind when it grips a weapon with both hands.
+  Kind: fix.
+  Source: write-code-2026-12-31.
+  Priority: 4 — Only 2D figures with hand bones or very short arms.
+
+- 📋 [BONEDRY-0148] **Keep a 2D figure of parts joined as it moves.**
+  humanoid_balance_rig() | project_2d() has links placed by their middles.
+  idle_breathe turns the arm about its middle, so the shoulder comes 4 mm
+  apart; the other 2D movements are not looked at yet. Rig2D::held_at gives
+  the joint, as BONEDRY-0139 and 0142 did for 3D.
+  **Layman:** A block figure seen from the side comes slightly apart at its joints when it moves.
+  Kind: fix.
+  Source: write-code-2026-12-31.
+  Priority: 4 — Only block figures seen from the side.
+
+- 📋 [BONEDRY-0149] **Bring a 2D body down to a foot that is out of reach.**
+  foot_lock() lowers a 3D body so that its feet stand (BONEDRY-0143). In 2D
+  the foot stays on its leg and hovers: raised by 3 cm, it stays 3 cm up.
+  **Layman:** A flat figure that stands a little too high keeps its feet in the air instead of coming down.
+  Kind: fix.
+  Source: cold-review-2026-12-31.
+  Priority: 4 — Only flat figures on straight legs.
+
+- 📋 [BONEDRY-0150] **Treat a foot on its toes as planted at its toes.**
+  Since BONEDRY-0144 a planted foot may raise its heel. foot_lock() still
+  knows it by its ankle: after crouch_walk it lays the foot flat, so the
+  ankle bends too far again, and the loop may be a few mm open. The slide
+  check of the lint looks at the middle of the foot, and by a reader's
+  reckoning warns falsely on run_cycle(speed=2.5, stride=1.6). In a crouch a
+  long separate toe also dips 8 mm into the ground in mid-swing, as before.
+  **Layman:** Two later steps do not yet know that a figure can stand on its toes, so one may flatten its feet again and the other may warn for nothing.
+  Kind: fix.
+  Source: cold-review-2026-12-31.
+  Priority: 4 — Only deep crouches, sidesteps and very long strides.
