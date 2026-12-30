@@ -108,9 +108,20 @@ impl<'a> Body<'a> {
         Self { shapes, com, r_max, aabb }
     }
 
-    /// The same body drawn out along its own axes: as it is at both ends of a frame, where they differ.
+    /// The same body drawn out along its own axes: as it is at both ends of a frame, where they differ, and at sizes
+    /// between them so close that a solid block overlaps its next size. The walls of a hollow part can still step over
+    /// something thinner than their way from size to size, as can a thin part far from its own origin.
     fn stretched(&self, from: Vec3, to: Vec3) -> Body<'static> {
-        let sizes = if (from - to).length() < 1e-9 { &[from][..] } else { &[from, to] };
+        let change = (to - from).abs();
+        let steps = self.shapes.iter().map(|s| {
+            // A part that starts from nothing would need steps without end.
+            let (box3, least) = (s.mesh.aabb(), from.min(to).max(from.max(to) / 8.0));
+            let (moves, wide) = (box3.min.abs().max(box3.max.abs()).comp_mul(change), box3.extents().comp_mul(least));
+            [(moves.x, wide.x), (moves.y, wide.y), (moves.z, wide.z)].into_iter().filter(|m| m.0 > 1e-9).map(|(m, w)| m / w).fold(0.0, f64::max)
+        });
+        let steps = steps.fold(0.0, f64::max).ceil().min(MAX_SIZES) as usize;
+        let mut sizes = vec![from];
+        sizes.extend((1..=steps).map(|k| from.lerp(to, k as f64 / steps as f64)));
         let shapes: Vec<CcdShape<'static>> = sizes
             .iter()
             .flat_map(|by| self.shapes.iter().map(move |s| (s, *by)))
@@ -176,6 +187,8 @@ fn point_inside(inner: &TriMesh, tf_in: &Transform, outer: &TriMesh, tf_out: &Tr
     (solid_angle(outer, p).abs() > 2.0 * PI && is_closed(outer)).then_some(point)
 }
 
+/// The most steps between the sizes at which a part that grows is checked between two frames.
+const MAX_SIZES: f64 = 32.0;
 /// Steps with the exact bound before a pair that only grazes is sampled instead.
 const EXACT_STEPS: usize = 96;
 /// The longest sampled step, as a part of the frame.
@@ -342,6 +355,20 @@ pub fn check_swept_collisions(rig: &RigGraph, clip: &Clip, eps_tol: f64) -> Lint
                     for b in &bodies[j].shapes {
                         let until = first.as_ref().map_or(dt, |h| h.s);
                         first = first_contact((ma, a), (mb, b), until, dt, eps_tol).or(first);
+                    }
+                }
+                // A part that changes size can close round another, or lie within it, without a touch.
+                let resized = |li: usize| bodies[li].shapes.len() > rest_bodies[li].shapes.len();
+                if first.is_none() && (resized(i) || resized(j)) {
+                    let (tf_a, tf_b) = (ma.link_transform_at(0.0), mb.link_transform_at(0.0));
+                    let within = |a: &[CcdShape], b: &[CcdShape]| {
+                        a.iter().find_map(|a| {
+                            b.iter().find_map(|b| point_inside(&a.mesh, &tf_a, &b.mesh, &tf_b).or_else(|| point_inside(&b.mesh, &tf_b, &a.mesh, &tf_a)))
+                        })
+                    };
+                    // What was inside before has been reported.
+                    if within(first_shapes(i), first_shapes(j)).is_none() {
+                        first = within(&bodies[i].shapes, &bodies[j].shapes).map(|point| Hit { s: 0.0, distance: 0.0, point, normal: Vec3::ZERO });
                     }
                 }
                 if let Some(hit) = first {

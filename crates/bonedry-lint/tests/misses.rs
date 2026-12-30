@@ -299,3 +299,19 @@ fn a_stretched_part_is_checked_as_it_is_drawn() {
     clip.link_tracks[0].scales = poses.iter().map(|p| p.scale).collect();
     assert_eq!(check_swept_collisions(&rig, &clip, 1e-4).collisions.len(), 1);
 }
+
+/// Something thin that a growing part passes over from one frame to the next is met too (BONEDRY-0140).
+#[test]
+fn a_part_is_checked_at_every_size_it_goes_through() {
+    let slab = TriMesh::make_box("b", 0.1, 1.0, 1.0).transformed(&Transform::from_pos(Vec3::new(1.0, 0.0, 0.0)));
+    for (blade, hits) in [(1.6, 1), (3.0, 0)] {
+        // The slab is at 0.95 to 1.05 first, and at 2.4 to 2.6 then.
+        let rig = pair(TriMesh::make_box("a", 0.02, 0.5, 0.5), slab.clone(), Vec3::new(-blade, 0.0, 0.0));
+        for sizes in [[1.0, 2.5], [2.5, 1.0]] {
+            let poses = sizes.map(|s| Transform { scale: Vec3::new(s, 1.0, 1.0), ..Transform::from_pos(Vec3::new(-blade, 0.0, 0.0)) });
+            let mut clip = moves(&poses);
+            clip.link_tracks[0].scales = poses.iter().map(|p| p.scale).collect();
+            assert_eq!(check_swept_collisions(&rig, &clip, 1e-4).collisions.len(), hits, "a blade at {blade} m, sizes {sizes:?}");
+        }
+    }
+}
