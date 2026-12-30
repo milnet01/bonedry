@@ -230,6 +230,25 @@ fn a_figure_of_parts_holds_and_strikes_at_the_end_of_its_arm() {
 
     let bare = left_by("r = humanoid_balance_rig(\"p\")\nc = r | animate(name=\"a\", duration=0.6, fps=20) | swing_attack(arm=\"right\")\n");
     let clip = &bare.clips[bare.active_clip.as_ref().unwrap()];
+    // From the elbow, 1.4, 0.4 and 2.2 times the length of the forearm.
     let (hit, smear) = (&clip.hitboxes[0], &clip.smear_arcs[0]);
-    assert!(hit.local_offset.z < -0.12 && smear.tip_local.z < smear.base_local.z, "{:?}, {:?} to {:?}", hit.local_offset, smear.base_local, smear.tip_local);
+    for (name, at, want) in [("hit", hit.local_offset, -0.216), ("smear from", smear.base_local, 0.024), ("smear to", smear.tip_local, -0.408)] {
+        assert!(at.distance(Vec3::Z * want) < 1e-9, "{name} {at:?}");
+    }
+
+    // Seen from the side, it holds its staff there too, and its other arm stays whole as it helps.
+    let flat = left_by("r = humanoid_balance_rig(\"p\") | project_2d() | equip(\"staff\")\nc = r | animate(name=\"a\", duration=0.6, fps=20) | idle_breathe() | two_hand_grip()\n");
+    let rig = flat.rig_2d.as_deref().unwrap();
+    let clip = &flat.clips_2d[flat.active_clip_2d.as_ref().unwrap()];
+    let staff = &rig.equipped_props[0];
+    let held = Transform2D::from_pos_angle(staff.local_offset, staff.local_angle);
+    assert!(held.pos.distance(Vec2::new(0.0, -0.12)) < 1e-6, "held at {:?}", held.pos);
+    let on = held.transform_point(Vec2::X) - held.pos;
+    assert!(on.distance(Vec2::new(0.0, -1.0)) < 1e-6, "it points along {on:?}");
+    for &t in &clip.times {
+        let poses = clip.sample_all_links(rig, t);
+        let elbow = rig.joint_by_name("elbow_L").unwrap();
+        let gap = poses[elbow.parent.0].transform_point(elbow.anchor_parent).distance(poses[elbow.child.0].transform_point(elbow.anchor_child));
+        assert!(gap < 1e-6, "the elbow is {gap:.4} m apart at {t:.2} s");
+    }
 }

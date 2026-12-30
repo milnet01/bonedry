@@ -279,16 +279,17 @@ pub(crate) fn eval_gamedev_call_2d(
                     .link_id("forearm_R")
                     .or_else(|| rig.link_id("hand_R"))
                     .unwrap_or(rig.root);
-                let len = rig.links[parent_id.0].bone_length.unwrap_or(0.24);
-                let off = Vec2::new(len, 0.0);
+                // At the far end of the arm, pointing on from it.
+                let off = rig.far_end(parent_id).unwrap_or(Vec2::new(0.24, 0.0));
+                let along = (off - rig.held_at(parent_id)).angle();
                 rig.sockets.push(Socket2D {
                     name: sock_name.clone(),
                     parent: parent_id,
                     local_offset: off,
-                    local_angle: 0.0,
+                    local_angle: along,
                     scale: Vec2::ONE,
                 });
-                (parent_id, off, 0.0)
+                (parent_id, off, along)
             };
 
             // Support mounting any custom loaded .svg or assembly_2d part onto a socket, else procedural preset

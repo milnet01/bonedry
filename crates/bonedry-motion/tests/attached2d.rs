@@ -256,7 +256,7 @@ fn a_2d_two_handed_grip_keeps_the_arm_joined() {
         let chest = rig.add_bone_world("chest", None, at(0.0, 1.0), at(0.0, 1.4), 0, None);
         for (side, x) in [("L", 0.05), ("R", -0.05)] {
             let upper = rig.add_bone_world(format!("upper_arm_{side}"), Some(chest), at(x, 1.4), at(x + 0.05, 1.12), 1, None);
-            let fore = rig.add_bone_world(format!("forearm_{side}"), Some(upper), at(x + 0.05, 1.12), at(x + 0.15, 0.9), 1, None);
+            let fore = rig.add_bone_world(format!("forearm_{side}"), Some(upper), at(x + 0.07, 1.09), at(x + 0.15, 0.9), 1, None);
             rig.add_bone_world(format!("hand_{side}"), Some(fore), at(x + 0.15, 0.9), at(x + 0.2, 0.82), 1, None);
         }
         let mut clip = generate_idle_breathe_2d(&rig, "idle", 1.0, 30.0, 1.0);

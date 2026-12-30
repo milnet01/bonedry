@@ -764,11 +764,12 @@ pub fn apply_two_hand_grip_3d(
 
         let u_dir = (elbow - shoulder).normalize_or_zero();
         let f_dir = (target - elbow).normalize_or_zero();
-        let hung = |joint: Vec3, held: Vec3, rot: Quat| Transform::from_pos_rot(joint - rot.rotate_vec3(held), rot);
-        let arm = [
-            hung(shoulder, ua_held, Quat::from_rotation_arc(ua_axis, u_dir).normalize()),
-            hung(elbow, fa_held, Quat::from_rotation_arc(fa_axis, f_dir).normalize()),
-        ];
+        // Turned no further than the grip needs, so that the arm and the hand do not roll.
+        let hung = |joint: Vec3, held: Vec3, was: Quat, axis: Vec3, dir: Vec3| {
+            let rot = Quat::from_rotation_arc(was.rotate_vec3(axis), dir).mul(was).normalize();
+            Transform::from_pos_rot(joint - rot.rotate_vec3(held), rot)
+        };
+        let arm = [hung(shoulder, ua_held, before[0].rot, ua_axis, u_dir), hung(elbow, fa_held, before[1].rot, fa_axis, f_dir)];
         for &(ti, bone) in &hanging {
             let on_bone = before[bone].inverse_rigid().compose(&pose_at(clip, ti, fi));
             set_pose(clip, ti, fi, &arm[bone].compose(&on_bone));

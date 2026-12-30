@@ -195,13 +195,9 @@ pub fn generate_swing_attack_2d(
             let rad = ((tip - b).length() * 0.30).max(reach_radius).max(0.14);
             (mid, rad, b, tip)
         } else {
-            let len = rig.links[fa.0].bone_length.unwrap_or(0.24);
-            (
-                Vec2::new(len * 1.45, 0.0),
-                reach_radius.max(0.10),
-                Vec2::new(len * 0.45, 0.0),
-                Vec2::new(len * 2.15, 0.0),
-            )
+            let elbow = rig.held_at(fa);
+            let tip = rig.far_end(fa).unwrap_or(Vec2::new(0.24, 0.0)) - elbow;
+            (elbow + tip * 1.45, reach_radius.max(0.10), elbow + tip * 0.45, elbow + tip * 2.15)
         };
         clip.hitboxes.push(HitboxWindow2D {
             name: "weapon_slash".into(),
@@ -585,8 +581,12 @@ pub fn apply_two_hand_grip_2d(
     let Some(fa_ti) = clip.link_tracks.iter().position(|t| t.link_id == fa_id) else { return };
     let Some(wp_ti) = clip.link_tracks.iter().position(|t| t.link_id == prop.parent) else { return };
 
-    let l1 = rig.links[ua_id.0].bone_length.unwrap_or(0.28).max(1e-6);
-    let l2 = rig.links[fa_id.0].bone_length.unwrap_or(0.24).max(1e-6);
+    let held = [ua_id, fa_id].map(|l| rig.held_at(l));
+    let elbow_on = rig.joints.iter().find(|j| (j.parent, j.child) == (ua_id, fa_id) && !j.is_loop_closure).map(|j| j.anchor_parent);
+    let ends = [
+        elbow_on.or(rig.far_end(ua_id)).unwrap_or(held[0] + Vec2::new(0.28, 0.0)),
+        rig.far_end(fa_id).unwrap_or(held[1] + Vec2::new(0.24, 0.0)),
+    ];
     // The hand, and whatever else hangs from the arm, goes with it.
     let ids: Vec<LinkId> = clip.link_tracks.iter().map(|t| t.link_id).collect();
     let joints: Vec<_> = rig.joints.iter().filter(|j| !j.is_loop_closure).map(|j| (j.child, j.parent)).collect();
@@ -601,27 +601,35 @@ pub fn apply_two_hand_grip_2d(
             ..Transform2D::from_pos_angle(holder.positions[fi], holder.angles[fi])
         };
         let target = wp_tf.compose(&prop_tf).transform_point(grip_local);
-        let shoulder = clip.link_tracks[ua_ti].positions[fi];
+        // Each bone's joint from its place, and its far end from its joint, before it turns.
+        let scales = [ua_ti, fa_ti].map(|ti| clip.link_tracks[ti].scales[fi]);
+        let to_joint = [0, 1].map(|i| held[i].comp_mul(scales[i]));
+        let reach = [0, 1].map(|i| (ends[i] - held[i]).comp_mul(scales[i]));
+        let [l1, l2] = reach.map(|r| r.length().max(1e-6));
+        let was = [ua_ti, fa_ti].map(|ti| clip.link_tracks[ti].angles[fi]);
+        let from = [0, 1].map(|i| clip.link_tracks[[ua_ti, fa_ti][i]].positions[fi] + Rot2::from_angle(was[i]).rotate(to_joint[i]));
+        let shoulder = from[0];
         let d_vec = target - shoulder;
         let dist = d_vec.length().min((l1 + l2) * 0.995).max((l1 - l2).abs() + 1e-3);
         let base_ang = d_vec.y.atan2(d_vec.x);
         let cos_a = ((l1 * l1 + dist * dist - l2 * l2) / (2.0 * l1 * dist)).clamp(-1.0, 1.0);
         let a = cos_a.acos();
         // The elbow bends down in side view, on a figure that a mirror has turned over too.
-        let u_ang = if clip.link_tracks[ua_ti].scales[fi].y < 0.0 { base_ang + a } else { base_ang - a };
+        let u_ang = if scales[0].y < 0.0 { base_ang + a } else { base_ang - a };
         let elbow = shoulder + Vec2::from_angle(u_ang) * l1;
         let f_ang = (target - elbow).y.atan2((target - elbow).x);
-        let from = [ua_ti, fa_ti].map(|ti| (clip.link_tracks[ti].positions[fi], clip.link_tracks[ti].angles[fi]));
-        let arm = [(shoulder, u_ang), (elbow, f_ang)];
-        for &(ti, bone) in &hanging {
-            let turn = angle_diff(from[bone].1, arm[bone].1);
+        let joints = [shoulder, elbow];
+        let turns = [u_ang - reach[0].angle() - was[0], f_ang - reach[1].angle() - was[1]];
+        // The nearest equal angle to the frame before, so that nothing spins between two frames.
+        let mut put = |ti: usize, bone: usize| {
             let track = &mut clip.link_tracks[ti];
-            track.positions[fi] = arm[bone].0 + Rot2::from_angle(turn).rotate(track.positions[fi] - from[bone].0);
-            track.angles[fi] += turn;
-        }
-        for (ti, (pos, angle)) in [ua_ti, fa_ti].into_iter().zip(arm) {
-            clip.link_tracks[ti].positions[fi] = pos;
-            clip.link_tracks[ti].angles[fi] = angle;
-        }
+            let angle = track.angles[fi] + turns[bone];
+            let near = if fi > 0 { track.angles[fi - 1] } else { track.angles[fi] };
+            track.positions[fi] = joints[bone] + Rot2::from_angle(turns[bone]).rotate(track.positions[fi] - from[bone]);
+            track.angles[fi] = near + angle_diff(near, angle);
+        };
+        hanging.iter().for_each(|&(ti, bone)| put(ti, bone));
+        put(ua_ti, 0);
+        put(fa_ti, 1);
     }
 }

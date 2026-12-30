@@ -460,6 +460,19 @@ impl Rig2D {
         (head, head + link.rest_world.transform_dir(Vec2::X) * 0.1)
     }
 
+    /// Where on `link`, in its own frame, the joint sits that holds it to the link above (`RigGraph::held_at`).
+    #[must_use]
+    pub fn held_at(&self, link: LinkId) -> Vec2 {
+        self.joints.iter().find(|j| j.child == link && !j.is_loop_closure).map_or(Vec2::ZERO, |j| j.anchor_child)
+    }
+
+    /// Where `link` ends, in its own frame (`RigGraph::far_end`).
+    #[must_use]
+    pub fn far_end(&self, link: LinkId) -> Option<Vec2> {
+        let held = self.held_at(link);
+        self.links[link.0].bone_length.map(|len| Vec2::new(len, 0.0)).or((held.length_sq() > 1e-8).then_some(-held))
+    }
+
     #[must_use]
     pub fn links_with_tag(&self, tag: &str) -> Vec<LinkId> {
         self.links

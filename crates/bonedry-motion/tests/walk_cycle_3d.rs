@@ -475,8 +475,12 @@ fn a_two_handed_grip_keeps_the_arm_joined() {
     let mut small = bones.clone();
     small.name = "small".into();
     small.scale_by(0.4);
+    // The nodes of a loaded model have no tails.
+    let mut loaded = small.clone();
+    loaded.name = "loaded".into();
+    loaded.links.iter_mut().for_each(|l| l.bone_tail_local = None);
     let mut faults = Vec::new();
-    for mut rig in [build_humanoid_balance_rig("parts"), bones, small] {
+    for mut rig in [build_humanoid_balance_rig("parts"), bones, small, loaded] {
         let clip = generate_idle_breathe_3d(&rig, "idle", 1.0, 30.0, 1.0);
         let link = |name: &str| rig.link_id(name).unwrap();
         let place = |l: LinkId, k: usize| {
@@ -484,8 +488,6 @@ fn a_two_handed_grip_keeps_the_arm_joined() {
             Transform::from_pos_rot(t.positions[k], t.rotations[k])
         };
         let (upper, fore, holder) = (link("upper_arm_L"), link("forearm_L"), link("forearm_R"));
-        // A forearm of parts ends as far below its middle as its joint is above it.
-        let end = rig.links[fore.0].bone_tail_local.unwrap_or(rig.held_at(fore) * -1.0);
         let shoulder = place(upper, 0).transform_point(rig.held_at(upper));
         let elbow = place(fore, 0).transform_point(rig.held_at(fore));
         let ahead = if rig.name == "parts" { Vec3::X } else { FWD };
@@ -505,8 +507,25 @@ fn a_two_handed_grip_keeps_the_arm_joined() {
         apply_two_hand_grip_3d(&rig, &mut gripped, None, "");
         let arm = |fault: &String| ["shoulder_L", "elbow_L", "upperarm_L", "forearm_L", "hand_L"].iter().any(|j| fault.contains(j));
         faults.extend(joints_apart(&rig, &gripped, 1e-6).into_iter().filter(arm));
+        // The hand keeps its turn on the forearm, and the arm turns no further than it must.
+        if let Some(hand) = rig.link_id("hand_L") {
+            let on_arm = |c: &Clip, k: usize| c.link_tracks[fore.0].rotations[k].conjugate().mul(c.link_tracks[hand.0].rotations[k]);
+            let turned = |k: usize| on_arm(&gripped, k).rotate_vec3(Vec3::X).distance(on_arm(&clip, k).rotate_vec3(Vec3::X));
+            faults.extend((0..clip.num_frames()).filter(|&k| turned(k) > 1e-6).map(|k| format!("{}: the hand turns on its wrist at frame {k}", rig.name)));
+        }
+        for l in [upper, fore] {
+            let (was, now) = (clip.link_tracks[l.0].rotations[0], gripped.link_tracks[l.0].rotations[0]);
+            let along = (rig.far_end(l).unwrap() - rig.held_at(l)).normalize_or_zero();
+            let turn = now.mul(was.conjugate());
+            let roll = Vec3::new(turn.x, turn.y, turn.z).dot(was.rotate_vec3(along)).abs();
+            if roll > 1e-6 {
+                faults.push(format!("{}: {} rolls by {roll:.3}", rig.name, rig.links[l.0].name));
+            }
+        }
         let t = &gripped.link_tracks[fore.0];
-        let off = (Transform::from_pos_rot(t.positions[0], t.rotations[0]).transform_point(end) - grip).length();
+        // The hand starts at the wrist. A forearm of parts ends as far below its middle as its joint is above it.
+        let wrist = rig.link_id("hand_L").map_or(t.positions[0] + t.rotations[0].rotate_vec3(rig.held_at(fore) * -1.0), |h| gripped.link_tracks[h.0].positions[0]);
+        let off = (wrist - grip).length();
         if off > 1e-6 {
             faults.push(format!("{}: the hand is {off:.4} m from the grip", rig.name));
         }
