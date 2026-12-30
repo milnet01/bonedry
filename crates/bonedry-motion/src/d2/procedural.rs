@@ -8,7 +8,7 @@
 
 use bonedry_core::sort::sort_items;
 use crate::d2::spring::spring_follow_angle;
-use crate::procedural::{held_motors, moved_end, same_machine, EaseMode};
+use crate::procedural::{held_motors, moved_end, parts_of_start, same_machine, EaseMode};
 use bonedry_core::d2::{angle_diff, wrap_angle_pi};
 use bonedry_core::{
     Clip2D, DrawOrderEvent2D, EqualityConstraint2D, IkSolver2DKind, JointId, JointTrack2D, LinkId,
@@ -223,21 +223,27 @@ fn drive_joints_2d(rig: &Rig2D, mut clip: Clip2D, targets: &[ActuateTarget2D], h
         }
     };
 
-    let drives_at = |fi: usize| -> HashMap<JointId, JointDrive2D> {
+    let values_at = |fi: usize| -> Vec<(JointId, f64)> {
         let u = (fi as f64) / ((n - 1).max(1) as f64);
-        let all = held.iter().map(|(id, values)| (*id, values[fi])).chain(targets.iter().map(|t| (t.joint_id, eval_target(t, u))));
-        all.map(|(id, target)| (id, JointDrive2D::Position { target, compliance: 0.0 })).collect()
+        held.iter().map(|(id, values)| (*id, values[fi])).chain(targets.iter().map(|t| (t.joint_id, eval_target(t, u)))).collect()
+    };
+    let drives = |values: &[(JointId, f64)], part: f64| -> HashMap<JointId, JointDrive2D> {
+        values.iter().map(|&(id, value)| (id, JointDrive2D::Position { target: value * part, compliance: 0.0 })).collect()
     };
     clip.motors = targets.iter().map(|t| t.joint_id).collect();
 
     // Settle initial frame at u=0
-    let _ = solver.step(rig, dt, &drives_at(0));
+    let init = values_at(0);
+    for part in parts_of_start(init.iter().filter(|v| !rig.joints[v.0.0].slides()).map(|v| v.1)) {
+        let _ = solver.step(rig, dt, &drives(&init, part));
+    }
+    let _ = solver.step(rig, dt, &drives(&init, 1.0));
 
     let mut max_loop_res = 0.0f64;
     let mut peak_torques = vec![0.0f64; rig.joints.len()];
 
     for fi in 0..n {
-        let rep = solver.step(rig, dt, &drives_at(fi));
+        let rep = solver.step(rig, dt, &drives(&values_at(fi), 1.0));
         max_loop_res = max_loop_res.max(rep.max_loop_residual_m);
         for (jid, tau) in rep.joint_torques_nm {
             peak_torques[jid.0] = peak_torques[jid.0].max(tau);
@@ -770,13 +776,16 @@ pub fn apply_actuate_2d(rig: &Rig2D, clip: &mut Clip2D, targets: &[ActuateTarget
     tree.iter().map(|j| &rig.joints[j.0]).for_each(|j| above[j.child.0] = Some(j.parent.0));
     let end = |j: JointId| moved_end(&above, rig.joints[j.0].parent.0, rig.joints[j.0].child.0);
     let mut rings: Vec<(usize, usize)> = loops.iter().map(|j| (rig.joints[j.0].parent.0, rig.joints[j.0].child.0)).collect();
-    let mut gears = Vec::new();
+    let (mut gears, mut ratios) = (Vec::new(), Vec::new());
     for eq in &rig.equalities {
         match eq {
             EqualityConstraint2D::PinConnect { link_a: a, link_b: b, .. }
             | EqualityConstraint2D::WeldConnect { link_a: a, link_b: b, .. }
             | EqualityConstraint2D::Piston { base_link: a, target_link: b, .. } => rings.push((a.0, b.0)),
-            EqualityConstraint2D::GearCouple { master_joint, slave_joint, .. } => gears.push((end(*master_joint), end(*slave_joint))),
+            EqualityConstraint2D::GearCouple { master_joint, slave_joint, ratio, phase_offset, .. } => {
+                gears.push((end(*master_joint), end(*slave_joint)));
+                ratios.push((*master_joint, *slave_joint, *ratio, *phase_offset));
+            }
         }
     }
     let moved: Vec<usize> = targets.iter().map(|t| end(t.joint_id)).collect();
@@ -784,7 +793,7 @@ pub fn apply_actuate_2d(rig: &Rig2D, clip: &mut Clip2D, targets: &[ActuateTarget
     // The motors that share a machine with a new one stay where the clip has them.
     let old = clip.motors.iter().copied().filter(|&m| moving[end(m)] && targets.iter().all(|t| t.joint_id != m));
     let empty = Clip2D::new("", clip.duration, clip.fps, clip.looped);
-    let held = held_motors(old.collect(), &empty.times, &|id| !rig.joints[id.0].slides(), &|id, t| {
+    let held = held_motors(old.collect(), &empty.times, &ratios, &|id| !rig.joints[id.0].slides(), &|id, t| {
         let j = &rig.joints[id.0];
         let pose = |l: LinkId| clip.sample_link_pose(l, t).unwrap_or(rig.links[l.0].rest_world);
         j.value_at(rig, &pose(j.parent), &pose(j.child))

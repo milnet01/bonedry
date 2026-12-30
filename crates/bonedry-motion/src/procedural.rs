@@ -5,7 +5,7 @@ use bonedry_solve::{
     fabrik_pose, piston_halves, solve_sdls_ik_with_balls, EffectorTarget, JointDrive, SdlsConfig, SecondaryTask, XpbdConfig, XpbdSolver,
 };
 use std::collections::HashMap;
-use std::f64::consts::PI;
+use std::f64::consts::{FRAC_PI_2, PI, TAU};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EaseMode {
@@ -234,7 +234,7 @@ fn drive_joints(rig: &RigGraph, mut clip: Clip, targets: &[ActuateTarget], held:
     let mut max_loop_res = 0.0f64;
     let mut peak_torques = vec![0.0f64; rig.joints.len()];
 
-    let drives_at = |frame: usize| -> HashMap<JointId, JointDrive> {
+    let values_at = |frame: usize| -> Vec<(JointId, f64)> {
         let u = (clip.times[frame] / clip.duration).clamp(0.0, 1.0);
         let driven = targets.iter().map(|tgt| {
             let val = if tgt.continuous {
@@ -249,18 +249,25 @@ fn drive_joints(rig: &RigGraph, mut clip: Clip, targets: &[ActuateTarget], held:
             };
             (tgt.joint_id, val)
         });
-        let all = held.iter().map(|(id, values)| (*id, values[frame])).chain(driven);
-        all.map(|(id, target)| (id, JointDrive::Position { target, compliance: 0.0 })).collect()
+        held.iter().map(|(id, values)| (*id, values[frame])).chain(driven).collect()
+    };
+    let drives = |values: &[(JointId, f64)], part: f64| -> HashMap<JointId, JointDrive> {
+        values.iter().map(|&(id, value)| (id, JointDrive::Position { target: value * part, compliance: 0.0 })).collect()
     };
 
     // Settle initial frame cleanly before recording
-    let init_drives = drives_at(0);
+    let init = values_at(0);
+    let turned = init.iter().filter(|v| !matches!(rig.joints[v.0.0].kind, JointKind::Slider { .. }));
+    for part in parts_of_start(turned.map(|v| v.1)) {
+        solver.step(rig, dt, &drives(&init, part));
+    }
+    let init_drives = drives(&init, 1.0);
     for _ in 0..4 {
         solver.step(rig, dt, &init_drives);
     }
 
     for frame in 0..n {
-        let rep = solver.step(rig, dt, &drives_at(frame));
+        let rep = solver.step(rig, dt, &drives(&values_at(frame), 1.0));
         max_loop_res = max_loop_res.max(rep.max_loop_residual_m);
         for (jid, tau) in rep.joint_torques_nm {
             if tau > peak_torques[jid.0] {
@@ -354,13 +361,42 @@ pub(crate) fn same_machine(up: &[Option<usize>], rings: &[(usize, usize)], gears
     of.iter().map(|m| moved.iter().any(|&l| of[l] == *m)).collect()
 }
 
+/// The most whole turns from rest at which a motor that a clip holds is looked for.
+const MAX_START_TURNS: i32 = 16;
+
+/// The parts of the way from rest at which joints that start turned by `turns` stop, so that none goes half a turn in
+/// one step: a half turn looks the same both ways round.
+pub(crate) fn parts_of_start(turns: impl Iterator<Item = f64>) -> impl Iterator<Item = f64> {
+    let quarters = (turns.map(f64::abs).fold(0.0, f64::max) / FRAC_PI_2 - 1e-9).ceil().clamp(1.0, 64.0) as usize;
+    (1..quarters).map(move |k| k as f64 / quarters as f64)
+}
+
 /// The value of each of the `motors` at each time, as `read` finds it. What `turns` may go round more than once.
-pub(crate) fn held_motors(motors: Vec<JointId>, times: &[f64], turns: &dyn Fn(JointId) -> bool, read: &dyn Fn(JointId, f64) -> f64) -> Vec<(JointId, Vec<f64>)> {
+/// `gears` are (master, slave, ratio, phase).
+pub(crate) fn held_motors(
+    motors: Vec<JointId>,
+    times: &[f64],
+    gears: &[(JointId, JointId, f64, f64)],
+    turns: &dyn Fn(JointId) -> bool,
+    read: &dyn Fn(JointId, f64) -> f64,
+) -> Vec<(JointId, Vec<f64>)> {
     let mut held = Vec::new();
     for id in motors {
-        let mut all = Vec::new();
+        // The poses show no whole turns, nor half a turn one way from the other. What the motor drives itself does,
+        // unless that comes round to the same place: then the fewest turns count.
+        let seen = read(id, 0.0);
+        let mut start = (f64::INFINITY, seen);
+        for k in (0..=MAX_START_TURNS).flat_map(|k| [-seen.signum() * k as f64, seen.signum() * k as f64]) {
+            let value = seen + k * TAU;
+            let off = |g: &&(JointId, JointId, f64, f64)| wrap_angle_pi(g.2 * value + g.3 - read(g.1, 0.0)).abs();
+            let off = gears.iter().filter(|g| g.0 == id && turns(g.1)).map(|g| off(&g)).fold(0.0, f64::max);
+            if off < start.0 - 1e-3 {
+                start = (off, value);
+            }
+        }
+        let mut all: Vec<f64> = Vec::new();
         for &t in times {
-            let (value, last) = (read(id, t), all.last().copied().unwrap_or(0.0));
+            let (value, last) = (read(id, t), all.last().copied().unwrap_or(start.1));
             // The solver counts whole turns.
             all.push(if turns(id) { last + wrap_angle_pi(value - last) } else { value });
         }
@@ -379,11 +415,14 @@ pub fn apply_actuate(rig: &RigGraph, clip: &mut Clip, targets: &[ActuateTarget])
     let end = |j: JointId| moved_end(&above, rig.joints[j.0].parent.0, rig.joints[j.0].child.0);
     let mut rings: Vec<(usize, usize)> = loops.iter().map(|j| (rig.joints[j.0].parent.0, rig.joints[j.0].child.0)).collect();
     rings.extend(rig.pistons.iter().map(|p| (p.base_link.0, p.target_link.0)));
-    let mut gears = Vec::new();
+    let (mut gears, mut ratios) = (Vec::new(), Vec::new());
     for eq in &rig.equalities {
         match eq {
             EqualityConstraint::Connect { link_a, link_b, .. } | EqualityConstraint::Weld { link_a, link_b, .. } => rings.push((link_a.0, link_b.0)),
-            EqualityConstraint::GearCouple { master_joint, slave_joint, .. } => gears.push((end(*master_joint), end(*slave_joint))),
+            EqualityConstraint::GearCouple { master_joint, slave_joint, ratio, phase_offset, .. } => {
+                gears.push((end(*master_joint), end(*slave_joint)));
+                ratios.push((*master_joint, *slave_joint, *ratio, *phase_offset));
+            }
         }
     }
     let moved: Vec<usize> = targets.iter().map(|t| end(t.joint_id)).collect();
@@ -391,7 +430,7 @@ pub fn apply_actuate(rig: &RigGraph, clip: &mut Clip, targets: &[ActuateTarget])
     // The motors that share a machine with a new one stay where the clip has them.
     let old = clip.motors.iter().copied().filter(|&m| moving[end(m)] && targets.iter().all(|t| t.joint_id != m));
     let empty = Clip::new("", clip.duration, clip.fps, clip.looped);
-    let held = held_motors(old.collect(), &empty.times, &|id| !matches!(rig.joints[id.0].kind, JointKind::Slider { .. }), &|id, t| {
+    let held = held_motors(old.collect(), &empty.times, &ratios, &|id| !matches!(rig.joints[id.0].kind, JointKind::Slider { .. }), &|id, t| {
         let j = &rig.joints[id.0];
         let pose = |l: LinkId| clip.sample_link_pose(l, t).unwrap_or(rig.links[l.0].rest_world);
         j.value_at(&pose(j.parent), &pose(j.child))

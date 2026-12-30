@@ -537,7 +537,7 @@ fn a_held_motor_does_not_turn_its_gear_over() {
     let geared = |rig: &str, crank: &str, joint: &str| rig.replacen(" | part_", &format!(" | {crank} | part_"), 1).trim_end().to_string() + " | " + joint + " | gear_couple(\"g\", master=\"m0\", slave=\"m1\", ratio=0.1)\n";
     let solid_rig = geared(FIVE_BAR, "part_box(\"w0\", size=(0.1,0.02,0.1), at=(0,0,0.1))", "joint(\"m0\", parent=\"base\", child=\"w0\", anchor=(0,0,0.1), axis=(0,1,0))");
     let flat_rig = geared(FIVE_BAR_2D, "part_circle(\"w0\", radius=0.05, at=(0,0.1))", "joint(\"m0\", parent=\"base\", child=\"w0\", at=(0,0.1))");
-    for turn in ["from=0, to=300", "from=90, to=400"] {
+    for turn in ["from=0, to=300", "from=90, to=400", "from=-180, to=100", "from=180, to=-100", "from=270, to=400", "from=-300, to=0", "from=700, to=400", "from=1100, to=1200"] {
         let start = format!("c = r | animate(name=\"c\", duration=1, fps=20, loop=false) | actuate(\"m0\", {turn})");
         let steps = |rig: &str| format!("{rig}{start}\nd = c | actuate(\"m2\", to=15)\n");
         let whole = |rig: &str| format!("{rig}{start} | actuate(\"m2\", to=15)\n");
