@@ -146,8 +146,7 @@ fn tokenize(text: &str) -> Vec<&str> {
 
 fn parse_f64(tok: Option<&&str>, ctx: &str) -> Result<f64, String> {
     let s = tok.ok_or_else(|| format!("BVH: unexpected EOF while reading {ctx}"))?;
-    s.parse::<f64>()
-        .map_err(|_| format!("BVH: invalid float '{s}' for {ctx}"))
+    bonedry_core::number::parse_f64(s).ok_or_else(|| format!("BVH: invalid float '{s}' for {ctx}"))
 }
 
 fn parse_usize(tok: Option<&&str>, ctx: &str) -> Result<usize, String> {

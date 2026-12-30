@@ -7,6 +7,7 @@
 
 use crate::d2::math::Vec2;
 use crate::d2::shape::Mesh2D;
+use crate::number::parse_f64;
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::f64::consts::PI;
@@ -108,7 +109,7 @@ type Paint = Option<[f32; 4]>;
 /// A share written as `0.5` or `50%`.
 fn parse_share(s: &str) -> Option<f64> {
     let s = s.trim();
-    s.strip_suffix('%').map_or_else(|| s.parse().ok(), |p| p.trim().parse().ok().map(|v: f64| v / 100.0)).filter(|v| v.is_finite())
+    s.strip_suffix('%').map_or_else(|| parse_f64(s), |p| parse_f64(p.trim()).map(|v| v / 100.0)).filter(|v| v.is_finite())
 }
 
 /// A CSS colour, or `None` where the text is not one.
@@ -140,7 +141,7 @@ fn parse_color(s: &str) -> Option<[f32; 4]> {
                 [channel(0)?, channel(1)?, channel(2)?]
             }
             "hsl" | "hsla" => {
-                let (h, s, l) = (share(0).or_else(|| args[0].strip_suffix("deg")?.parse().ok())?, share(1)?, share(2)?);
+                let (h, s, l) = (share(0).or_else(|| args[0].strip_suffix("deg").and_then(parse_f64))?, share(1)?, share(2)?);
                 let reach = s * l.min(1.0 - l);
                 [0.0, 8.0, 4.0].map(|n| {
                     let k = (n + h / 30.0).rem_euclid(12.0);
@@ -192,7 +193,7 @@ fn parse_f64_list(s: &str) -> Vec<f64> {
                 break;
             }
         }
-        if let Ok(v) = s[start..i].parse::<f64>() {
+        if let Some(v) = parse_f64(&s[start..i]) {
             nums.push(v);
         }
     }
@@ -429,7 +430,7 @@ fn parse_path_d(d: &str, curve_steps: usize) -> Vec<Vec<Vec2>> {
         if *i == st {
             None
         } else {
-            d[st..*i].parse::<f64>().ok()
+            parse_f64(&d[st..*i])
         }
     };
     let read_flag = |i: &mut usize| -> Option<bool> {

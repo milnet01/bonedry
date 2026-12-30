@@ -15,6 +15,7 @@ pub mod face;
 pub mod gamedev;
 pub mod math;
 pub mod mesh;
+pub mod number;
 pub mod rig;
 pub mod sort;
 pub mod tx;
