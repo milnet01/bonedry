@@ -7,6 +7,7 @@
 
 use crate::d2::math::Vec2;
 use crate::d2::shape::Mesh2D;
+use crate::d2::triangulate::{clean_polygon_ccw, polygon_signed_area};
 use crate::number::parse_f64;
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
@@ -288,6 +289,8 @@ fn parse_style_prop<'a>(style: &'a str, key: &str) -> Option<&'a str> {
 #[derive(Clone, Copy)]
 struct Look {
     mat: SvgMat,
+    /// Which of the reader's frames cuts off what lies outside it.
+    frame: usize,
     /// Width and height of the view that a share such as `50%` is a share of, where known.
     port: Option<[f64; 2]>,
     color: [f32; 4],
@@ -664,8 +667,9 @@ const MAX_SVG_SHAPES: usize = 20_000;
 /// The most tags that may be read again through `<use>`: a few lines can ask for billions.
 const MAX_REUSED_TAGS: usize = 1_000_000;
 
-/// The most rules and gradient stops that may be looked at.
+/// The most rules, gradient stops, and corners at the side of a frame that may be looked at.
 const MAX_STYLE_WORK: usize = 100_000_000;
+const TOO_MUCH_WORK: &str = "SVG document has too many style rules or frames for its shapes";
 
 /// A rule of a style sheet, by one of its selectors.
 #[derive(Clone, Copy)]
@@ -690,6 +694,8 @@ struct Reader<'a> {
     ids: HashMap<&'a str, usize>,
     /// Left, top and height of the view, once known.
     view: Option<(f64, f64, f64)>,
+    /// Convex, counter-clockwise and in world metres; the first one is empty and cuts nothing off.
+    frames: Vec<Vec<Vec2>>,
     parts: Vec<SvgPart>,
     names: HashSet<String>,
     /// How often each name was asked for.
@@ -790,6 +796,7 @@ impl<'a> Reader<'a> {
         let paint = |key: &str| self.prop(tag, key).and_then(|v| self.paint(v, color));
         let share = |key: &str| self.prop(tag, key).and_then(parse_share).map(|v| v.clamp(0.0, 1.0));
         Look {
+            frame: held.frame,
             port: held.port,
             mat: held.mat.mul(parse_attr(tag, "transform").map_or(SvgMat::IDENTITY, parse_svg_transform)),
             color,
@@ -804,8 +811,8 @@ impl<'a> Reader<'a> {
     }
 
     /// The look inside a `<svg>` or a `<symbol>`: its view is fitted into its frame, whose size a `<use>` may set.
-    /// `None` for a frame of no size, which shows nothing.
-    fn framed(&self, tag: &'a str, used: Option<&'a str>, look: Look) -> Option<Look> {
+    /// `None` for a frame of no size, or one that lies outside the frame around it: it shows nothing.
+    fn framed(&mut self, tag: &'a str, used: Option<&'a str>, look: Look) -> Option<Look> {
         let whole = |k: usize| look.port.map(|p| p[k]);
         let size = |key: &str, k: usize| length(used.and_then(|u| self.prop(u, key)).or_else(|| self.prop(tag, key)), whole(k));
         let (w, h) = (size("width", 0), size("height", 1));
@@ -815,6 +822,19 @@ impl<'a> Reader<'a> {
         let at = |key: &str, k: usize| length(self.prop(tag, key).or(Some("0")), whole(k)).unwrap_or(0.0);
         let mut mat = look.mat.mul(SvgMat([1.0, 0.0, 0.0, 1.0, at("x", 0), at("y", 1)]));
         let mut port = w.zip(h).map(|(w, h)| [w, h]);
+        let mut frame = look.frame;
+        if let Some([w, h]) = port.filter(|_| !matches!(self.prop(tag, "overflow"), Some("visible" | "auto"))) {
+            let mut corners = [(0.0, 0.0), (w, 0.0), (w, h), (0.0, h)].map(|(x, y)| self.world(mat.apply(Vec2::new(x, y)))).to_vec();
+            if polygon_signed_area(&corners) < 0.0 {
+                corners.reverse();
+            }
+            let shown = self.cut(corners, frame);
+            if !polygon_signed_area(&shown).is_normal() {
+                return None;
+            }
+            frame = self.frames.len();
+            self.frames.push(shown);
+        }
         if let (Some([w, h]), Some([left, top, vw, vh])) = (port, view_box(tag)) {
             let fit = parse_attr(tag, "preserveAspectRatio").unwrap_or("");
             let (sx, sy) = (w / vw, h / vh);
@@ -827,7 +847,7 @@ impl<'a> Reader<'a> {
             mat = mat.mul(SvgMat([sx, 0.0, 0.0, sy, start("xMin", "xMax", w - sx * vw) - sx * left, start("YMin", "YMax", h - sy * vh) - sy * top]));
             port = Some([vw, vh]);
         }
-        Some(Look { mat, port, ..look })
+        Some(Look { mat, port, frame, ..look })
     }
 
     /// Read what is drawn from `at` to `end`. `used` is the `<use>` that the first element is there for.
@@ -841,7 +861,7 @@ impl<'a> Reader<'a> {
                 return Err("SVG document uses its symbols too often".into());
             }
             if self.work.get() > MAX_STYLE_WORK {
-                return Err("SVG document has too many style rules for its shapes".into());
+                return Err(TOO_MUCH_WORK.into());
             }
             if tag.closing {
                 if let Some(k) = inside.iter().rposition(|(n, _)| *n == tag.name) {
@@ -895,6 +915,41 @@ impl<'a> Reader<'a> {
         Ok(())
     }
 
+    /// A place in the drawing in BoneDry's metres, which go up where SVG goes down.
+    fn world(&self, q: Vec2) -> Vec2 {
+        let inv_ppu = 1.0 / self.opts.ppu.max(1e-3);
+        let (left, bottom) = self.view.map_or((0.0, 0.0), |(x, y, h)| (x, y + h));
+        Vec2::new((q.x - left) * inv_ppu, (bottom - q.y) * inv_ppu)
+    }
+
+    /// What of `shape` a frame shows, one side of the frame after the other.
+    fn cut(&self, mut shape: Vec<Vec2>, frame: usize) -> Vec<Vec2> {
+        let sides = &self.frames[frame];
+        for (i, &a) in sides.iter().enumerate() {
+            // A corner looked at counts as a rule, so that frames in frames in frames come to an end.
+            self.work.set(self.work.get() + shape.len());
+            let along = sides[(i + 1) % sides.len()] - a;
+            // How far inside a point is; a rounding error outside still counts as on the side.
+            let inside = |p: Vec2| Some(along.cross(p - a)).filter(|d| d.abs() > 1e-9 * along.length_sq()).unwrap_or(0.0);
+            if shape.iter().all(|&p| inside(p) >= 0.0) {
+                continue;
+            }
+            let mut kept = Vec::with_capacity(shape.len() + 1);
+            for (k, &q) in shape.iter().enumerate() {
+                let p = shape[(k + shape.len() - 1) % shape.len()];
+                let (dp, dq) = (inside(p), inside(q));
+                if dp * dq < 0.0 {
+                    kept.push(p.lerp(q, dp / (dp - dq)));
+                }
+                if dq >= 0.0 {
+                    kept.push(q);
+                }
+            }
+            shape = kept;
+        }
+        shape
+    }
+
     fn shape(&mut self, tag: &Tag<'a>, look: &Look) -> Result<(), String> {
         let seen = |paint: Paint, share: f64| {
             paint.map(|[r, g, b, a]| [r, g, b, a * (share * look.opacity) as f32]).filter(|c| c[3] > 0.0)
@@ -915,12 +970,18 @@ impl<'a> Reader<'a> {
             // Apply SVG affine matrix and flip Y-down into BoneDry Y-up meters
             let world_pts: Vec<Vec2> = svg_pts
                 .into_iter()
-                .map(|p| {
-                    let q = look.mat.apply(p);
-                    let (left, bottom) = self.view.map_or((0.0, 0.0), |(x, y, h)| (x, y + h));
-                    Vec2::new((q.x - left) * inv_ppu, (bottom - q.y) * inv_ppu)
-                })
+                .map(|p| self.world(look.mat.apply(p)))
                 .collect();
+            let shown = self.cut(world_pts.clone(), look.frame);
+            let whole = self.frames[look.frame].is_empty() || shown == world_pts;
+            if self.work.get() > MAX_STYLE_WORK {
+                return Err(TOO_MUCH_WORK.into());
+            }
+            // A shape that goes round its frame, or past it, leaves only lines along the sides.
+            let (low, high) = shown.iter().fold((Vec2::splat(f64::INFINITY), Vec2::splat(f64::NEG_INFINITY)), |(a, b), &p| (a.min(p), b.max(p)));
+            if !whole && (shown.is_empty() || polygon_signed_area(&shown).abs() <= 1e-9 * (high - low).length_sq()) {
+                continue;
+            }
 
             // Center vertices around AABB center so link rest_world sits cleanly at the shape center
             let mut min_p = Vec2::splat(f64::INFINITY);
@@ -929,7 +990,7 @@ impl<'a> Reader<'a> {
                 min_p = min_p.min(p);
                 max_p = max_p.max(p);
             }
-            let center = (min_p + max_p) * 0.5;
+            let mut center = (min_p + max_p) * 0.5;
             let local_pts: Vec<Vec2> = world_pts.iter().map(|&p| p - center).collect();
 
             let base = match &base_id {
@@ -962,6 +1023,33 @@ impl<'a> Reader<'a> {
                 let [a, b, c, d, ..] = look.mat.0;
                 let width = look.stroke_width * (a * d - b * c).abs().sqrt() * inv_ppu;
                 mesh.style.stroke = paint.map(|rgba| (rgba, width.max(1e-4)));
+            }
+            if !whole {
+                // Triangle by triangle: the outline of a shape cut in several pieces crosses itself.
+                let (mut positions, mut indices) = (Vec::new(), Vec::new());
+                // Pieces that meet share their corners, but for a rounding error.
+                let grain = 1e-9 * (high - low).length();
+                let mut corners: HashMap<[i64; 2], u32> = HashMap::new();
+                for tri in &mesh.indices {
+                    let piece = self.cut(tri.map(|i| mesh.positions[i as usize] + center).to_vec(), look.frame);
+                    let mut corner = |p: Vec2| {
+                        *corners.entry([p.x - low.x, p.y - low.y].map(|v| (v / grain).round() as i64)).or_insert_with(|| {
+                            positions.push(p);
+                            positions.len() as u32 - 1
+                        })
+                    };
+                    let mut piece: Vec<u32> = piece.into_iter().map(&mut corner).collect();
+                    piece.dedup();
+                    if piece.len() > 1 && piece.first() == piece.last() {
+                        piece.pop();
+                    }
+                    indices.extend((2..piece.len()).map(|i| [piece[0], piece[i - 1], piece[i]]));
+                }
+                let style = mesh.style;
+                mesh = Mesh2D::from_parts(&name, positions, indices, clean_polygon_ccw(&shown));
+                mesh.style = style;
+                center = mesh.aabb().center();
+                mesh.positions.iter_mut().chain(&mut mesh.outline).for_each(|p| *p -= center);
             }
             self.names.insert(name.clone());
             let z_order = self.parts.len() as i32;
@@ -1162,11 +1250,13 @@ pub fn parse_svg_str(svg: &str, opts: &SvgImportOptions) -> Result<Vec<SvgPart>,
         asked: HashMap::new(),
         unnamed: 0,
         reused: 0,
+        frames: vec![Vec::new()],
         stops: HashMap::new(),
     };
     let black = [0.0, 0.0, 0.0, 1.0];
     let start = Look {
         mat: SvgMat::IDENTITY,
+        frame: 0,
         port: None,
         color: black,
         fill: Some(black),
