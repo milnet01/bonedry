@@ -3,6 +3,7 @@ pub use crate::dsl_spec::{
     render_gbnf, render_spec, SpecTopic, OPERATOR_NAMES, SPEC_CORE as SPEC_REFERENCE,
 };
 use crate::math::Vec3;
+use crate::number::parse_f64;
 
 #[derive(Debug, Clone)]
 pub struct Program {
@@ -225,7 +226,7 @@ fn tokenize(src: &str) -> Result<Vec<Tok>, String> {
                     i += 1;
                 }
                 let s = std::str::from_utf8(&bytes[start..i]).map_err(|e| e.to_string())?;
-                let n: f64 = s.parse().map_err(|_| format!("invalid number '{s}'"))?;
+                let n = parse_f64(s).ok_or_else(|| format!("invalid number '{s}'"))?;
                 toks.push(Tok::Num(n));
             }
             c if c.is_ascii_alphabetic() || c == b'_' => {

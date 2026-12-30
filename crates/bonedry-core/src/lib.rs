@@ -16,6 +16,7 @@ pub mod gamedev;
 pub mod unskew;
 pub mod math;
 pub mod mesh;
+pub mod number;
 pub mod rig;
 pub mod sort;
 pub mod tx;

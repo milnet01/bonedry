@@ -355,7 +355,7 @@ fn render_keyframe_tile(
     };
 
     // 7. Crisp 1x HUD chrome (matching diagnostic telemetry style)
-    let title_line = format!("{} ({:.2}X)", tel.label.to_uppercase(), tel.shove_scale);
+    let title_line = format!("{} ({:.2}X)", tel.label, tel.shove_scale);
     draw_text_scaled(&mut out, 10, 10, &title_line, 1, WHITE_HI);
     let stats_line = format!(
         "T={:.2}S HITS={} STEPS={} FT={:.2} RT={:.2} PZ={:.2}",
@@ -417,7 +417,7 @@ fn render_trajectory_panel(tel: &BalanceEpisodeTelemetry, tw: usize, th: usize) 
     };
 
     // Header: scenario name + UP @ ... / FELL @ ... + hits/steps
-    let hdr = format!("{} ({:.2}X)", tel.label.to_uppercase(), tel.shove_scale);
+    let hdr = format!("{} ({:.2}X)", tel.label, tel.shove_scale);
     draw_text_scaled(&mut fb, 12, 10, &hdr, 1, WHITE_HI);
     let status = if tel.survived {
         format!("UP @ {:.2}S", tel.end_time_s)
@@ -552,7 +552,7 @@ pub fn render_balance_telemetry_sheet_png(
     // Header banner
     let main_title = format!(
         "FOOT-SCRAMBLING BALANCE - {} (S{}, {:.2}X) - 12 KEY FRAMES",
-        primary_tel.label.to_uppercase(),
+        primary_tel.label,
         primary_tel.seed,
         primary_tel.shove_scale
     );
@@ -625,8 +625,8 @@ pub fn render_rig_telemetry_sheet_png(
     // Header banner
     let header_title = format!(
         "GENERIC RIG RL - {} ({}) - 12 KEY FRAMES",
-        primary_tel.rig_name.to_uppercase(),
-        primary_tel.label.to_uppercase()
+        primary_tel.rig_name,
+        primary_tel.label
     );
     draw_text_scaled(&mut fb_all, 18, 22, &header_title, 2, WHITE_HI);
     let legend = "CYAN=EE TRAIL  AMBER=TARGET  GREEN=REACHED  MAGENTA=BLEND SEAM";
@@ -809,7 +809,7 @@ fn render_rig_tile(
         clear: Vec::new(),
     };
 
-    let title = format!("{} WP={}/{}", tel.label.to_uppercase(), f.waypoint_idx + 1, tel.waypoints.len().max(1));
+    let title = format!("{} WP={}/{}", tel.label, f.waypoint_idx + 1, tel.waypoints.len().max(1));
     draw_text_scaled(&mut out, 10, 10, &title, 1, WHITE_HI);
     let stats = format!(
         "T={:.2}S ERR={:.1}CM CLR={:.1}CM",
@@ -852,7 +852,7 @@ fn render_rig_trajectory_panel(
     let mut fb = Framebuffer::new(pw, ph);
     fb.color.fill(BG_DARK);
 
-    let title = format!("{} (S{})", tel.label.to_uppercase(), tel.seed);
+    let title = format!("{} (S{})", tel.label, tel.seed);
     draw_text_scaled(&mut fb, 12, 10, &title, 1, WHITE_HI);
     let status = format!("WP {}/{}  ERR {:.1}CM", tel.waypoints_reached, tel.waypoints.len(), tel.final_err_m * 100.0);
     let st_col = if tel.collisions == 0 && tel.waypoints_reached > 0 { GREEN_UP } else { AMBER };
