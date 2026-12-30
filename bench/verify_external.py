@@ -168,8 +168,17 @@ def verify_glb_deep(path: Path, expected: tuple[int, int] | None = None) -> list
             return list(struct.unpack_from(f"<{n}f", bin_bytes, off))
         return []
 
+    # glTF reads an accessor without a bufferView as zeros. Only places on a texture may be that: a .glb gives every mesh
+    # some, as Godot asks for them. Each says how many points its mesh has.
+    prims = [p["attributes"] for m in doc.get("meshes", []) for p in m["primitives"]]
+    texture_places = {i: a["POSITION"] for a in prims for k, i in a.items() if k.startswith("TEXCOORD_") and "POSITION" in a}
+
     for ai, acc in enumerate(accs):
         bv_i = acc.get("bufferView")
+        if bv_i is None and ai in texture_places:
+            if acc.get("count") != accs[texture_places[ai]].get("count"):
+                errs.append(f"{path.name}: accessor {ai} has {acc.get('count')} places on a texture, not one for each point")
+            continue
         if bv_i is None or bv_i >= len(bvs):
             errs.append(f"{path.name}: accessor {ai} bad bufferView {bv_i}")
             continue
@@ -191,6 +200,10 @@ def verify_glb_deep(path: Path, expected: tuple[int, int] | None = None) -> list
                     if abs(min(col) - acc["min"][c]) > 1e-3 or abs(max(col) - acc["max"][c]) > 1e-3:
                         errs.append(f"{path.name}: accessor {ai} min/max mismatch on comp {c}")
                         break
+
+    # What follows reads the data.
+    if any("bad bufferView" in e or "exceeds BIN" in e for e in errs):
+        return errs
 
     # Skinning & weight normalization checks
     nodes = doc.get("nodes", [])

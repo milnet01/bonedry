@@ -490,6 +490,27 @@ class ExternalJudge(Files):
         stems = {Path(e).stem for e in verify_external.EXAMPLES_3D}
         self.assertEqual(set(verify_external.EXPECTED_GLB), stems)
 
+    def test_only_places_on_a_texture_may_have_no_data(self):
+        def without_data(attribute, more=0):
+            raw = self.glb(arm_nodes(arm_path()), skin_weights=[[1, 0, 0, 0]]).read_bytes()
+            size = struct.unpack_from("<I", raw, 12)[0]
+            doc = json.loads(raw[20 : 20 + size])
+            prim = doc["meshes"][-1]["primitives"][0]["attributes"]
+            count = doc["accessors"][prim["POSITION"]]["count"]
+            doc["accessors"].append({"componentType": 5126, "type": "VEC3" if attribute == "POSITION" else "VEC2", "count": count + more})
+            prim[attribute] = len(doc["accessors"]) - 1
+            text = json.dumps(doc).encode()
+            text += b" " * (-len(text) % 4)
+            glb = self.tmp / "x.glb"
+            head = struct.pack("<II", 2, len(raw) - size + len(text)) + struct.pack("<II", len(text), 0x4E4F534A)
+            glb.write_bytes(b"glTF" + head + text + raw[20 + size :])
+            return verify_external.verify_glb_deep(glb, (1, 1))
+
+        self.assertEqual(without_data("TEXCOORD_0"), [])
+        self.assertIn("places on a texture", without_data("TEXCOORD_0", more=1)[0])
+        for attribute in ("POSITION", "WEIGHTS_0", "JOINTS_0"):
+            self.assertIn("bad bufferView", without_data(attribute)[0])
+
     def test_real_exports_have_the_stated_counts(self):
         for stem in ("biped_walk", "gamedev_3d_quadruped_gallop", "gamedev_3d_duel_pair"):
             glb, = self.export(f"examples/{stem}.bd", f"{stem}.glb")
