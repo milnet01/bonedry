@@ -212,7 +212,7 @@ def _finite_or_inf(x):
 
 def check_iso_poses(poses):
     """Recompute AP_P and RP_l from the attained positions; no IK failures are allowed."""
-    failures = []
+    failures = [] if poses else ["no ISO poses to check"]
     for p in poses:
         pts = np.array(p["attained"], dtype=float)
         mean = pts.mean(axis=0)

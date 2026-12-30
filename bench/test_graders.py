@@ -32,7 +32,8 @@ import oracle  # noqa: E402
 import verify_external  # noqa: E402
 import verify_iso9283  # noqa: E402
 
-BONEDRY = shutil.which("bonedry")
+BUILT = ROOT / "target" / "release" / "bonedry"
+BONEDRY = str(BUILT) if BUILT.is_file() else shutil.which("bonedry")
 FRAMES = 61
 TIMES = np.linspace(0.0, 2.0, FRAMES)
 STILL = (0.0, 0.0, 0.0, 1.0)
@@ -446,8 +447,8 @@ class GraderT3Path(Files):
     def passes(self, frames):
         return oracle.grade_t3_ik_arm(self.glb(arm_nodes(frames)))["pass"]
 
-    def test_waypoints_out_of_order_fail(self):
-        self.assertFalse(self.passes(arm_path(order=(0, 2, 1, 0))))
+    def test_waypoints_pass_in_either_order(self):
+        self.assertTrue(self.passes(arm_path(order=(0, 2, 1, 0))))
 
     def test_start_away_from_the_first_waypoint_fails(self):
         self.assertFalse(self.passes(arm_path(order=(1, 2, 0, 1))))

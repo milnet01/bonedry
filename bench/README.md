@@ -3,7 +3,7 @@
 Reproducible, externally graded benchmarks measuring **BoneDry** (`Native` 1.0 MB & `WASM` 860 KB) against **Blender 5.3.0 (`bpy`)** and **Python (`trimesh + scipy + numpy`)** across:
 
 1. **Deterministic System Performance, Memory, Footprint & Physical Accuracy** ([`run_perf.py`](run_perf.py) → [`results/perf_summary.json`](results/perf_summary.json))
-2. **Blind Multi-Model LLM Ablation** (3 model tiers × 4 canonical rigging/kinematics tasks × 2 conditions = **24 isolated blind trials**, up to 3 turns each, independently re-executed and graded by [`grade_ablation.py`](grade_ablation.py) → [`results/llm_ablation.json`](results/llm_ablation.json))
+2. **Blind Multi-Model LLM Ablation** (3 model tiers × 4 canonical rigging/kinematics tasks × 2 conditions = **24 isolated blind trials**, up to 3 turns each, independently re-executed and graded by [`grade_ablation.py`](grade_ablation.py) → [`results/llm_ablation.json`](results/llm_ablation.json); graded with looser criteria than those below, and the attempts were not kept, so they cannot be graded again)
 
 ![BoneDry Benchmarks](../assets/readme_benchmarks.png)
 
@@ -17,7 +17,7 @@ Every single artifact produced by BoneDry, Python, and Blender is graded symmetr
 |---|---|---|
 | **T1** | Closed-Loop 5-12-13 4-Bar Crank-Rocker | Static ground (`< 1 mm`, `< 0.5°`), crank and rocker on their ground pivots (`< 2 mm`), link meshes reaching their pins (`< 1 cm`), crank sweep `≥ 340°`, rocker oscillation `≥ 15°`, pin B & pin C closure `< 2 mm` on every frame, seamless loop |
 | **T2** | Live Forma CAD 2:1 Gearbox + Exact URDF ([`forma_gearbox.glb`](fixtures/forma_gearbox.glb)) | Static base, drive sweep `≥ 345°`, counter-rotating gear ratio `-2.0` (`≤ 4°` error on all frames), pinion shaft drift `< 2 mm`, output arm rigid lock `< 2 mm` and `< 2°`, a URDF whose steel mass (`7850 kg/m³`) within `2%` of `trimesh` across all 4 parts |
-| **T3** | 3-DOF Articulated Robot Arm IK | Static base, wrist `+X` tip starts at the first 3D waypoint and visits the other two in order, each within `2.5 cm`, tip speed `< 2.5 m/s`, all three joint gaps `< 5 mm`, seamless loop |
+| **T3** | 3-DOF Articulated Robot Arm IK | Static base, wrist `+X` tip starts at the first 3D waypoint and visits the other two, each within `2.5 cm`, tip speed `< 2.5 m/s`, all three joint gaps `< 5 mm`, seamless loop |
 | **T4** | Collision-Free Swept Arm Actuation | Static post at `(0.20, 0.16, 0.14)`, arm sweep `≥ 45°`, **zero** collisions across all frames + 4× SLERP substeps via exact 3D Convex Hull Separating Axis Theorem (SAT) |
 | **T5** | 16-Joint Skinned Biped Walk Cycle | Valid glTF 2.0 skin (`≥ 10` joints), finite `inverseBindMatrices`, normalized `WEIGHTS_0` (`∑w = 1`) on every skinned primitive, joint motion `≥ 5 cm`, seamless loop |
 

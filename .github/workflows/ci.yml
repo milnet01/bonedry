@@ -54,6 +54,9 @@ jobs:
           test "${WASM_BYTES}" -le 2359296
           test "${WASM_GZIP_BYTES}" -le 819200
 
+      - name: Test the graders themselves
+        run: python3 -m unittest bench/test_graders.py
+
       - name: Run independent external-engine & spec conformance oracle (all 25 examples)
         run: python3 bench/verify_external.py
 

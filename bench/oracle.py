@@ -528,6 +528,8 @@ def grade_t3_ik_arm(glb_path: Path):
     missing = [r for r in req if r not in tr or r not in data["meshes"]]
     if missing:
         return {"pass": False, "error": f"missing nodes or meshes: {missing}"}
+    if len(data["times"]) < 2:
+        return {"pass": False, "error": "the animation has a single key"}
 
     base_disp = float(np.max(np.linalg.norm(tr["base"]["pos"] - tr["base"]["pos"][0], axis=1)))
 
@@ -542,9 +544,8 @@ def grade_t3_ik_arm(glb_path: Path):
     ]
     wp_errs = [float(np.min(np.linalg.norm(tips - wp, axis=1))) for wp in waypoints]
     max_wp_err = max(wp_errs)
-    # The path starts at the first waypoint (the loop check brings it back), then visits 2 before 3.
-    visits = [int(np.argmin(np.linalg.norm(tips - wp, axis=1))) for wp in waypoints[1:]]
-    in_order = float(np.linalg.norm(tips[0] - waypoints[0])) < 0.025 and visits[0] < visits[1]
+    # The path starts at the first waypoint, and the loop check brings it back. The task gives the others no order.
+    starts_at_first = float(np.linalg.norm(tips[0] - waypoints[0])) < 0.025
     # A jump between waypoints shows as a tip speed no smooth path needs.
     max_tip_speed = float(np.max(np.linalg.norm(np.diff(tips, axis=0), axis=1) / np.diff(data["times"])))
 
@@ -566,7 +567,7 @@ def grade_t3_ik_arm(glb_path: Path):
     passed = (
         base_disp < 1e-3
         and max_wp_err < 0.025
-        and in_order
+        and starts_at_first
         and max_tip_speed < 2.5
         and max_joint_gap < 0.005
         and loop_ok
@@ -576,7 +577,7 @@ def grade_t3_ik_arm(glb_path: Path):
         "base_disp_m": round(base_disp, 6),
         "waypoint_errs_m": [round(e, 5) for e in wp_errs],
         "max_wp_err_m": round(max_wp_err, 5),
-        "waypoints_in_order": in_order,
+        "starts_at_first_waypoint": starts_at_first,
         "max_tip_speed_m_s": round(max_tip_speed, 3),
         "max_joint_gap_m": round(max_joint_gap, 6),
         "loop_dp_m": round(max_dp, 6),

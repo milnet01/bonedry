@@ -22,7 +22,10 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 BONEDRY = str(ROOT / "target" / "release" / "bonedry")
-BLENDER = os.environ.get("BLENDER") or shutil.which("blender") or "/Applications/Blender.app/Contents/MacOS/Blender"
+sys.path.insert(0, str(ROOT / "bench"))
+from verify_external import find_blender  # noqa: E402
+
+BLENDER = str(find_blender())
 
 MODELS = ["flash_lite", "flash", "pro"]
 TASKS = ["T1", "T2", "T3", "T4"]
