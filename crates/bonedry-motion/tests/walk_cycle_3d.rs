@@ -4,7 +4,7 @@
 use bonedry_core::{AnimEvent, Clip, LinkId, RigGraph, Transform, Vec3};
 use bonedry_lint::{lint_rig_and_clip, LintConfig};
 use bonedry_motion::{
-    apply_additive_layer_3d, apply_foot_lock_3d, apply_hitstop_3d, generate_crouch_walk_3d, generate_hit_react_3d, generate_idle_breathe_3d, generate_run_cycle_3d,
+    apply_additive_layer_3d, apply_foot_lock_3d, build_humanoid_balance_rig, apply_hitstop_3d, generate_crouch_walk_3d, generate_hit_react_3d, generate_idle_breathe_3d, generate_run_cycle_3d,
     generate_swing_attack_3d, generate_strafe_pack_3d, generate_walk_cycle, mirror_clip_3d, StrideWheelConfig,
 };
 
@@ -364,4 +364,60 @@ fn hitstop_keeps_footsteps_on_the_landing() {
         clip.events.retain(|e| e.name.starts_with("footstep"));
         assert_footsteps_on_landing(&rig, &clip, "footstep");
     }
+}
+
+/// Every joint holds together in every movement that steps, and the feet stand on the ground: for bones, and for
+/// parts, which turn about their joints though they are placed by their middles (BONEDRY-0139).
+#[test]
+fn a_figure_stays_joined_as_it_steps() {
+    let mut parts = build_humanoid_balance_rig("parts");
+    let mut faults = apart_or_off_the_ground(&parts, Vec3::X);
+    let hand = parts.link_id("forearm_L").unwrap().0;
+    parts.name = "with a tail".into();
+    parts.links[hand].tags = vec!["tail".into()];
+    faults.extend(apart_or_off_the_ground(&parts, Vec3::X));
+    faults.extend(apart_or_off_the_ground(&figure(), FWD));
+    assert!(faults.is_empty(), "{}", faults.join("\n"));
+}
+
+/// The joints that come apart or bend too far, and the feet that stand above or below the ground, as `rig` steps along.
+fn apart_or_off_the_ground(rig: &RigGraph, forward: Vec3) -> Vec<String> {
+    let cfg = StrideWheelConfig { forward, ..StrideWheelConfig::default() };
+    let mut clips = vec![
+        generate_walk_cycle(rig, "walk", 60.0, &cfg),
+        generate_run_cycle_3d(rig, "run", 60.0, 2.5, 1.0, forward),
+        generate_crouch_walk_3d(rig, "crouch", 60.0, 0.8, 0.6),
+    ];
+    let mut strafe = generate_strafe_pack_3d(rig, "strafe", 60.0, 1.2, 0.8, true);
+    clips.append(&mut strafe.packed_clips);
+    clips.push(strafe);
+    let mut faults = Vec::new();
+    for clip in &clips {
+        let frames = 0..clip.num_frames();
+        let at = |l: LinkId, k: usize, p: Vec3| {
+            let t = &clip.link_tracks[l.0];
+            Transform { pos: t.positions[k], rot: t.rotations[k], scale: t.scales[k] }.transform_point(p)
+        };
+        for j in &rig.joints {
+            let gap = |k| (at(j.parent, k, j.anchor_parent) - at(j.child, k, j.anchor_child)).length();
+            let worst = frames.clone().map(gap).fold(0.0, f64::max);
+            if worst > 1e-6 {
+                faults.push(format!("{} {}: {} comes {worst:.6} m apart", rig.name, clip.name, j.name));
+            }
+        }
+        // A foot that stands flat may bend its ankle too far in a deep crouch or with the legs crossed.
+        if !["crouch", "strafe_left", "strafe_right"].contains(&clip.name.as_str()) {
+            let lint = lint_rig_and_clip(rig, Some(clip), &LintConfig { check_swept_collision: false, ..LintConfig::default() }, &[]);
+            let bent = lint.issues.iter().filter(|i| i.code == "JOINT_LIMIT_VIOLATION" && i.message.contains("ankle"));
+            faults.extend(bent.map(|i| format!("{} {}: {}", rig.name, clip.name, i.message)));
+        }
+        for foot in ["foot_L", "foot_R"] {
+            let low = frames.clone().map(|k| pos(clip, rig, foot, k).z).fold(f64::MAX, f64::min);
+            let rest = rig.links[rig.link_id(foot).unwrap().0].rest_world.pos.z;
+            if (low - rest).abs() > 1e-3 {
+                faults.push(format!("{} {}: {foot} stands at {low:.4} m, not {rest:.4}", rig.name, clip.name));
+            }
+        }
+    }
+    faults
 }

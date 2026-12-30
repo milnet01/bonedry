@@ -1,5 +1,5 @@
 use crate::spring::spring_follow_quat;
-use bonedry_core::{AnimEvent, Clip, LinkId, LinkTrack, Quat, RigGraph, Transform, Vec3};
+use bonedry_core::{AnimEvent, Clip, Joint, JointKind, LinkId, LinkTrack, Quat, RigGraph, Transform, Vec3};
 use bonedry_solve::solve_two_bone_ik;
 use serde::{Deserialize, Serialize};
 use std::f64::consts::PI;
@@ -44,6 +44,21 @@ pub(crate) const MAX_HIP_DROP: f64 = 0.35;
 /// How far a pure sidestep moves each foot off the hip line, one ahead and one behind, as a fraction
 /// of the stride: the feet cross over, and this lets the legs pass each other.
 const SIDESTEP_STAGGER: f64 = 0.18;
+
+/// Farthest a swinging foot turns to spare its ankle (radians); more would put the toe through the ground.
+const MAX_FOOT_DROOP: f64 = 0.35;
+
+/// Thigh and shin, foot, phase offset, and 1 for the left side or -1 for the right.
+type LegGroup<'a> = (&'a [LinkId], Option<LinkId>, f64, f64);
+
+/// The hinge between `shin` and `foot`, with its limits.
+fn ankle_range(rig: &RigGraph, shin: LinkId, foot: LinkId) -> Option<(&Joint, (f64, f64))> {
+    let ankle = rig.joints.iter().find(|j| j.parent == shin && j.child == foot && !j.is_loop_closure)?;
+    match ankle.kind {
+        JointKind::Hinge { range: Some(range), .. } => Some((ankle, range)),
+        _ => None,
+    }
+}
 
 fn default_forward() -> Vec3 {
     Vec3::X
@@ -174,12 +189,20 @@ pub(crate) fn generate_step_cycle(rig: &RigGraph, name: String, fps: f64, cfg: &
     let head_ids = rig.links_with_tag("head");
     let tail_ids = rig.links_with_tag("tail");
 
-    // Precompute rest bone segments
-    let rest_segs: Vec<(Vec3, Vec3)> = rig
-        .links
-        .iter()
-        .map(|l| rig.bone_segment_world(l.id))
-        .collect();
+    let mut parent_of: Vec<Option<LinkId>> = vec![None; rig.links.len()];
+    // Rest segment of each link, from the joint that holds it to its far end. A bone starts at its joint, but a part
+    // of an assembly is placed by its middle.
+    let mut rest_segs: Vec<(Vec3, Vec3)> = rig.links.iter().map(|l| (l.rest_world.pos, rig.bone_segment_world(l.id).1)).collect();
+    for j in rig.joints.iter().filter(|j| !j.is_loop_closure) {
+        parent_of[j.child.0] = Some(j.parent);
+        rest_segs[j.child.0].0 = rig.links[j.child.0].rest_world.transform_point(j.anchor_child);
+    }
+    // Link `l` turned to `rot`, with its joint at `at`.
+    let hung = |l: LinkId, at: Vec3, rot: Quat| -> Transform {
+        let rest = rig.links[l.0].rest_world;
+        let from_joint = rest.rot.conjugate().rotate_vec3(rest.pos - rest_segs[l.0].0);
+        Transform::from_pos_rot(at + rot.rotate_vec3(from_joint), rot)
+    };
 
     // Duty factor beta: each foot is down for beta of the cycle and covers beta * stride.
     let beta = stance_beta(cfg.stance_fraction);
@@ -215,11 +238,6 @@ pub(crate) fn generate_step_cycle(rig: &RigGraph, name: String, fps: f64, cfg: &
     };
 
     let pelvis_rest = rig.links[pelvis_id.0].rest_world;
-    let mut parent_of: Vec<Option<LinkId>> = vec![None; rig.links.len()];
-    for j in &rig.joints {
-        parent_of[j.child.0] = Some(j.parent);
-    }
-
     let pelvis_yaw = |u: f64| 0.06 * ahead * (2.0 * PI * u).cos();
     // Pelvis bounce (double frequency, lowest at each foot's mid-stance) + forward lean + hip sway
     let pelvis_pose = |u: f64, drop: f64| -> Transform {
@@ -238,7 +256,7 @@ pub(crate) fn generate_step_cycle(rig: &RigGraph, name: String, fps: f64, cfg: &
     };
 
     // Shift phase by +0.25 so u=0 / u=1 seam lies cleanly at mid-stance / mid-swing (zero discontinuity!).
-    let leg_groups: [(&[LinkId], Option<LinkId>, f64, f64); 2] =
+    let leg_groups: [LegGroup; 2] =
         [(&leg_l, foot_l, LEG_PHASE_OFFSET[0], 1.0), (&leg_r, foot_r, LEG_PHASE_OFFSET[1], -1.0)];
     // Moves the left foot this way and the right foot the other, across the step, to keep the legs
     // apart as they pass. A walk needs none, as the hips already hold them apart; in a pure sidestep
@@ -273,6 +291,76 @@ pub(crate) fn generate_step_cycle(rig: &RigGraph, name: String, fps: f64, cfg: &
     // A figure with no leg_L or leg_R bones has nothing to bend.
     let hip_drop = if hip_drop_cap.is_finite() { (hip_drop + crouch).min(hip_drop_cap) } else { 0.0 };
 
+    // Each 2-bone leg (`thigh`, `shin`) + `foot` with exact Analytic 2-Bone IK. `droop` is how far the foot has
+    // turned further on its ankle when it is highest.
+    let leg_pose = |u: f64, pelvis_delta: &Transform, &(leg_bones, foot, phase_off, side): &LegGroup, droop: f64| -> Vec<(LinkId, Transform)> {
+        let &[thigh, shin, ..] = leg_bones else { return Vec::new() };
+        let (h0_rest, h1_rest) = rest_segs[thigh.0];
+        let (s0_rest, s1_rest) = rest_segs[shin.0];
+        let l1 = (h1_rest - h0_rest).length();
+        let l2 = (s1_rest - s0_rest).length();
+
+        let hip_world = pelvis_delta.transform_point(h0_rest);
+        let ankle_target = foot_target(s1_rest + stagger * side, u + phase_off);
+        let knee_pole = hip_world + fwd * 0.6 - Vec3::Z * 0.1;
+        let ik = solve_two_bone_ik(hip_world, l1, l2, ankle_target, knee_pole);
+
+        let thigh_rot = align_bone_rot(
+            rig.links[thigh.0].rest_world.rot,
+            (h1_rest - h0_rest).normalize_or_zero(),
+            (ik.mid - hip_world).normalize_or_zero(),
+        );
+        let shin_rot = align_bone_rot(
+            rig.links[shin.0].rest_world.rot,
+            (s1_rest - s0_rest).normalize_or_zero(),
+            (ik.end - ik.mid).normalize_or_zero(),
+        );
+        let mut leg = vec![(thigh, hung(thigh, hip_world, thigh_rot)), (shin, hung(shin, ik.mid, shin_rot))];
+        if let Some(fid) = foot {
+            // Flat during stance (0 deg pitch), C^1-smooth toe-off/heel-strike during swing
+            let (in_stance, s) = leg_phase(u + phase_off);
+            let env = if in_stance { 0.0 } else { (PI * s).sin().powi(2) };
+            let foot_pitch = 0.16 * ahead * env * (2.0 * PI * s).sin();
+            let mut f_rot = Quat::from_axis_angle(left, foot_pitch).mul(rig.links[fid.0].rest_world.rot);
+            if let Some((ankle, _)) = ankle_range(rig, shin, fid) {
+                f_rot = Quat::from_axis_angle(shin_rot.rotate_vec3(ankle.axis_parent), droop * env).mul(f_rot);
+            }
+            leg.push((fid, hung(fid, ik.end, f_rot.normalize())));
+        }
+        leg
+    };
+
+    // A level foot can bend its ankle too far while the shin lies back in the swing: let it turn along, just enough.
+    let droop = leg_groups.each_ref().map(|leg| {
+        let mut most = 0.0f64;
+        for &t in &clip.times {
+            let u = (t / duration).clamp(0.0, 1.0);
+            let (in_stance, s) = leg_phase(u + leg.2);
+            let env = (PI * s).sin().powi(2);
+            // Close to the ground there is no room to turn.
+            if in_stance || env < 0.2 {
+                continue;
+            }
+            let delta = pelvis_pose(u, hip_drop).compose(&pelvis_rest.inverse_rigid());
+            if let [_, (shin, shin_tf), (foot, foot_tf)] = leg_pose(u, &delta, leg, 0.0)[..] {
+                if let Some((ankle, (lo, hi))) = ankle_range(rig, shin, foot) {
+                    let bend = ankle.value_at(&shin_tf, &foot_tf);
+                    let need = (bend.clamp(lo.min(hi), hi.max(lo)) - bend) / env;
+                    if need.abs() > most.abs() {
+                        most = need;
+                    }
+                }
+            }
+        }
+        most.clamp(-MAX_FOOT_DROOP, MAX_FOOT_DROOP)
+    });
+
+    // Where `link` has carried a point that it holds at `rest`.
+    let carried = |link: LinkId, rest: Vec3, posed: &mut [bool], poses: &mut [Transform]| -> Vec3 {
+        follow_parent(link.0, rig, &parent_of, posed, poses);
+        poses[link.0].compose(&rig.links[link.0].rest_world.inverse_rigid()).transform_point(rest)
+    };
+
     for &t in &clip.times {
         let u = (t / duration).clamp(0.0, 1.0);
         let mut poses: Vec<Transform> = rig.links.iter().map(|l| l.rest_world).collect();
@@ -288,63 +376,20 @@ pub(crate) fn generate_step_cycle(rig: &RigGraph, name: String, fps: f64, cfg: &
 
         // 2. Spine -> Chest -> Head follow pelvis with counter-yaw stabilization
         let q_counter_yaw = Quat::from_axis_angle(Vec3::Z, -0.7 * yaw_pelvis);
-        for &sid in spine_ids.iter().chain(chest_ids.iter()).chain(head_ids.iter()) {
+        for &sid in spine_ids.iter().chain(chest_ids.iter()).chain(head_ids.iter()).filter(|&&s| s != pelvis_id) {
             let rest = rig.links[sid.0].rest_world;
             let base = pelvis_delta_tf.compose(&rest);
-            poses[sid.0] = Transform {
-                pos: base.pos,
-                rot: q_counter_yaw.mul(base.rot).normalize(),
-                scale: base.scale,
-            };
+            let carrier = parent_of[sid.0].unwrap_or(pelvis_id);
+            let joint_w = carried(carrier, rest_segs[sid.0].0, &mut posed, &mut poses);
+            poses[sid.0] = Transform { scale: base.scale, ..hung(sid, joint_w, q_counter_yaw.mul(base.rot).normalize()) };
             posed[sid.0] = true;
         }
 
-        // 3. Solve each 2-bone leg (`thigh`, `shin`) + `foot` with exact Analytic 2-Bone IK
-        for (leg_bones, foot_opt, phase_off, side) in leg_groups {
-            if leg_bones.len() >= 2 {
-                let thigh = leg_bones[0];
-                let shin = leg_bones[1];
-                let (h0_rest, h1_rest) = rest_segs[thigh.0];
-                let (s0_rest, s1_rest) = rest_segs[shin.0];
-                let l1 = (h1_rest - h0_rest).length();
-                let l2 = (s1_rest - s0_rest).length();
-
-                let hip_world = pelvis_delta_tf.transform_point(h0_rest);
-                let ankle_target = foot_target(s1_rest + stagger * side, u + phase_off);
-                let knee_pole = hip_world + fwd * 0.6 - Vec3::Z * 0.1;
-                let ik = solve_two_bone_ik(hip_world, l1, l2, ankle_target, knee_pole);
-
-                let thigh_rot = align_bone_rot(
-                    rig.links[thigh.0].rest_world.rot,
-                    (h1_rest - h0_rest).normalize_or_zero(),
-                    (ik.mid - hip_world).normalize_or_zero(),
-                );
-                let shin_rot = align_bone_rot(
-                    rig.links[shin.0].rest_world.rot,
-                    (s1_rest - s0_rest).normalize_or_zero(),
-                    (ik.end - ik.mid).normalize_or_zero(),
-                );
-                poses[thigh.0] = Transform::from_pos_rot(hip_world, thigh_rot);
-                poses[shin.0] = Transform::from_pos_rot(ik.mid, shin_rot);
-                posed[thigh.0] = true;
-                posed[shin.0] = true;
-
-                if let Some(fid) = foot_opt {
-                    // Flat during stance (0 deg pitch), C^1-smooth toe-off/heel-strike during swing
-                    let (in_stance, s) = leg_phase(u + phase_off);
-                    let foot_pitch = if in_stance {
-                        0.0
-                    } else {
-                        let env = (PI * s).sin().powi(2);
-                        0.16 * ahead * env * (2.0 * PI * s).sin()
-                    };
-                    let f_rest = rig.links[fid.0].rest_world;
-                    let f_rot = Quat::from_axis_angle(left, foot_pitch)
-                        .mul(f_rest.rot)
-                        .normalize();
-                    poses[fid.0] = Transform::from_pos_rot(ik.end, f_rot);
-                    posed[fid.0] = true;
-                }
+        // 3. Legs
+        for (leg, droop) in leg_groups.iter().zip(droop) {
+            for (link, pose) in leg_pose(u, &pelvis_delta_tf, leg, droop) {
+                poses[link.0] = pose;
+                posed[link.0] = true;
             }
         }
 
@@ -355,13 +400,11 @@ pub(crate) fn generate_step_cycle(rig: &RigGraph, name: String, fps: f64, cfg: &
             if let Some(&uarm) = arm_bones.first() {
                 // The shoulder rides on the arm's own parent, so it stays where that bone holds it.
                 let carrier = parent_of[uarm.0].unwrap_or(chest_ref);
-                follow_parent(carrier.0, rig, &parent_of, &mut posed, &mut poses);
-                let carrier_delta = poses[carrier.0].compose(&rig.links[carrier.0].rest_world.inverse_rigid());
                 let (a0_rest, a1_rest) = rest_segs[uarm.0];
-                let shoulder_w = carrier_delta.transform_point(a0_rest);
+                let shoulder_w = carried(carrier, a0_rest, &mut posed, &mut poses);
                 let q_swing = Quat::from_axis_angle(left, swing_ang);
                 let u_rot = q_swing.mul(rig.links[uarm.0].rest_world.rot).normalize();
-                poses[uarm.0] = Transform::from_pos_rot(shoulder_w, u_rot);
+                poses[uarm.0] = hung(uarm, shoulder_w, u_rot);
                 posed[uarm.0] = true;
 
                 if let Some(&farm) = arm_bones.get(1) {
@@ -374,7 +417,7 @@ pub(crate) fn generate_step_cycle(rig: &RigGraph, name: String, fps: f64, cfg: &
                     let f_rot = Quat::from_axis_angle(left, swing_ang + elbow_bend)
                         .mul(rig.links[farm.0].rest_world.rot)
                         .normalize();
-                    poses[farm.0] = Transform::from_pos_rot(elbow_w, f_rot);
+                    poses[farm.0] = hung(farm, elbow_w, f_rot);
                     posed[farm.0] = true;
                 }
             }
@@ -457,16 +500,16 @@ pub fn apply_secondary_chain(
     }
 
     for (ci, &bid) in chain_bones.iter().enumerate() {
-        // Find parent bone in rig
-        let parent_id = rig
+        // The parent, and the place on the bone where the joint between them holds it
+        let (parent_id, held) = rig
             .joints
             .iter()
             .find(|j| j.child == bid && !j.is_loop_closure)
-            .map(|j| j.parent)
-            .unwrap_or(rig.root);
+            .map_or((rig.root, Vec3::ZERO), |j| (j.parent, j.anchor_child));
         let p_rest = rig.links[parent_id.0].rest_world;
         let b_rest = rig.links[bid.0].rest_world;
-        let rel_pos_local = p_rest.inverse_rigid().transform_point(b_rest.pos);
+        let joint_local = p_rest.inverse_rigid().transform_point(b_rest.transform_point(held));
+        let place = |parent: &Transform, rot: Quat| parent.transform_point(joint_local) - rot.rotate_vec3(held);
         let rel_rot_local = p_rest.rot.conjugate().mul(b_rest.rot).normalize();
 
         // Gather parent poses across all frames
@@ -504,14 +547,14 @@ pub fn apply_secondary_chain(
 
         let mut solved_pos = Vec::with_capacity(n);
         let mut solved_rot = Vec::with_capacity(n);
-        solved_pos.push(parent_poses[0].transform_point(rel_pos_local));
+        solved_pos.push(place(&parent_poses[0], q));
         solved_rot.push(q);
         for fi in 1..n {
             let dt = (clip.times[fi] - clip.times[fi - 1]).max(1e-6);
             let (qn, wn) = spring_follow_quat(q, w, target_rots[fi], hl, dt);
             q = qn;
             w = wn;
-            solved_pos.push(parent_poses[fi].transform_point(rel_pos_local));
+            solved_pos.push(place(&parent_poses[fi], q));
             solved_rot.push(q.align_hemisphere(solved_rot[fi - 1]));
         }
         if clip.looped && n >= 2 {
