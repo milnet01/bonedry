@@ -37,7 +37,7 @@ impl Stands {
 }
 
 /// A two-bone leg: thigh, shin and foot, with the tracks hanging from each. A leg without a foot bone ends in the tip of
-/// its shin: `tip` is that place on the shin, and the shin stands in for the foot. Its poses stand at the joints: the
+/// its shin: `tip` is that place as seen from the shin's joint, and the shin stands in for the foot. Its poses stand at the joints: the
 /// hip, the knee and the ankle.
 struct Leg {
     links: [LinkId; 3],

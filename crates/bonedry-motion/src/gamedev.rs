@@ -529,8 +529,12 @@ pub fn apply_additive_layer_3d(
                     let place = |i: usize| Transform::from_pos_rot(poses[i].pos, poses[i].rot);
                     parent.map_or(place(lid.0), |p| place(p).inverse_rigid().compose(&place(lid.0)))
                 };
+                // Mixed at the joint, which stays put as a part turns about it.
+                let joint = rig.held_at(lid);
                 let (b, o) = (on_parent(&base_poses), on_parent(&ov_poses));
-                let place = Transform::from_pos_rot(b.pos.lerp(o.pos, w), b.rot.slerp(o.rot, w));
+                let rot = b.rot.slerp(o.rot, w);
+                let at = b.transform_point(joint).lerp(o.transform_point(joint), w);
+                let place = Transform::from_pos_rot(at - rot.rotate_vec3(joint), rot);
                 let held = parent.map_or(place, |p| Transform::from_pos_rot(blended[p].pos, blended[p].rot).compose(&place));
                 blended[lid.0] = Transform { scale: base_poses[lid.0].scale.lerp(ov_poses[lid.0].scale, w), ..held };
                 moved[lid.0] = true;

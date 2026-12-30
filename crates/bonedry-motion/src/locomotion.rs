@@ -197,6 +197,20 @@ pub(crate) fn generate_step_cycle(rig: &RigGraph, name: String, fps: f64, cfg: &
         parent_of[j.child.0] = Some(j.parent);
         rest_segs[j.child.0].0 = rig.links[j.child.0].rest_world.transform_point(j.anchor_child);
     }
+    // A limb bends where the next part of it is held, whatever else hangs from it. The last part of an assembly
+    // reaches as far past its middle as its joint is before it.
+    for limb in [&leg_l, &leg_r, &arm_l, &arm_r] {
+        let foot = if limb == &leg_l { foot_l } else if limb == &leg_r { foot_r } else { None };
+        let parts: Vec<LinkId> = limb.iter().take(2).copied().chain(foot).collect();
+        for (k, &part) in parts.iter().enumerate() {
+            let (joint, middle) = (rest_segs[part.0].0, rig.links[part.0].rest_world.pos);
+            if let Some(next) = parts.get(k + 1).filter(|n| parent_of[n.0] == Some(part)) {
+                rest_segs[part.0].1 = rest_segs[next.0].0;
+            } else if rig.links[part.0].bone_tail_local.is_none() && !parent_of.contains(&Some(part)) && (middle - joint).length() > 1e-4 {
+                rest_segs[part.0].1 = middle * 2.0 - joint;
+            }
+        }
+    }
     // Link `l` turned to `rot`, with its joint at `at`.
     let hung = |l: LinkId, at: Vec3, rot: Quat| -> Transform {
         let rest = rig.links[l.0].rest_world;
@@ -352,7 +366,10 @@ pub(crate) fn generate_step_cycle(rig: &RigGraph, name: String, fps: f64, cfg: &
                 }
             }
         }
-        most.clamp(-MAX_FOOT_DROOP, MAX_FOOT_DROOP)
+        // A foot that is hardly lifted can hardly turn: its toe is about a quarter of the leg away.
+        let room = leg.0.iter().take(2).map(|l| (rest_segs[l.0].1 - rest_segs[l.0].0).length()).sum::<f64>() * 0.25;
+        let most_room = MAX_FOOT_DROOP.min(cfg.step_height_m.max(0.0) / room.max(1e-6));
+        most.clamp(-most_room, most_room)
     });
 
     // Where `link` has carried a point that it holds at `rest`.

@@ -1,7 +1,7 @@
 //! walk_cycle / run_cycle on a figure laid out like Vestige's RiggedFigure: faces -Y,
 //! has hands and toes, and its feet carry the foot_L / foot_R tags (BONEDRY-0015, 0017).
 
-use bonedry_core::{AnimEvent, Clip, LinkId, RigGraph, Transform, Vec3};
+use bonedry_core::{AnimEvent, Clip, JointKind, LinkId, RigGraph, Transform, Vec3};
 use bonedry_lint::{lint_rig_and_clip, LintConfig};
 use bonedry_motion::{
     apply_additive_layer_3d, apply_foot_lock_3d, build_humanoid_balance_rig, apply_hitstop_3d, apply_look_at_3d, generate_crouch_walk_3d, generate_dodge_roll_3d, generate_hit_react_3d, generate_idle_breathe_3d, generate_jump_arc_3d, generate_run_cycle_3d,
@@ -377,6 +377,16 @@ fn a_figure_stays_joined_as_it_steps() {
     parts.links[hand].tags = vec!["tail".into()];
     faults.extend(apart_or_off_the_ground(&parts, Vec3::X));
     faults.extend(apart_or_off_the_ground(&figure(), FWD));
+    // A knee pad is no part of the limb: the thigh still ends at the knee.
+    let mut padded = build_humanoid_balance_rig("with a pad");
+    let thigh = padded.link_id("thigh_L").unwrap();
+    let mut pad = padded.links[padded.link_id("foot_L").unwrap().0].clone();
+    (pad.id, pad.name, pad.tags) = (LinkId(padded.links.len()), "pad".into(), Vec::new());
+    pad.rest_world = padded.links[thigh.0].rest_world;
+    let (id, at) = (pad.id, pad.rest_world.pos);
+    padded.links.push(pad);
+    padded.add_joint_world("pad", thigh, id, JointKind::Fixed, at, Vec3::Z, 0.0);
+    faults.extend(apart_or_off_the_ground(&padded, Vec3::X));
     assert!(faults.is_empty(), "{}", faults.join("\n"));
 }
 
@@ -443,6 +453,9 @@ fn a_figure_of_parts_stays_joined_as_it_acts() {
     let mut look = generate_walk_cycle(&rig, "look", 30.0, &StrideWheelConfig::default());
     apply_look_at_3d(&rig, &mut look, Vec3::new(1.0, 2.0, 1.8), 1.0);
     clips.push(look);
+    let all: Vec<LinkId> = rig.links.iter().map(|l| l.id).collect();
+    let still = generate_idle_breathe_3d(&rig, "still", 0.8, 30.0, 1.0);
+    clips.push(apply_additive_layer_3d(&rig, &still, &clips[1], &all, 0.5, "half a swing"));
     // This figure stands on straight legs, so a foot pinned to the ground may be a little out of their reach.
     let within_reach = |fault: &String| !fault.contains("ankle");
     let mut faults: Vec<String> = clips.iter().flat_map(|c| joints_apart(&rig, c, 1e-3)).filter(within_reach).collect();

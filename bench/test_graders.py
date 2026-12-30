@@ -456,6 +456,16 @@ class GraderT2(Files):
         self.assertFalse(res["pass"], "accepted 3 mm drive shaft drift")
         self.assertAlmostEqual(res["drive_axis_drift_m"], 0.003)
 
+    def test_a_place_that_is_no_number_fails(self):
+        nodes = self.nodes()
+        poses = nodes[1]["poses"]
+        poses[30] = ((float("nan"), 0.0, 0.044), poses[30][1])
+        try:
+            res = oracle.grade_t2_forma_gearbox(self.glb(nodes), self.urdf())
+        except (ValueError, np.linalg.LinAlgError):
+            return
+        self.assertFalse(res["pass"], "accepted a drive gear that is nowhere")
+
     def test_swapped_gear_masses_fail(self):
         res = oracle.grade_t2_forma_gearbox(self.glb(self.nodes()), self.urdf(swap_gears=True))
         self.assertFalse(res["pass"], "accepted swapped drive and pinion masses")
