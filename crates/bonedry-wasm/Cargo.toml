@@ -5,7 +5,8 @@ edition.workspace = true
 license.workspace = true
 
 [lib]
-crate-type = ["cdylib", "rlib"]
+# Only this one: beside an "rlib" the linker does not optimize the parts together, and the module is 6 % larger.
+crate-type = ["cdylib"]
 
 [dependencies]
 bonedry-core = { workspace = true }

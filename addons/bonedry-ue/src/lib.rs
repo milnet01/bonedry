@@ -50,7 +50,11 @@ pub fn build_ue5_retarget_map(
     clip: Option<&Clip>,
     baked_twists: Vec<String>,
 ) -> Ue5RetargetMap {
-    let map = humanoid_bones(rig).into_iter().map(|(_, bone, link)| (bone.to_string(), link.name.clone())).collect();
+    // Put in one by one: a map collected from a list brings a sort of its own into the program.
+    let mut map = BTreeMap::new();
+    for (_, bone, link) in humanoid_bones(rig) {
+        map.insert(bone.to_string(), link.name.clone());
+    }
 
     Ue5RetargetMap {
         engine: "Unreal Engine 5".into(),

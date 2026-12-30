@@ -28,6 +28,7 @@ pub fn generate_ragdoll_death_3d(
     let total_dur = (trig + extra_duration.max(0.5)).max(0.6);
     let mut out = Clip::new(name, total_dur, fps, false);
     out.blow_as(&[src_clip]);
+    out.limp = rig.links.iter().map(|l| l.id).collect();
     out.motors = src_clip.motors.clone();
     let pose_at = |t: f64| -> Vec<Transform> { rig.links.iter().map(|l| src_clip.sample_link_pose(l.id, t).unwrap_or(l.rest_world)).collect() };
     let mut tracks = init_link_tracks(rig, out.num_frames());
@@ -136,9 +137,7 @@ fn ground_points(link: &Link, scale: Vec3) -> Vec<(LinkId, Vec3, f64)> {
         let along = |k: &usize| mesh.positions[*k].dot(way);
         outer.extend((0..mesh.positions.len()).max_by(|a, b| along(a).total_cmp(&along(b))));
     }
-    outer.sort_unstable();
-    outer.dedup();
-    outer.into_iter().map(|k| (link.id, mesh.positions[k].comp_mul(scale), 0.0)).collect()
+    (0..mesh.positions.len()).filter(|k| outer.contains(k)).map(|k| (link.id, mesh.positions[k].comp_mul(scale), 0.0)).collect()
 }
 
 /// How far a joint of a figure on two legs lets a bone swing when the rig does not say, in radians.

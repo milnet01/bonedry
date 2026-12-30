@@ -86,9 +86,10 @@ fn each_figure_keeps_its_wind() {
     let figure = |v: &str, x: i32| format!("{v} = biped_rig(\"{v}\", res=12, cor=false) | cloth_cape(\"cape_{v}\")\nc{v} = {v} | animate(name=\"c{v}\", duration=0.4, fps=20, loop=false) | idle_breathe() | cloth_sim(wind=({x},0,0))\n");
     // The second figure is turned to face the first, and its wind with it.
     let scene = format!("{}{}c = pair_scene(ca, cb)", figure("a", 3), figure("b", -2));
-    let (_, c) = fall(&scene, "duration=0.6, impulse=(0,0,0)");
+    let (rig, c) = fall(&scene, "duration=0.6, impulse=(0,0,0)");
     let winds: Vec<_> = c.figures.iter().map(|f| f.cloth_sim.as_ref().map(|s| s.wind.x)).collect();
     assert_eq!(winds, [Some(3.0), Some(2.0)]);
+    assert!(rig.links.iter().all(|l| c.limp.contains(&l.id)));
 
     let flat = scene.replace("biped_rig", "biped_2d").replace(", res=12, cor=false", "").replace(",0,0))", ",0))");
     let mut engine = BoneDryEngine::new_in_memory();
@@ -98,4 +99,32 @@ fn each_figure_keeps_its_wind() {
     let solid = bonedry_export::extrude_clip_2d_to_3d(now.rig_2d.as_deref().unwrap(), clip, 0.1);
     let winds: Vec<_> = solid.figures.iter().map(|f| f.cloth_sim.as_ref().map(|s| s.wind.x)).collect();
     assert_eq!(winds, [Some(3.0), Some(2.0)]);
+}
+
+/// Nobody plants the feet of a figure that falls; the other figure's are checked as ever.
+#[test]
+fn only_the_feet_that_stand_are_checked_for_sliding() {
+    let script = |a: &str| format!(
+        "a = biped_rig(\"a\", res=12, cor=false)\nca = a | animate(name=\"ca\", duration=0.9, fps=30, loop=false) | {a}\n\
+         b = biped_rig(\"b\", res=12, cor=false)\ncb = b | animate(name=\"cb\", duration=0.4, fps=30, loop=false) | idle_breathe() | ragdoll_death(at=0.05, duration=0.8, impulse=(-3,0.25,1.5))\n\
+         c = pair_scene(ca, cb, offset_a=(-3,0,0))\n"
+    );
+    let slides = |a: &str| {
+        let mut engine = BoneDryEngine::new_in_memory();
+        engine.eval_script(&script(a), false, &[], None).unwrap();
+        let now = engine.store.current.clone();
+        let (rig, clip) = (now.rig.as_deref().unwrap(), &now.clips[now.active_clip.as_ref().unwrap()]);
+        let mut clip = (**clip).clone();
+        if a.contains("walk") {
+            // Glide over the ground.
+            for tr in clip.link_tracks.iter_mut().filter(|t| t.link_name.starts_with("a_")) {
+                tr.positions.iter_mut().zip(&clip.times).for_each(|(p, t)| p.y += 2.0 * t);
+            }
+        }
+        let report = bonedry_lint::lint_rig_and_clip(rig, Some(&clip), &bonedry_lint::LintConfig { check_swept_collision: false, ..Default::default() }, &[]);
+        report.issues.iter().filter(|i| i.code == "FOOT_SLIDE").map(|i| i.message.clone()).collect::<Vec<_>>()
+    };
+    assert_eq!(slides("idle_breathe()"), Vec::<String>::new());
+    let told = slides("walk_cycle()");
+    assert!(!told.is_empty() && told.iter().all(|m| m.contains("'a_foot")), "{told:?}");
 }

@@ -95,6 +95,9 @@ pub struct Clip {
     /// The figures of a scene that `pair_scene()` made, in the order of their links; empty for one figure.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub figures: Vec<SceneFigure<ClothSim3DConfig>>,
+    /// Links that fall by themselves in this clip: nobody planted their feet.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub limp: Vec<LinkId>,
     pub max_loop_residual_m: f64,
     pub peak_joint_torques: Vec<(String, f64)>,
 }
@@ -138,6 +141,7 @@ impl Clip {
             state_machine: None,
             facial: None,
             figures: Vec::new(),
+            limp: Vec::new(),
             max_loop_residual_m: 0.0,
             peak_joint_torques: Vec::new(),
         }

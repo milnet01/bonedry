@@ -49,7 +49,7 @@ pub fn check_organic_and_skinning(rig: &RigGraph, clip: Option<&Clip>, cfg: &Lin
         let foot_links: Vec<_> = rig
             .links
             .iter()
-            .filter(|l| l.tags.iter().any(|t| t.starts_with("foot")))
+            .filter(|l| l.tags.iter().any(|t| t.starts_with("foot")) && !c.limp.contains(&l.id))
             .collect();
 
         if !foot_links.is_empty() {

@@ -5,6 +5,7 @@ use bonedry_core::{
     ExporterAddon, LinkId, LintIssue, LintReport, LintSeverity, Quat, Rig2D, RigGraph, RigProfileAddon,
     StateMachineSpec, Vec2, Vec3,
 };
+use bonedry_core::sort::sort_numbers;
 use bonedry_export::{export_glb_bytes_textured, tree_parents};
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::fmt::Write;
@@ -27,8 +28,15 @@ fn bone_name(name: &str) -> String {
 
 /// Map BoneDry semantic bones to Godot 4 `SkeletonProfileHumanoid` standard bone names.
 pub fn build_godot_humanoid_bonemap(rig: &RigGraph) -> BTreeMap<&'static str, String> {
-    let root = rig.link_by_name("root").map(|l| ("Root", l.name.clone()));
-    humanoid_bones(rig).into_iter().map(|(bone, _, link)| (bone, link.name.clone())).chain(root).collect()
+    // Put in one by one: a map collected from a list brings a sort of its own into the program.
+    let mut map = BTreeMap::new();
+    for (bone, _, link) in humanoid_bones(rig) {
+        map.insert(bone, link.name.clone());
+    }
+    if let Some(root) = rig.link_by_name("root") {
+        map.insert("Root", root.name.clone());
+    }
+    map
 }
 
 /// Emit a native Godot 4 `.bonemap.tres` text resource targeting `SkeletonProfileHumanoid`.
@@ -405,11 +413,13 @@ pub fn emit_godot2d_tscn(rig: &Rig2D, clip: Option<&Clip2D>) -> String {
             }
             // Every clip says where each bone that ever changes places stands, so the last clip's order does not stay.
             for &lid in &restacked {
-                let changes: std::collections::BTreeSet<i64> = c.draw_order_events.iter().map(|ev| (ev.time.max(0.0) * 1e4).round() as i64).chain([0]).collect();
-                let times: Vec<String> = changes.iter().map(|&t| format!("{:.4}", t as f64 / 1e4)).collect();
+                let mut changes: Vec<f64> = c.draw_order_events.iter().map(|ev| (ev.time.max(0.0) * 1e4).round()).chain([0.0]).collect();
+                sort_numbers(&mut changes);
+                changes.dedup();
+                let times: Vec<String> = changes.iter().map(|&t| format!("{:.4}", t / 1e4)).collect();
                 let places: Vec<String> = changes
                     .iter()
-                    .map(|&t| place(&c.draw_order_at(rig, t as f64 / 1e4 + 5e-5), DrawItem2D::Link(lid)).to_string())
+                    .map(|&t| place(&c.draw_order_at(rig, t / 1e4 + 5e-5), DrawItem2D::Link(lid)).to_string())
                     .collect();
                 let _ = writeln!(out, "tracks/{track_idx}/type = \"value\"");
                 let _ = writeln!(out, "tracks/{track_idx}/path = NodePath(\"{}:z_index\")", node_path[&lid]);

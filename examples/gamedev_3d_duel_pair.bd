@@ -1,5 +1,6 @@
 // 3D Two-Character Synced Duel: Greatsword Knight (cape + hair + lip_sync) vs Enemy Ragdoll Collapse synced to exact blade hitbox!
 knight = biped_rig("knight", res=24, stiffness=0.55, cor=true, mode="cor")
+  | face(eyes=[(0.087, 0.05, 1.635), (0.087, -0.05, 1.635)], eye_size=(0.05, 0.03), mouth=(0.1, 0.0, 1.55), mouth_size=(0.06, 0.02))
   | socket("weapon_R", parent="forearm_R", at=(0.0, 0.0, 0.25), rot=(0, 75, 0))
   | equip("greatsword", socket="weapon_R", scale=1.0)
   | cloth_cape("cape", attach="chest", width_top=0.38, width_bottom=0.66, length=0.90, cols=6, rows=8, color=(0.74, 0.16, 0.18))

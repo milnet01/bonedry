@@ -167,6 +167,7 @@ pub fn compose_pair_scene_3d(
         for sim in figures.iter_mut().filter_map(|f| f.cloth_sim.as_mut()) {
             (sim.wind, sim.gravity) = (root_tf.transform_dir(sim.wind), root_tf.transform_dir(sim.gravity));
         }
+        clip.limp.extend(src_clip.limp.iter().map(|&l| moved(l)));
         clip.figures.append(&mut figures);
         clip.tags.extend(src_clip.tags.iter().map(|tag| ClipTag { tag: tag.tag.clone(), start: tag.start + delay, end: tag.end + delay }));
         for sm in &src_rig.skinned_meshes {
@@ -534,7 +535,7 @@ pub fn compose_pair_scene_2d(
     let mut changes: Vec<f64> = figures.iter().flat_map(|(_, c, delay, _)| c.draw_order_events.iter().map(move |ev| ev.time + delay)).collect();
     if !changes.is_empty() {
         changes.push(0.0);
-        changes.sort_unstable_by(f64::total_cmp);
+        bonedry_core::sort::sort_numbers(&mut changes);
         changes.dedup();
     }
     for time in changes {

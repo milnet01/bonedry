@@ -981,6 +981,7 @@ pub fn rollout_balance_policy(
         state_machine: None,
         facial: None,
         figures: Vec::new(),
+        limp: Vec::new(),
         max_loop_residual_m: 0.0,
         peak_joint_torques: Vec::new(),
     };

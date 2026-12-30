@@ -53,7 +53,11 @@ pub fn build_unity_avatar_descriptor(
     clip: Option<&Clip>,
     baked_twists: Vec<String>,
 ) -> UnityAvatarDescriptor {
-    let map: BTreeMap<_, _> = humanoid_bones(rig).into_iter().map(|(bone, _, link)| (bone.to_string(), link.name.clone())).collect();
+    // Put in one by one: a map collected from a list brings a sort of its own into the program.
+    let mut map = BTreeMap::new();
+    for (bone, _, link) in humanoid_bones(rig) {
+        map.insert(bone.to_string(), link.name.clone());
+    }
 
     let avatar_type = if map.len() >= 10 { "Humanoid" } else { "Generic" }.into();
     UnityAvatarDescriptor {
