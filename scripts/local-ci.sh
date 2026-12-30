@@ -79,6 +79,7 @@ step_budget() {
 }
 
 step_oracle() {
+    uv run "${PYDEPS[@]}" python -m unittest bench/test_graders.py
     uv run "${PYDEPS[@]}" python bench/verify_external.py
 }
 

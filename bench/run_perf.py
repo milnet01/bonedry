@@ -26,7 +26,10 @@ import numpy as np
 import trimesh
 
 ROOT = Path(__file__).resolve().parent.parent
-BLENDER = "/Applications/Blender.app/Contents/MacOS/Blender"
+sys.path.insert(0, str(ROOT / "bench"))
+from verify_external import find_blender  # noqa: E402
+
+BLENDER = str(find_blender())
 BONEDRY = str(ROOT / "target" / "release" / "bonedry")
 BONEDRY_WASM_CLI = str(ROOT / "npm" / "bin" / "bonedry.mjs")
 

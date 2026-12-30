@@ -43,7 +43,6 @@ from pathlib import Path
 import numpy as np
 
 ROOT = Path(__file__).resolve().parent.parent
-BIN = ROOT / "target" / "release" / "bonedry"
 SCRIPT = ROOT / "examples" / "ik_robot_arm.bd"
 RESULTS = ROOT / "bench" / "results"
 FK_TOL_M = 1e-9
@@ -206,6 +205,30 @@ def bd_pose(sample, link):
     return (quat_wxyz_to_R(L["quat_wxyz"]), np.array(L["pos"]))
 
 
+def _finite_or_inf(x):
+    """An error that cannot be measured counts as infinitely large."""
+    return x if math.isfinite(x) else math.inf
+
+
+def check_iso_poses(poses):
+    """Recompute AP_P and RP_l from the attained positions; no IK failures are allowed."""
+    failures = [] if poses else ["no ISO poses to check"]
+    for p in poses:
+        pts = np.array(p["attained"], dtype=float)
+        mean = pts.mean(axis=0)
+        dist = np.linalg.norm(pts - mean, axis=1)
+        own = {
+            "ap_p_m": float(np.linalg.norm(mean - np.array(p["stats"]["commanded"]))),
+            "rp_l_m": float(dist.mean() + 3.0 * dist.std(ddof=1)),
+        }
+        for key, value in own.items():
+            if not abs(value - p["stats"][key]) <= FK_TOL_M:
+                failures.append(f"ISO {p['pose']}: {key} is {p['stats'][key]:.6e}, recomputed {value:.6e}")
+        if p["ik_failures"]:
+            failures.append(f"ISO {p['pose']}: {p['ik_failures']}/{p['cycles']} IK failures")
+    return failures
+
+
 def compare_engine(eng, exp, strict_identity: bool):
     samples = exp["kinematic_samples"]
     rest = next(s for s in samples if s["tag"] == "rest")
@@ -240,6 +263,7 @@ def compare_engine(eng, exp, strict_identity: bool):
             Tp = se3_mul(se3_mul(mount, Te), offsets[L])
             dp = float(np.linalg.norm(Tp[1] - Tb[1]))
             dr = rot_angle(Tp[0], Tb[0])
+            dp, dr = _finite_or_inf(dp), _finite_or_inf(dr)
             if strict_identity:
                 uncal = max(uncal, float(np.linalg.norm(Te[1] - Tb[1])), rot_angle(Te[0], Tb[0]))
             if dp > worst["link_pos_m"]:
@@ -248,17 +272,17 @@ def compare_engine(eng, exp, strict_identity: bool):
                 worst["link_rot_rad"], worst_tag["link_rot_rad"] = dr, f"{s['tag']}:{L}"
         Tw = se3_mul(se3_mul(mount, eng.link_pose(eff["link"])), offsets[eff["link"]])
         tip = Tw[0] @ tip_local + Tw[1]
-        dt = float(np.linalg.norm(tip - np.array(s["tip"])))
+        dt = _finite_or_inf(float(np.linalg.norm(tip - np.array(s["tip"]))))
         if dt > worst["tip_m"]:
             worst["tip_m"], worst_tag["tip_m"] = dt, s["tag"]
         tip_eng = mount_inv[0] @ tip + mount_inv[1]
         J = mount[0] @ eng.point_jac(eff["link"], tip_eng, s["jac_cols"])
-        dj = float(np.max(np.abs(J - np.array(s["jac"]))))
+        dj = _finite_or_inf(float(np.max(np.abs(J - np.array(s["jac"])))))
         if dj > worst["jac"]:
             worst["jac"], worst_tag["jac"] = dj, s["tag"]
-        sv = np.linalg.svd(J, compute_uv=False)
+        sv = np.linalg.svd(np.nan_to_num(J), compute_uv=False)
         w_ext = float(np.prod(sv))
-        dw = abs(w_ext - s["w"]) / max(abs(s["w"]), 1e-6)
+        dw = _finite_or_inf(abs(w_ext - s["w"]) / max(abs(s["w"]), 1e-6))
         if dw > worst["w_rel"]:
             worst["w_rel"], worst_tag["w_rel"] = dw, s["tag"]
 
@@ -275,13 +299,14 @@ def compare_engine(eng, exp, strict_identity: bool):
     }
     if strict_identity:
         # MJCF bodies must *be* BoneDry link frames: after the mount, every link offset is identity.
+        # MuJoCo must also agree with no mount at all; Pinocchio places the MJCF root itself.
         link_off = max(
             max(float(np.linalg.norm(o["translation_m"])), o["rotation_rad"])
             for o in offset_report["links"].values()
         )
         res["link_offset_max"] = link_off
         res["uncalibrated_max_error"] = uncal
-        res["uncalibrated_pass"] = link_off <= FK_TOL_M
+        res["uncalibrated_pass"] = link_off <= FK_TOL_M and (eng.label != "mujoco/mjcf" or uncal <= FK_TOL_M)
     return res
 
 
@@ -440,9 +465,15 @@ def plot(exp, slice_w_ext, gate, out_png: Path):
     plt.close(fig)
 
 
+def release_binary() -> Path:
+    """The binary cargo builds, wherever its target directory is."""
+    meta = subprocess.check_output(["cargo", "metadata", "--no-deps", "--format-version", "1"], cwd=ROOT)
+    return Path(json.loads(meta)["target_directory"]) / "release" / "bonedry"
+
+
 def bonedry_export(fmt: str) -> str:
     return subprocess.check_output(
-        [str(BIN), "eval", str(SCRIPT), "--format", fmt, "--out", "-"], cwd=ROOT
+        [str(release_binary()), "eval", str(SCRIPT), "--format", fmt, "--out", "-"], cwd=ROOT
     ).decode()
 
 
@@ -463,8 +494,7 @@ def main() -> int:
         if not exp_path.exists():
             print("experiment JSON was not written", file=sys.stderr)
             return 2
-    if not BIN.exists():
-        subprocess.run(["cargo", "build", "--release", "-p", "bonedry-cli"], cwd=ROOT, check=True)
+    subprocess.run(["cargo", "build", "--release", "-p", "bonedry-cli"], cwd=ROOT, check=True)
     exp = json.loads(exp_path.read_text())
 
     urdf = bonedry_export("urdf")
@@ -499,7 +529,10 @@ def main() -> int:
         if e["w_rel"] > W_REL_TOL:
             failures.append(f"{r['engine']}: manipulability rel. error {e['w_rel']:.3e} (> {W_REL_TOL:g})")
         if strict and not r["uncalibrated_pass"]:
-            failures.append(f"{r['engine']}: MJCF body frames are not BoneDry link frames ({r['link_offset_max']:.3e})")
+            failures.append(
+                f"{r['engine']}: MJCF body frames are not BoneDry link frames (offset {r['link_offset_max']:.3e}, "
+                f"uncalibrated {r['uncalibrated_max_error']:.3e})"
+            )
 
     mj_eng = engines[1][0]
     grid_w, slice_w, map_tip = external_map(mj_eng, exp)
@@ -547,6 +580,8 @@ def main() -> int:
         failures.append(f"mujoco/mjcf: map manipulability rel. error {map_w_rel:.3e}")
     if not gate["pass"]:
         failures.append("IK failures do not rise near singularities (external manipulability)")
+
+    failures += check_iso_poses(exp["iso9283"]["poses"])
 
     iso_rows = [
         {

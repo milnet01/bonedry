@@ -3,7 +3,7 @@
 Reproducible, externally graded benchmarks measuring **BoneDry** (`Native` 1.0 MB & `WASM` 860 KB) against **Blender 5.3.0 (`bpy`)** and **Python (`trimesh + scipy + numpy`)** across:
 
 1. **Deterministic System Performance, Memory, Footprint & Physical Accuracy** ([`run_perf.py`](run_perf.py) → [`results/perf_summary.json`](results/perf_summary.json))
-2. **Blind Multi-Model LLM Ablation** (3 model tiers × 4 canonical rigging/kinematics tasks × 2 conditions = **24 isolated blind trials**, up to 3 turns each, independently re-executed and graded by [`grade_ablation.py`](grade_ablation.py) → [`results/llm_ablation.json`](results/llm_ablation.json))
+2. **Blind Multi-Model LLM Ablation** (3 model tiers × 4 canonical rigging/kinematics tasks × 2 conditions = **24 isolated blind trials**, up to 3 turns each, independently re-executed and graded by [`grade_ablation.py`](grade_ablation.py) → [`results/llm_ablation.json`](results/llm_ablation.json); graded with looser criteria than those below, and the attempts were not kept, so they cannot be graded again)
 
 ![BoneDry Benchmarks](../assets/readme_benchmarks.png)
 
@@ -15,11 +15,11 @@ Every single artifact produced by BoneDry, Python, and Blender is graded symmetr
 
 | Task | Description | Oracle Pass Criteria |
 |---|---|---|
-| **T1** | Closed-Loop 5-12-13 4-Bar Crank-Rocker | Static ground (`< 1 mm`), crank sweep `≥ 340°`, rocker oscillation `≥ 15°`, pin B & pin C closure `< 2 mm` on every frame, seamless loop |
-| **T2** | Live Forma CAD 2:1 Gearbox + Exact URDF ([`forma_gearbox.glb`](fixtures/forma_gearbox.glb)) | Static base, drive sweep `≥ 345°`, counter-rotating gear ratio `-2.0` (`≤ 4°` error on all frames), pinion shaft drift `< 2 mm`, output arm rigid lock `< 2 mm`, URDF steel mass (`7850 kg/m³`) within `2%` of `trimesh` across all 4 parts |
-| **T3** | 3-DOF Articulated Robot Arm IK | Static base, wrist `+X` tip visits all 3 3D waypoints within `2.5 cm`, elbow-wrist joint gap `< 5 mm`, seamless loop |
+| **T1** | Closed-Loop 5-12-13 4-Bar Crank-Rocker | Static ground (`< 1 mm`, `< 0.5°`), crank and rocker on their ground pivots (`< 2 mm`), link meshes reaching their pins (`< 1 cm`), crank sweep `≥ 340°`, rocker oscillation `≥ 15°`, pin B & pin C closure `< 2 mm` on every frame, seamless loop |
+| **T2** | Live Forma CAD 2:1 Gearbox + Exact URDF ([`forma_gearbox.glb`](fixtures/forma_gearbox.glb)) | Static base, drive sweep `≥ 345°`, counter-rotating gear ratio `-2.0` (`≤ 4°` error on all frames), pinion shaft drift `< 2 mm`, output arm rigid lock `< 2 mm` and `< 2°`, a URDF whose steel mass (`7850 kg/m³`) within `2%` of `trimesh` across all 4 parts |
+| **T3** | 3-DOF Articulated Robot Arm IK | Static base, wrist `+X` tip starts at the first 3D waypoint and visits the other two, each within `2.5 cm`, tip speed `< 2.5 m/s`, all three joint gaps `< 5 mm`, seamless loop |
 | **T4** | Collision-Free Swept Arm Actuation | Static post at `(0.20, 0.16, 0.14)`, arm sweep `≥ 45°`, **zero** collisions across all frames + 4× SLERP substeps via exact 3D Convex Hull Separating Axis Theorem (SAT) |
-| **T5** | 16-Joint Skinned Biped Walk Cycle | Valid glTF 2.0 skin (`≥ 10` joints), finite `inverseBindMatrices`, normalized `WEIGHTS_0` (`∑w = 1`), joint motion `≥ 5 cm`, seamless loop |
+| **T5** | 16-Joint Skinned Biped Walk Cycle | Valid glTF 2.0 skin (`≥ 10` joints), finite `inverseBindMatrices`, normalized `WEIGHTS_0` (`∑w = 1`) on every skinned primitive, joint motion `≥ 5 cm`, seamless loop |
 
 **Skinning quality (`SKINQ`, metrics only, no pass/fail).** `python3 bench/oracle.py SKINQ initial.glb [final.glb]` recomputes, from the exported weights alone, the metrics of [`skin_metrics.rs`](../crates/bonedry-bind/src/skin_metrics.rs). Both follow the evaluation code of PIS (Yin, Lei & Liu, NeurIPS 2026):
 
@@ -110,7 +110,7 @@ Two robotics yardsticks applied to [`examples/ik_robot_arm.bd`](../examples/ik_r
 
 * **[ISO 9283](https://www.iso.org/standard/22244.html) pose test, position part only.** IK targets are position-only, so AP_a/b/c and RP_a/b/c don't apply. The cube is the largest axis-aligned one in the workspace; ties go to the best-conditioned one. It ends up 134 mm on a side, centred at (0.30, 0, 0.305) m. Five poses sit on the C1–C2–C7–C8 diagonal plane (P2–P5 inset 10 % of the diagonal from the corners). Each of 30 cycles runs P1 → P5 → P4 → P3 → P2, with `solve_sdls_ik` (default 60 iterations, 1e-5 m tolerance) warm-started from the previous pose. AP_P and RP_l are measured at the FK of the returned joints.
 * **[Yoshikawa manipulability](https://doi.org/10.1177/027836498500400201)** `w = σ₁σ₂σ₃` of the tip's position Jacobian (`bonedry_solve::position_manipulability`, existing Jacobi SVD), over 11,364 reachable targets on a 25 mm grid. Every target is solved twice: from a fixed ready pose (yaw 0°, pitch −30°, wrist 60°), and from the exact solution moved 0.25 rad in a seeded random joint direction (the *local* control).
-* **Outside check:** `bonedry eval --format urdf` and `--format mjcf` are loaded into **Pinocchio 4.1** and **MuJoCo 4.1**, each on both files. FK, tip Jacobians and `w` are recomputed at 640 configurations: 150 ISO poses, the map, 200 random, and 5 singular. It **fails** if FK differs by more than `1e-9 m` or if IK failures don't rise toward singularities.
+* **Outside check:** `bonedry eval --format urdf` and `--format mjcf` are loaded into **Pinocchio 4.1** and **MuJoCo 4.1**, each on both files. FK, tip Jacobians and `w` are recomputed at 640 configurations: 150 ISO poses, the map, 200 random, and 5 singular. It **fails** if FK differs by more than `1e-9 m`, if AP_P or RP_l recomputed from the attained positions disagree, if an ISO pose has an IK failure, or if IK failures don't rise toward singularities.
 
 | ISO pose | AP_P | RP_l | IK failures | w |
 |---|---:|---:|---:|---:|
