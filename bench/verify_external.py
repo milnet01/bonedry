@@ -2,8 +2,8 @@
 """Independent External-Engine & Spec-Conformance Judge for BoneDry.
 
 Zero BoneDry code is imported here. Every exported artifact is verified by
-real third-party parsers, geometry engines, and (when installed) Blender 3D /
-Khronos glTF-Validator / Godot 4 / MuJoCo / OpenUSD.
+real third-party parsers, geometry engines, and (when installed) Blender 3D
+and Khronos glTF-Validator.
 """
 
 from __future__ import annotations
@@ -24,7 +24,15 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 NATIVE_BIN = ROOT / "target" / "release" / "bonedry"
 WASM_BIN = ROOT / "npm" / "wasm" / "bonedry.wasm"
-BLENDER_APP = Path("/Applications/Blender.app/Contents/MacOS/Blender")
+
+
+def find_blender() -> Path:
+    """$BLENDER, else `blender` on the path, else the macOS app."""
+    found = os.environ.get("BLENDER") or shutil.which("blender")
+    return Path(found or "/Applications/Blender.app/Contents/MacOS/Blender")
+
+
+BLENDER_APP = find_blender()
 
 EXAMPLES_3D = [
     "examples/four_bar.bd",
@@ -42,6 +50,24 @@ EXAMPLES_3D = [
     "examples/stylized_combat_3d.bd",
     "examples/vfx_groom_cfx_usd.bd",
 ]
+
+# (animations, skins) each 3D example's GLB must hold.
+EXPECTED_GLB = {
+    "four_bar": (1, 0),
+    "ik_robot_arm": (1, 0),
+    "biped_walk": (1, 1),
+    "rootcause_oak_wind": (1, 1),
+    "puffer_balance": (1, 0),
+    "3d_biped_cloth_cape": (1, 1),
+    "gamedev_3d_combat_hero": (3, 1),
+    "gamedev_3d_knight_equipped": (5, 1),
+    "gamedev_3d_quadruped_gallop": (2, 0),
+    "gamedev_3d_clean_knight": (1, 1),
+    "gamedev_3d_duel_pair": (1, 2),
+    "mocap_bvh_cleanup": (1, 0),
+    "stylized_combat_3d": (1, 1),
+    "vfx_groom_cfx_usd": (1, 1),
+}
 
 EXAMPLES_2D = [
     "examples/2d_four_bar.bd",
@@ -97,7 +123,7 @@ def check_spec_and_gbnf(failures: list[str]) -> dict:
     }
 
 
-def verify_glb_deep(path: Path) -> list[str]:
+def verify_glb_deep(path: Path, expected: tuple[int, int] | None = None) -> list[str]:
     """Deep glTF 2.0 binary, accessor, skinning, animation, and trimesh check."""
     import pygltflib
     import trimesh
@@ -200,6 +226,11 @@ def verify_glb_deep(path: Path) -> list[str]:
                     if jvals and max(jvals) >= n_j:
                         errs.append(f"{path.name}: node {ni} JOINTS_0 idx {max(jvals)} >= {n_j}")
 
+    if expected is not None:
+        got = (len(doc.get("animations", [])), len(skins))
+        if got != expected:
+            errs.append(f"{path.name}: (animations, skins) {got} != {expected}")
+
     # Animation monotonicity & target bounds checks
     for ani, anim in enumerate(doc.get("animations", [])):
         samplers = anim.get("samplers", [])
@@ -239,7 +270,7 @@ def verify_glb_deep(path: Path) -> list[str]:
 
 def verify_glbs_in_blender(glb_paths: list[Path]) -> tuple[dict, list[str]]:
     if not BLENDER_APP.exists():
-        return {"status": "SKIPPED (Blender.app not found)"}, []
+        return {"status": "SKIPPED (Blender not found)"}, []
     env = os.environ.copy()
     cfg_dir = tempfile.mkdtemp(prefix="bd_blender_cfg_")
     env["BLENDER_USER_CONFIG"] = cfg_dir
@@ -399,7 +430,8 @@ def verify_usda(path: Path) -> list[str]:
         errs.append(f"{path.name}: missing #usda 1.0 header")
     if txt.count("{") != txt.count("}"):
         errs.append(f"{path.name}: unbalanced braces ({txt.count('{')} vs {txt.count('}')})")
-    if "NaN" in txt or "inf" in txt.lower().split():
+    values = re.sub(r'"[^"]*"|@[^@]*@|#.*', "", txt)
+    if re.search(r"\b(nan|inf)\b", values, re.I):
         errs.append(f"{path.name}: contains NaN/Inf")
     return errs
 
@@ -463,7 +495,7 @@ def main() -> int:
                 if s.endswith(".glb"):
                     glb_paths.append(o)
                     format_counts["glb"] += 1
-                    failures.extend(verify_glb_deep(o))
+                    failures.extend(verify_glb_deep(o, EXPECTED_GLB[stem]))
                 elif s.endswith(".png"):
                     format_counts["png"] += 1
                     failures.extend(verify_png(o))
@@ -544,7 +576,6 @@ def main() -> int:
             ext_tools["gltf_validator"] = f"PASS ({len(glb_paths) - gv_err}/{len(glb_paths)})"
         else:
             ext_tools["gltf_validator"] = "SKIPPED (not installed)"
-        ext_tools["godot"] = "AVAILABLE" if shutil.which("godot") else "SKIPPED (not installed)"
         report["optional_external_clis"] = ext_tools
 
         # 5. Binary sizes

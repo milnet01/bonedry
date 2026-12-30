@@ -420,20 +420,21 @@ def grade_t2_forma_gearbox(glb_path: Path, urdf_path: Path = None):
     # Output arm must stay rigidly attached to pinion_gear
     rel0 = np.linalg.inv(tr["pinion_gear"]["mat"][0]) @ tr["output_arm"]["mat"][0]
     arm_lock_err = 0.0
+    arm_lock_rot_deg = 0.0
     for fi in range(len(data["times"])):
         expected = tr["pinion_gear"]["mat"][fi] @ rel0
         actual = tr["output_arm"]["mat"][fi]
         arm_lock_err = max(arm_lock_err, float(np.linalg.norm(expected[:3, 3] - actual[:3, 3])))
+        turn = _rot_angle_deg(Rotation.from_matrix(expected[:3, :3]), Rotation.from_matrix(actual[:3, :3]))
+        arm_lock_rot_deg = max(arm_lock_rot_deg, turn)
 
     loop_ok, max_dp, max_dr = _check_loop_closure(tr, req)
 
-    # Optional URDF exact mass verification vs trimesh on reference fixture
+    # URDF exact mass verification vs trimesh on the reference fixture; the task requires the URDF.
     mass_rel_err = None
-    urdf_ok = True
+    urdf_ok = False
     if urdf_path is not None:
-        if not urdf_path.exists():
-            urdf_ok = False
-        else:
+        if urdf_path.is_file():
             root = ET.parse(urdf_path).getroot()
             masses = {}
             for lk in root.findall("link"):
@@ -454,6 +455,7 @@ def grade_t2_forma_gearbox(glb_path: Path, urdf_path: Path = None):
         and ratio_err_deg <= 4.0
         and pinion_axis_drift < 0.002
         and arm_lock_err < 0.002
+        and arm_lock_rot_deg < 2.0
         and loop_ok
         and urdf_ok
     )
@@ -464,6 +466,7 @@ def grade_t2_forma_gearbox(glb_path: Path, urdf_path: Path = None):
         "max_gear_ratio_err_deg": round(ratio_err_deg, 3),
         "pinion_axis_drift_m": round(pinion_axis_drift, 6),
         "arm_lock_err_m": round(arm_lock_err, 6),
+        "arm_lock_rot_deg": round(arm_lock_rot_deg, 3),
         "loop_dp_m": round(max_dp, 6),
         "loop_dr_deg": round(max_dr, 3),
         "mass_rel_err": None if mass_rel_err is None else round(mass_rel_err, 6),
@@ -539,6 +542,11 @@ def grade_t3_ik_arm(glb_path: Path):
     ]
     wp_errs = [float(np.min(np.linalg.norm(tips - wp, axis=1))) for wp in waypoints]
     max_wp_err = max(wp_errs)
+    # The path starts at the first waypoint (the loop check brings it back), then visits 2 before 3.
+    visits = [int(np.argmin(np.linalg.norm(tips - wp, axis=1))) for wp in waypoints[1:]]
+    in_order = float(np.linalg.norm(tips[0] - waypoints[0])) < 0.025 and visits[0] < visits[1]
+    # A jump between waypoints shows as a tip speed no smooth path needs.
+    max_tip_speed = float(np.max(np.linalg.norm(np.diff(tips, axis=0), axis=1) / np.diff(data["times"])))
 
     # At every joint the two meshes' end faces must coincide on all frames:
     # base top and shoulder bottom, shoulder top and elbow -X, elbow +X and wrist -X.
@@ -558,6 +566,8 @@ def grade_t3_ik_arm(glb_path: Path):
     passed = (
         base_disp < 1e-3
         and max_wp_err < 0.025
+        and in_order
+        and max_tip_speed < 2.5
         and max_joint_gap < 0.005
         and loop_ok
     )
@@ -566,6 +576,8 @@ def grade_t3_ik_arm(glb_path: Path):
         "base_disp_m": round(base_disp, 6),
         "waypoint_errs_m": [round(e, 5) for e in wp_errs],
         "max_wp_err_m": round(max_wp_err, 5),
+        "waypoints_in_order": in_order,
+        "max_tip_speed_m_s": round(max_tip_speed, 3),
         "max_joint_gap_m": round(max_joint_gap, 6),
         "loop_dp_m": round(max_dp, 6),
         "quat_flips": data["quat_flips"],
@@ -671,16 +683,20 @@ def grade_t5_biped_skin(glb_path: Path):
     if not np.all(np.isfinite(ibm)):
         return {"pass": False, "error": "NaN/Inf in inverseBindMatrices"}
 
-    # Check JOINTS_0 & WEIGHTS_0 normalization on skinned mesh
-    weights_ok = False
-    for m in gltf.get("meshes", []):
-        for prim in m.get("primitives", []):
-            attrs = prim.get("attributes", {})
-            if "WEIGHTS_0" in attrs and "JOINTS_0" in attrs:
-                w = read_acc(attrs["WEIGHTS_0"]).astype(np.float64)
-                sums = np.sum(w, axis=1)
-                if np.all(np.isfinite(w)) and np.max(np.abs(sums - 1.0)) < 1e-2:
-                    weights_ok = True
+    # Every primitive of every skinned mesh needs JOINTS_0 and normalized WEIGHTS_0
+    def normalized(prim):
+        attrs = prim.get("attributes", {})
+        if "WEIGHTS_0" not in attrs or "JOINTS_0" not in attrs:
+            return False
+        w = read_acc(attrs["WEIGHTS_0"]).astype(np.float64)
+        return bool(np.all(np.isfinite(w)) and np.max(np.abs(np.sum(w, axis=1) - 1.0)) < 1e-2)
+
+    skinned = [
+        prim
+        for n in gltf["nodes"] if "skin" in n and "mesh" in n
+        for prim in gltf["meshes"][n["mesh"]]["primitives"]
+    ]
+    weights_ok = bool(skinned) and all(normalized(p) for p in skinned)
 
     # Check pelvis/root motion & loop closure
     j_names = [gltf["nodes"][ji].get("name", f"node_{ji}") for ji in joints]

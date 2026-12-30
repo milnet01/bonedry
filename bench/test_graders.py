@@ -6,6 +6,8 @@
 
 Cases that use real exports are skipped when no `bonedry` program is found.
 """
+import contextlib
+import io
 import json
 import math
 import os
@@ -14,8 +16,10 @@ import struct
 import subprocess
 import sys
 import tempfile
+import types
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import numpy as np
 from scipy.optimize import least_squares
@@ -23,6 +27,7 @@ from scipy.spatial.transform import Rotation
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "bench"))
+import grade_ablation  # noqa: E402
 import oracle  # noqa: E402
 import verify_external  # noqa: E402
 import verify_iso9283  # noqa: E402
@@ -394,6 +399,184 @@ class Iso9283(unittest.TestCase):
         self.assertTrue(verify_iso9283.check_iso_poses([self.pose(ap=0.0)]))
         self.assertTrue(verify_iso9283.check_iso_poses([self.pose(rp=0.0)]))
         self.assertTrue(verify_iso9283.check_iso_poses([self.pose(failures=1)]))
+
+
+class GraderT2(Files):
+    def nodes(self, arm_turns=True):
+        def spin(x, z, ratio, size, name, turns=True):
+            poses = [((x, 0.0, z), about_z(ratio * 2 * math.pi * k / 60) if turns else STILL) for k in range(FRAMES)]
+            return {"name": name, "size": size, "poses": poses}
+
+        return [
+            {"name": "base", "size": (0.2, 0.1, 0.02), "pos": (0.04, 0.0, 0.01)},
+            spin(0.0, 0.044, 1.0, (0.1, 0.1, 0.02), "drive_gear"),
+            spin(0.0885, 0.044, -2.0, (0.05, 0.05, 0.02), "pinion_gear"),
+            spin(0.0885, 0.07, -2.0, (0.08, 0.02, 0.02), "output_arm", arm_turns),
+        ]
+
+    def urdf(self):
+        fixture = oracle.trimesh.load(ROOT / "bench" / "fixtures" / "forma_gearbox.glb")
+        links = "".join(
+            f'<link name="l{i}"><inertial><mass value="{abs(g.volume) * 7850.0}"/></inertial></link>'
+            for i, g in enumerate(fixture.geometry.values())
+        )
+        return self.text("out.urdf", f"<robot>{links}</robot>")
+
+    def test_good_gearbox_passes(self):
+        res = oracle.grade_t2_forma_gearbox(self.glb(self.nodes()), self.urdf())
+        self.assertTrue(res["pass"], res)
+
+    def test_arm_that_does_not_turn_fails(self):
+        res = oracle.grade_t2_forma_gearbox(self.glb(self.nodes(arm_turns=False)), self.urdf())
+        self.assertFalse(res["pass"], res)
+
+    def test_no_urdf_fails(self):
+        self.assertFalse(oracle.grade_t2_forma_gearbox(self.glb(self.nodes()))["pass"])
+
+    def test_real_export_passes(self):
+        glb, urdf = self.export(
+            "bench/baselines/bonedry_t2_gearbox.bd", "out.glb", "out.urdf",
+            extra=("--in", "bench/fixtures/forma_gearbox.glb"),
+        )
+        res = oracle.grade_t2_forma_gearbox(glb, urdf)
+        self.assertTrue(res["pass"], res)
+
+
+class GraderT3Path(Files):
+    def passes(self, frames):
+        return oracle.grade_t3_ik_arm(self.glb(arm_nodes(frames)))["pass"]
+
+    def test_waypoints_out_of_order_fail(self):
+        self.assertFalse(self.passes(arm_path(order=(0, 2, 1, 0))))
+
+    def test_start_away_from_the_first_waypoint_fails(self):
+        self.assertFalse(self.passes(arm_path(order=(1, 2, 0, 1))))
+
+    def test_jumps_between_waypoints_fail(self):
+        self.assertFalse(self.passes(arm_path(jump=True)))
+
+
+class GraderT5(Files):
+    GOOD = (0.25, 0.25, 0.25, 0.25)
+
+    def grade(self, *rows):
+        nodes = [
+            {
+                "name": f"j{i}", "size": (0.02, 0.02, 0.02),
+                "poses": [((i * 0.1, 0.0, 0.1 * math.sin(math.pi * k / 60)), STILL) for k in range(FRAMES)],
+            }
+            for i in range(10)
+        ]
+        return oracle.grade_t5_biped_skin(self.glb(nodes, skin_weights=list(rows)))
+
+    def test_good_skin_passes(self):
+        res = self.grade(self.GOOD, self.GOOD)
+        self.assertTrue(res["pass"], res)
+
+    def test_one_bad_primitive_fails(self):
+        self.assertFalse(self.grade(self.GOOD, (0.5, 0.0, 0.0, 0.0))["pass"])
+        self.assertFalse(self.grade((math.nan, 0.0, 0.0, 0.0), self.GOOD)["pass"])
+
+
+class ExternalJudge(Files):
+    def test_missing_animation_or_skin_fails(self):
+        glb = self.glb(arm_nodes(arm_path()))
+        self.assertEqual(verify_external.verify_glb_deep(glb, (1, 0)), [])
+        self.assertTrue(verify_external.verify_glb_deep(glb, (2, 0)))
+        self.assertTrue(verify_external.verify_glb_deep(glb, (1, 1)))
+
+    def test_every_3d_example_states_its_counts(self):
+        stems = {Path(e).stem for e in verify_external.EXAMPLES_3D}
+        self.assertEqual(set(verify_external.EXPECTED_GLB), stems)
+
+    def test_real_exports_have_the_stated_counts(self):
+        for stem in ("biped_walk", "gamedev_3d_quadruped_gallop", "gamedev_3d_duel_pair"):
+            glb, = self.export(f"examples/{stem}.bd", f"{stem}.glb")
+            self.assertEqual(verify_external.verify_glb_deep(glb, verify_external.EXPECTED_GLB[stem]), [])
+
+    def test_infinity_in_usd_fails(self):
+        for value in ("(inf, 0, 0)", "(0, -inf, 0)", "(0, 0, nan)"):
+            p = self.text("x.usda", f'#usda 1.0\ndef Mesh "m" {{\n point3f[] points = [{value}]\n}}\n')
+            self.assertTrue(verify_external.verify_usda(p), value)
+
+    def test_the_word_in_a_name_passes(self):
+        p = self.text("x.usda", '#usda 1.0\n# inf\ndef Xform "inf" {\n}\n')
+        self.assertEqual(verify_external.verify_usda(p), [])
+
+    def test_blender_is_found_on_the_path(self):
+        fake = self.text("blender", "#!/bin/sh\n")
+        fake.chmod(0o755)
+        with mock.patch.dict(os.environ, {"PATH": str(self.tmp)}):
+            os.environ.pop("BLENDER", None)
+            self.assertEqual(verify_external.find_blender(), fake)
+
+
+class Ablation(Files):
+    def setUp(self):
+        super().setUp()
+        (self.tmp / "bench" / "results").mkdir(parents=True)
+        (self.tmp / "bench" / "fixtures").mkdir()
+        self.text("bench/fixtures/part.txt", "part")
+        self.out = self.tmp / "bench" / "results" / "llm_ablation.json"
+        encoder = types.SimpleNamespace(get_encoding=lambda _: types.SimpleNamespace(encode=str.split))
+        for patch in (
+            mock.patch.object(grade_ablation, "ROOT", self.tmp),
+            mock.patch.object(grade_ablation, "MODELS", ["m"]),
+            mock.patch.object(grade_ablation, "TASKS", ["T1", "T3"]),
+            mock.patch.object(grade_ablation, "CONDS", ["python_blender"]),
+            mock.patch.dict(sys.modules, {"tiktoken": encoder}),
+        ):
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def trial(self, task, script, cond="python_blender", ext="py"):
+        d = self.tmp / ".bench_ablation" / f"m__{task}__{cond}"
+        d.mkdir(parents=True)
+        (d / f"turn_1.{ext}").write_text(script)
+        return d
+
+    def run_main(self):
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            return grade_ablation.main()
+
+    def test_missing_trial_is_recorded_as_missing(self):
+        self.trial("T1", "pass\n")
+        self.assertNotEqual(self.run_main(), 0)
+        res = json.loads(self.out.read_text())
+        missing = res["trials"][1]
+        self.assertEqual((missing["status"], missing["pass_at_1"], missing["pass_at_3"]), ("missing", None, None))
+        total = res["summary"]["overall"]["python_blender"]
+        self.assertEqual((total["n"], total["missing"]), (1, 1))
+
+    def test_no_trials_at_all_writes_nothing(self):
+        self.assertNotEqual(self.run_main(), 0)
+        self.assertFalse(self.out.exists())
+
+    def test_scripts_run_outside_the_repository(self):
+        self.trial("T1", "open('left_behind', 'w').write(open('bench/fixtures/part.txt').read())\n")
+        self.trial("T3", "pass\n")
+        self.assertEqual(self.run_main(), 0)
+        self.assertFalse((self.tmp / "left_behind").exists())
+        self.assertEqual(json.loads(self.out.read_text())["trials"][0]["turns"][0]["exit_code"], 0)
+
+    def test_missing_blender_stops_before_grading(self):
+        self.trial("T1", "import bpy\n")
+        with mock.patch.object(grade_ablation, "BLENDER", str(self.tmp / "none")):
+            self.assertNotEqual(self.run_main(), 0)
+        self.assertFalse(self.out.exists())
+
+    def test_oracle_without_its_packages_stops_the_run(self):
+        self.text("bench/oracle.py", "import package_that_is_not_there\n")
+        glb = self.text("out.glb", "x")
+        with self.assertRaises(SystemExit):
+            grade_ablation.run_oracle("T1", glb)
+
+    def test_a_hanging_bonedry_script_fails_its_turn(self):
+        d = self.trial("T1", "x\n", cond="bonedry", ext="bd")
+        hang = subprocess.TimeoutExpired("bonedry", 60)
+        with mock.patch.object(grade_ablation.subprocess, "run", side_effect=hang):
+            turn = grade_ablation.eval_turn(d, "T1", "bonedry", 1)
+        self.assertEqual((turn["passed"], turn["exit_code"]), (False, 124))
 
 
 if __name__ == "__main__":
