@@ -1,6 +1,6 @@
 <!-- ants-roadmap-format: 1 -->
 <!-- Generated from the Ants Terminal roadmap store. Edit it with roadmap_log; hand edits are discarded by the next write. -->
-<!-- ants-roadmap-id-high-water: BONEDRY=135 -->
+<!-- ants-roadmap-id-high-water: BONEDRY=141 -->
 # BoneDry (fork) — Roadmap
 
 Work on the milnet01/bonedry fork only (branch ants-integration). Upstream keeps no roadmap.
@@ -39,6 +39,8 @@ Work on the milnet01/bonedry fork only (branch ants-integration). Upstream keeps
   works around it with CARGO_PROFILE_RELEASE_PANIC=unwind for tests.
   Small upstream PR candidate: CI's cargo test --workspace --release
   hits the same race.
+  2026-12-30: it also hits cargo test -p bonedry-cli, and so
+  bench/verify_iso9283.py. The same workaround helps there.
   **Layman:** Some test builds fail at random for a reason unrelated to the code being tested.
   Kind: fix.
   Source: planned.
@@ -506,12 +508,13 @@ Work on the milnet01/bonedry fork only (branch ants-integration). Upstream keeps
   Kind: fix.
   Source: review-2026-12-23.
 
-- 📋 [BONEDRY-0041] **Forget mounted files between calls in the npm bonedry-mcp.**
+- ✅ [BONEDRY-0041] **Forget mounted files between calls in the npm bonedry-mcp.**
   Found in the BONEDRY-0010 review. npm/lib/runtime.mjs mounts each file a
   script names, and the engine keeps it until tx reset. read_input_bytes
   (crates/bonedry-cli/src/engine.rs) falls back to the bare file name, so
   after in.bvh was loaded, load_bvh("sub/in.bvh") on a missing file returns
   in.bvh. Clearing the mounts after each call needs a WASM entry point.
+  Fixed 2026-12-30 in 148999b.
   **Layman:** The JavaScript server can load an earlier file with the same name instead of saying the file is missing.
   Kind: fix.
   Source: review-code 2026-12-23.
@@ -970,25 +973,28 @@ run: show each fault before fixing it.
   Source: review-readability-2026-12-24.
   Priority: 2 — Wrong result in ordinary use, usually without a warning.
 
-- 📋 [BONEDRY-0087] **Make --out, eval strict and rollback do what the docs say.**
+- ✅ [BONEDRY-0087] **Make --out, eval strict and rollback do what the docs say.**
   main.rs --out is relative to the script; mcp.rs strict default differs
   from its schema; rollback keeps last_lint and telemetry.
+  Fixed 2026-12-30 in 148999b.
   **Layman:** Files can land in the wrong folder, and the server does not run the strict check its description promises.
   Kind: fix.
   Source: review-code-2026-12-23.
   Priority: 3 — Limited reach, or there is a way round it.
 
-- 📋 [BONEDRY-0088] **Report export() of a clip that does not exist, and accept 2D ones.**
+- ✅ [BONEDRY-0088] **Report export() of a clip that does not exist, and accept 2D ones.**
   engine.rs export arm; is_2d_call misses export(rig, clip, out) and
   animate(rig) for 2D.
+  Fixed 2026-12-30 in 148999b.
   **Layman:** A mistyped clip name exports a character without its animation and says nothing.
   Kind: fix.
   Source: review-code-2026-12-23.
   Priority: 3 — Limited reach, or there is a way round it.
 
-- 📋 [BONEDRY-0089] **Limit cloth sizes and simulation steps, and refuse joint loops off the root.**
+- ✅ [BONEDRY-0089] **Limit cloth sizes and simulation steps, and refuse joint loops off the root.**
   core cloth.rs and d2/cloth.rs, engine_2d.rs simulate, rig.rs
   add_joint_world.
+  Fixed 2026-12-30 in 148999b.
   **Layman:** Absurd settings, or bones joined in a circle, can freeze BoneDry.
   Kind: fix.
   Source: review-code-2026-12-23.
@@ -1004,74 +1010,82 @@ run: show each fault before fixing it.
   Source: review-code-2026-12-23.
   Priority: 3 — Limited reach, or there is a way round it.
 
-- 📋 [BONEDRY-0091] **Store the right action in the PPO training script.**
+- ✅ [BONEDRY-0091] **Store the right action in the PPO training script.**
   rl/train_puffer_rig.py stores the clipped action with the unclipped
   log-probability.
+  Fixed 2026-12-30 in 148999b.
   **Layman:** Training can learn more slowly or badly when moves hit their limits.
   Kind: fix.
   Source: review-code-2026-12-23.
   Priority: 3 — Limited reach, or there is a way round it.
 
-- 📋 [BONEDRY-0092] **Close the gaps in the benchmark and export checkers.**
+- ✅ [BONEDRY-0092] **Close the gaps in the benchmark and export checkers.**
   bench/oracle.py T1, T3 and T4, verify_iso9283.py uncalibrated MJCF
   error, verify_external.py reads only the root tag.
+  Fixed 2026-12-30 in b3330a6.
   **Layman:** Some of BoneDry's own accuracy checks can pass a wrong result.
   Kind: fix.
   Source: review-code-2026-12-23.
   Priority: 3 — Limited reach, or there is a way round it.
 
-- 📋 [BONEDRY-0093] **Make the benchmark graders fail on missing or broken parts.**
+- ✅ [BONEDRY-0093] **Make the benchmark graders fail on missing or broken parts.**
   oracle.py lines for T2 arm lock, T3 waypoints and T5 weights;
   verify_external.py with no animations; grade_ablation.py records a
   missing trial folder as a failed result. Do this with the benchmark
   entry from review-code.
+  Fixed 2026-12-30 in 1266ffe.
   **Layman:** The benchmark scoring can miss broken model parts, missing animations and missing results.
   Kind: test.
   Source: review-tests-2026-12-24.
   Priority: 3 — Limited reach, or there is a way round it.
 
-- 📋 [BONEDRY-0094] **Bake twist bones and accept bone names the same way for all three game engines.**
+- ✅ [BONEDRY-0094] **Bake twist bones and accept bone names the same way for all three game engines.**
   bonedry-godot, bonedry-unity and bonedry-ue each keep a copy of the
   bake and of the name table. Move both to one place.
+  Fixed 2026-12-30 in 148999b.
   **Layman:** Godot exports smooth only the forearms, while Unity and Unreal also smooth the upper arms.
   Kind: refactor.
   Source: review-readability-2026-12-24.
   Priority: 3 — Limited reach, or there is a way round it.
 
-- 📋 [BONEDRY-0095] **Draw the same things in SVG as in PNG.**
+- ✅ [BONEDRY-0095] **Draw the same things in SVG as in PNG.**
   render d2/svg.rs has no equipped props or edge chains, ignores z_order
   for skins, and picks wheels and heads by name where raster2d.rs uses
   tags. LARGE RESHUFFLE of upstream files if merged into one drawer; add
   the missing parts first.
+  Fixed 2026-12-30 in 148999b.
   **Layman:** Held items and some shapes appear in PNG pictures but not in SVG ones.
   Kind: fix.
   Source: review-readability-2026-12-24.
   Priority: 3 — Limited reach, or there is a way round it.
 
-- 📋 [BONEDRY-0096] **Stop the web page hiding a file that failed to load.**
+- ✅ [BONEDRY-0096] **Stop the web page hiding a file that failed to load.**
   web/index.html keeps its own copy of npm/lib/runtime.mjs and drops the
   mount result. Also: evalPipe can replace supplied data with a disk
   file of the same name (runtime.mjs:112). See BONEDRY-0041 for the
   related npm mount fault.
+  Fixed 2026-12-30 in 148999b.
   **Layman:** The web playground can say a file was mounted when it was not.
   Kind: fix.
   Source: review-readability-2026-12-24.
   Priority: 3 — Limited reach, or there is a way round it.
 
-- 📋 [BONEDRY-0097] **Keep one copy of each posing helper and frame lookup.**
+- ✅ [BONEDRY-0097] **Keep one copy of each posing helper and frame lookup.**
   eval_tree_world_3d (traversal.rs, gamedev.rs: opposite rotation
   order), eval_tree_world_2d and push_poses_2d (d2/traversal2d.rs drops
   scale and angle unwrapping), frame search in clip.rs, d2/clip.rs and
   glb_import.rs, the fixed-to-static loop. Check each caller: some may
   rely on its copy's order.
+  Fixed 2026-12-30 in 148999b.
   **Layman:** Some helpers exist twice under one name and behave differently, so a fix can land in only one.
   Kind: refactor.
   Source: review-readability-2026-12-24.
   Priority: 3 — Limited reach, or there is a way round it.
 
-- 📋 [BONEDRY-0098] **Remove settings that do nothing.**
+- ✅ [BONEDRY-0098] **Remove settings that do nothing.**
   ik_sdls.rs nullspace_lambda and the 2D smooth_passes in
   d2/collision.rs. Read them or delete them.
+  Fixed 2026-12-30 in 148999b.
   **Layman:** Two solver settings can be changed but have no effect.
   Kind: refactor.
   Source: review-readability-2026-12-24.
@@ -1085,73 +1099,81 @@ run: show each fault before fixing it.
   Source: review-code-2026-12-23.
   Priority: 4 — Small effect.
 
-- 📋 [BONEDRY-0100] **Keep command and function names in one list.**
+- ✅ [BONEDRY-0100] **Keep command and function names in one list.**
   OPERATOR_NAMES in dsl_spec.rs against the lists and match in
   engine_gamedev.rs; math names in dsl.rs twice and dsl_spec.rs. A test
   that compares them is enough.
+  Fixed 2026-12-30 in 148999b.
   **Layman:** Adding a command means editing three lists by hand, and missing one breaks it quietly.
   Kind: refactor.
   Source: review-readability-2026-12-24.
   Priority: 4 — Small effect.
 
-- 📋 [BONEDRY-0101] **Share the training code's common parts.**
+- ✅ [BONEDRY-0101] **Share the training code's common parts.**
   rl/train_puffer_*.py (LARGE RESHUFFLE of upstream files), the library
   finder in bonedry-puffer lib.rs (2D searches other places), humanoid
   sizes in balance_rl.rs (feet at 0.11 in the simulator, 0.10 in the
   rig). Four pixel fonts in bonedry-render are the same kind of copy and
   not worth merging alone.
+  Fixed 2026-12-30 in 148999b.
   **Layman:** The training scripts repeat the same pieces three times with small differences.
   Kind: refactor.
   Source: review-readability-2026-12-24.
   Priority: 4 — Small effect.
 
-- 📋 [BONEDRY-0102] **Escape names written into SVG and Godot files.**
+- ✅ [BONEDRY-0102] **Escape names written into SVG and Godot files.**
   render d2/svg.rs writes names as they are; a script name ending in a
   backslash breaks a string in a Godot scene. Escape them in the writers.
+  Fixed 2026-12-30 in 148999b.
   **Layman:** A part whose name holds a character such as & or < gives a drawing that other programs refuse to open.
   Kind: fix.
   Source: review-code-2026-12-24.
   Priority: 3 — Needs an odd name in a script or file.
 
-- 📋 [BONEDRY-0103] **Plant the feet in very long jumps and on legs without a foot bone.**
+- ✅ [BONEDRY-0103] **Plant the feet in very long jumps and on legs without a foot bone.**
   motion polish.rs: the hip lags the landing spot on long jumps; the
   planting needs thigh, shin and foot bones and skips a leg whose foot tag
   is on the shin.
+  Fixed 2026-12-30 in 148999b.
   **Layman:** After a jump of three metres a foot lands two centimetres short, and a figure without foot bones slides.
   Kind: fix.
   Source: review-code-2026-12-24.
   Priority: 3 — Small slip in unusual jumps and figures.
 
-- 📋 [BONEDRY-0104] **Refuse the last crafted files that use up memory, stack or time.**
+- ✅ [BONEDRY-0104] **Refuse the last crafted files that use up memory, stack or time.**
   glb_import.rs: many primitives naming one accessor each copy it, and a
   node cycle without scenes gives an empty assembly. mjcf.rs recurses as
   deep as the skeleton. d2/triangulate.rs is slow on millions of points.
   engine_2d.rs: a 2D piston takes a reversed stroke.
+  Fixed 2026-12-30 in 148999b.
   **Layman:** A few specially made files can still make BoneDry run out of memory or take for ever.
   Kind: fix.
   Source: review-code-2026-12-24.
   Priority: 3 — Only a file made to do harm reaches these.
 
-- 📋 [BONEDRY-0105] **Keep the rate and mode of unusual clips.**
+- ✅ [BONEDRY-0105] **Keep the rate and mode of unusual clips.**
   core clip.rs thins a clip over MAX_FRAMES while fps still says 30.
   glb_export.rs leaves out the root-motion mode of a clip without a
   speed. lint d2/mod.rs rounds its foot-slide window to whole frames.
+  Fixed 2026-12-30 in 148999b.
   **Layman:** A very long loaded animation is thinned out without a word, and a few clip settings are lost when a file is loaded again.
   Kind: fix.
   Source: review-code-2026-12-24.
   Priority: 3 — Rare clips, and no wrong result was found.
 
-- 📋 [BONEDRY-0106] **Run the engine rig checks somewhere.**
+- ✅ [BONEDRY-0106] **Run the engine rig checks somewhere.**
   The rig profile checks for Godot, Unity and Unreal have no caller, so
   no command, lint or export runs them.
+  Fixed 2026-12-30 in 148999b.
   **Layman:** BoneDry can tell whether a skeleton suits Godot, Unity or Unreal, but nothing ever asks it to.
   Kind: fix.
   Source: write-code-2026-12-24.
   Priority: 3 — A missing warning; the exports themselves work.
 
-- 📋 [BONEDRY-0107] **Give .glb meshes texture coordinates or stop Godot complaining.**
+- ✅ [BONEDRY-0107] **Give .glb meshes texture coordinates or stop Godot complaining.**
   Godot 4.8 prints "UVs are required to generate tangents" for each
   mesh of an exported .glb. Measured 2026-12-24: 80 lines for the examples.
+  Fixed 2026-12-30 in 148999b.
   **Layman:** Importing a model into Godot prints many error lines, though the model looks right.
   Kind: fix.
   Source: write-code-2026-12-24.
@@ -1193,184 +1215,261 @@ run: show each fault before fixing it.
   Source: write-code-2026-12-24.
   Priority: 2 — It hides mistakes in every script.
 
-- 📋 [BONEDRY-0112] **Give the 3D biped knees limits.**
+- ✅ [BONEDRY-0112] **Give the 3D biped knees limits.**
   biped_rig() makes every joint a ball joint without a range, so ik_track()
   may bend a knee backwards. humanoid_balance_rig() has hinges with ranges.
+  Fixed 2026-12-30 in 148999b.
   **Layman:** A 3D figure told to reach with its foot can bend its knee the wrong way.
   Kind: fix.
   Source: write-code-2026-12-24.
   Priority: 3 — Visibly wrong in some reaches.
 
-- 📋 [BONEDRY-0113] **Play draw-order changes in Godot 2D.**
+- ✅ [BONEDRY-0113] **Play draw-order changes in Godot 2D.**
   The .godot2d.tscn export ignores draw_order() events; Spine and the
   BoneDry pictures use them.
+  Fixed 2026-12-30 in 148999b.
   **Layman:** When a 2D arm should pass from behind the body to the front, it does not in Godot.
   Kind: fix.
   Source: write-code-2026-12-24.
   Priority: 3 — Wrong result in one export format.
 
-- 📋 [BONEDRY-0114] **Let the swept collision check follow squashed links.**
+- ✅ [BONEDRY-0114] **Let the swept collision check follow squashed links.**
   The check of a moving link between frames ignores the link scale, so a
   stretched part is tested at its rest size.
+  Fixed 2026-12-30 in 148999b.
   **Layman:** A stretched body part can hit something without a warning.
   Kind: fix.
   Source: write-code-2026-12-24.
   Priority: 3 — A missing warning in a narrow case.
 
-- 📋 [BONEDRY-0115] **Tell the user when URDF loses a ball joint.**
+- ✅ [BONEDRY-0115] **Tell the user when URDF loses a ball joint.**
   URDF has no ball joint; the export turns one into a hinge about its
   twist axis. Check what the loss report says and make it name each joint.
+  Fixed 2026-12-30 in 148999b.
   **Layman:** In a robot file a shoulder that turns freely becomes a simple hinge.
   Kind: fix.
   Source: write-code-2026-12-24.
   Priority: 3 — The joint moves wrongly in the exported robot.
 
-- 📋 [BONEDRY-0116] **Measure whether motion polish pulls joints apart.**
+- ✅ [BONEDRY-0116] **Measure whether motion polish pulls joints apart.**
   apply_motion_polish_2d and _3d smooth each link on its own, so fast
   turns may separate joints. Not measured.
+  Fixed 2026-12-30 in 148999b.
   **Layman:** Smoothing a fast movement may open small gaps between body parts.
   Kind: investigate.
   Source: write-code-2026-12-24.
   Priority: 3 — Possible visible gaps; not measured yet.
 
-- 📋 [BONEDRY-0117] **Keep the head and paws above the floor in the 2D dodge roll.**
+- ✅ [BONEDRY-0117] **Keep the head and paws above the floor in the 2D dodge roll.**
   dodge_roll_2d: head and quadruped paws go about 4 cm below the ground
   in the middle of the roll.
+  Fixed 2026-12-30 in 148999b.
   **Layman:** A rolling 2D figure dips slightly into the floor.
   Kind: fix.
   Source: write-code-2026-12-24.
   Priority: 4 — Small and brief.
 
-- 📋 [BONEDRY-0118] **Turn hair strands with the head.**
+- ✅ [BONEDRY-0118] **Turn hair strands with the head.**
   The offsets that spread hair strands around their guide do not turn with
   the link that holds the hair.
+  Fixed 2026-12-30 in 148999b.
   **Layman:** When a figure turns its head, the hair does not turn along fully.
   Kind: fix.
   Source: write-code-2026-12-24.
   Priority: 3 — Visible on turning heads with hair.
 
-- 📋 [BONEDRY-0119] **Keep the second figure separate in Spine.**
+- ✅ [BONEDRY-0119] **Keep the second figure separate in Spine.**
   A scene with two figures exports the second one with its bones placed
   directly under the first root.
+  Fixed 2026-12-30 in 148999b.
   **Layman:** In a two-figure Spine file the second figure loses its own skeleton order.
   Kind: fix.
   Source: write-code-2026-12-24.
   Priority: 4 — Affects two-figure scenes in one format.
 
-- 📋 [BONEDRY-0120] **Keep every track when two 2D clips are paired.**
+- ✅ [BONEDRY-0120] **Keep every track when two 2D clips are paired.**
   pair_scene() in 2D drops draw_order events, the facial track, the
   stepped flag and the IK, path and transform constraints.
+  Fixed 2026-12-30 in 148999b.
   **Layman:** Putting two 2D figures in one scene loses blinking, layer changes and some settings.
   Kind: fix.
   Source: write-code-2026-12-24.
   Priority: 3 — Loses work without a warning.
 
-- 📋 [BONEDRY-0121] **Check the 3D ragdoll fall against the shared physics.**
+- ✅ [BONEDRY-0121] **Check the 3D ragdoll fall against the shared physics.**
   ragdoll_death() in 3D has its own point simulation. Measure limb
   lengths, joint gaps and floor contact, then decide whether to share code.
+  Fixed 2026-12-30 in 148999b.
   **Layman:** The 3D falling figure uses separate physics that nobody has measured.
   Kind: investigate.
   Source: write-code-2026-12-24.
   Priority: 4 — No known wrong result.
 
-- 📋 [BONEDRY-0122] **Say how far ik_track misses its target.**
+- ✅ [BONEDRY-0122] **Say how far ik_track misses its target.**
   The distance left between the link and its target is reported nowhere,
   so a target out of reach passes without a word.
+  Fixed 2026-12-30 in 148999b.
   **Layman:** When an arm cannot reach the point you asked for, BoneDry does not tell you.
   Kind: fix.
   Source: write-code-2026-12-24.
   Priority: 3 — It hides a wrong result.
 
-- 📋 [BONEDRY-0123] **Check squashed bones in Spine and USD.**
+- ✅ [BONEDRY-0123] **Check squashed bones in Spine and USD.**
   A squashed parent may skew its children there. .glb is fixed under
   BONEDRY-0110. Not checked.
+  Fixed 2026-12-30 in 148999b.
   **Layman:** Squash-and-stretch may look skewed in two export formats.
   Kind: investigate.
   Source: write-code-2026-12-24.
   Priority: 3 — Possible wrong result; not measured yet.
 
-- 📋 [BONEDRY-0124] **Let simulate() push several links.**
+- ✅ [BONEDRY-0124] **Let simulate() push several links.**
   It takes one impulse and one target. Two of our scripts asked for a
   list, which never worked; they push one link now.
+  Fixed 2026-12-30 in 148999b.
   **Layman:** A physics scene can only give one part a push.
   Kind: enhancement.
   Source: write-code-2026-12-24.
   Priority: 4 — A missing feature with a workaround.
 
-- 📋 [BONEDRY-0125] **Stop the 2D walk crouching as the legs pass.**
+- ✅ [BONEDRY-0125] **Stop the 2D walk crouching as the legs pass.**
   walk_cycle(speed=1.4, stride=0.68) on biped_2d bends both knees deeply
   when the legs pass each other. See examples/2d_biped_walk.bd.
+  Fixed 2026-12-30 in 148999b.
   **Layman:** The walking 2D figure squats a little with every step.
   Kind: fix.
   Source: write-code-2026-12-24.
   Priority: 3 — Visible in our own example.
 
-- 📋 [BONEDRY-0126] **2D grips and look_at on a mirrored figure**
+- ✅ [BONEDRY-0126] **2D grips and look_at on a mirrored figure**
   Grips (two-handed props) and look_at in 2D were not part of the mirrored-figure fix of the review batch. Check the side of the angles and offsets there. Seen while fixing or by reading; not tried with a script. Show it with a failing test first.
+  Fixed 2026-12-30 in 148999b.
   **Layman:** On a figure that faces the other way, a hand on a grip or a turned head may still point wrong.
   Kind: fix.
   Source: review-code-2026-12-24.
   Priority: 3 — A wrong picture in a common 2D case, not yet proven.
 
-- 📋 [BONEDRY-0127] **An equipped prop on a mirrored clip**
+- ✅ [BONEDRY-0127] **An equipped prop on a mirrored clip**
   mirror_clip() moves the bones to their twins; an equipped prop or its socket may stay on the old side. Seen while fixing or by reading; not tried with a script. Show it with a failing test first.
+  Fixed 2026-12-30 in 148999b.
   **Layman:** After mirroring a movement, the sword may stay in the wrong hand.
   Kind: fix.
   Source: review-code-2026-12-24.
   Priority: 3 — Visible in a common game case, not yet proven.
 
-- 📋 [BONEDRY-0128] **pair_scene() loses wind, holds, gears, loops and draw orders**
+- ✅ [BONEDRY-0128] **pair_scene() loses wind, holds, gears, loops and draw orders**
   The two figures share one wind setting and pair_scene() drops cloth_sim and holds of both clips; in 2D also the draw-order events. Gears and closed loops of both rigs are dropped too, so a later stage lets them come apart. Seen while fixing or by reading; not tried with a script. Show it with a failing test first.
+  Fixed 2026-12-30 in 148999b.
   **Layman:** When two figures are put in one scene, their capes hang in still air and gears stop working together.
   Kind: fix.
   Source: review-code-2026-12-24.
   Priority: 3 — Silent loss of settings the script gave.
 
-- 📋 [BONEDRY-0129] **Clear paint in USD files and the 3D preview**
+- ✅ [BONEDRY-0129] **Clear paint in USD files and the 3D preview**
   Fully or partly clear 2D paint is right in .glb since the review batch; the USD writer and the 3D preview were not changed. Seen while fixing or by reading; not tried with a script. Show it with a failing test first.
+  Fixed 2026-12-30 in 148999b.
   **Layman:** See-through shapes may look solid in USD files and in the 3D preview picture.
   Kind: fix.
   Source: review-code-2026-12-24.
   Priority: 4 — Looks only, and the main format is right.
 
-- 📋 [BONEDRY-0130] **SVG import: nested selectors, symbol clipping, !important, print styles, em in shapes**
+- ✅ [BONEDRY-0130] **SVG import: nested selectors, symbol clipping, !important, print styles, em in shapes**
   Not read: nested and combined selectors, clipping of a symbol to its view, !important, <style media="print"> (counts as screen), and em or ex in shape attributes such as rect width="2em". Seen while fixing or by reading; not tried with a script. Show it with a failing test first.
+  Fixed 2026-12-30 in 148999b.
   **Layman:** Some drawings from design programs may come in with wrong colours or sizes.
   Kind: fix.
   Source: review-code-2026-12-24.
   Priority: 4 — Rare in the drawings that figures are made from.
 
-- 📋 [BONEDRY-0131] **Joint values of bones that do not turn with their parent**
+- ✅ [BONEDRY-0131] **Joint values of bones that do not turn with their parent**
   For a bone with inherit_rotation=false the joint value is still read relative to the parent, so limits and curves may be off. Seen while fixing or by reading; not tried with a script. Show it with a failing test first.
+  Fixed 2026-12-30 in 148999b.
   **Layman:** A warning or a curve may be wrong for a bone that keeps its own direction.
   Kind: fix.
   Source: review-code-2026-12-24.
   Priority: 4 — A rare setting; affects reports more than movement.
 
-- 📋 [BONEDRY-0132] **Unity 2D clips past a full turn**
+- ✅ [BONEDRY-0132] **Unity 2D clips past a full turn**
   Spine and Godot 2D count whole turns since the review batch. Check whether the Unity 2D clip does. Seen while fixing or by reading; not tried with a script. Show it with a failing test first.
+  Fixed 2026-12-30 in 148999b.
   **Layman:** A wheel may spin backwards once each turn in Unity 2D.
   Kind: fix.
   Source: review-code-2026-12-24.
   Priority: 3 — The same fault was real in two other formats.
 
-- 📋 [BONEDRY-0133] **2D keyframes are not kept in the list after pack_clips() and mirror_clip()**
+- ✅ [BONEDRY-0133] **2D keyframes are not kept in the list after pack_clips() and mirror_clip()**
   A keyframe on a part of a closed machine is not laid again when a motor is added after pack_clips() or mirror_clip(), as the list of keyframes ends there. Also: a motor that starts at exactly -180 degrees, drives a gear and is held while a second motor is added can come out 0.14 m off, as the solver cannot tell +180 from -180.
+  Fixed 2026-12-30 in 148999b. Still open: the motor at exactly -180
+  degrees, filed as its own item.
   **Layman:** In rare orders of steps, a hand-set pose on a machine is lost.
   Kind: fix.
   Source: review-code-2026-12-24.
   Priority: 4 — Needs a rare order of stages.
 
-- 📋 [BONEDRY-0134] **Solver leaves some joints a little past their limits**
+- ✅ [BONEDRY-0134] **Solver leaves some joints a little past their limits**
   IK never lets go of a ball joint once it is at its limit, so a reachable target may be missed; and a 2D elbow that is past its limit when a fall starts stays up to 0.11 rad past it. Seen while fixing or by reading; not tried with a script. Show it with a failing test first.
+  Fixed 2026-12-30 in 148999b.
   **Layman:** A reaching arm may stop short, and a falling figure may keep a slightly over-bent elbow.
   Kind: fix.
   Source: review-code-2026-12-24.
   Priority: 4 — Small and not often seen.
 
-- 📋 [BONEDRY-0135] **Make room in the web module**
+- ✅ [BONEDRY-0135] **Make room in the web module**
   The web module is 818,934 of 819,200 bytes gzipped (gzip -c). Nearly any addition breaks the limit. Find savings of at least 10 KB before the next feature, without dropping features; SB scripts wnames.sh and wsize.py rank the functions by size.
+  Fixed 2026-12-30 in c569d64 and 124cfd5.
   **Layman:** The web version is full: the next fix that adds code will not fit until some space is freed.
   Kind: refactor.
   Source: review-code-2026-12-24.
   Priority: 2 — It blocks every further fix that reaches the web build.
+
+- 📋 [BONEDRY-0136] **Clip an SVG symbol to its view.**
+  A symbol with a viewBox hides what lies outside it unless overflow says
+  otherwise. The import draws it all.
+  **Layman:** Parts of a drawing that a viewer hides at the edge of a symbol are still shown.
+  Kind: fix.
+  Source: write-code-2026-12-30.
+  Priority: 4 — Few drawings have parts outside a symbol's view.
+
+- 📋 [BONEDRY-0137] **Tell a motor at exactly -180 degrees from one at +180.**
+  A motor that starts at exactly -180 degrees, drives a gear and is held
+  while a second motor is added can come out 0.14 m off, as the solver
+  cannot tell +180 from -180. The rest of BONEDRY-0133 is done.
+  **Layman:** A geared motor that starts at exactly half a turn can end up slightly out of place.
+  Kind: fix.
+  Source: write-code-2026-12-30.
+  Priority: 4 — Needs one exact angle and a rare order of steps.
+
+- 📋 [BONEDRY-0138] **Close the last gaps in the benchmark graders.**
+  T2 does not check how far the driving gear drifts, nor its mass.
+  grade_ablation.py falls back to /tmp/bd_ablation. verify_iso9283.py
+  goes on when its cargo test fails. A PNG that is cut off passes.
+  **Layman:** A few accuracy checks can still miss a fault or read an old result.
+  Kind: fix.
+  Source: write-code-2026-12-30.
+  Priority: 4 — Affects the graders only, not what the program makes.
+
+- 📋 [BONEDRY-0139] **Look at the hips and knees of the 3D walk.**
+  walk_cycle on humanoid_balance_rig leaves gaps of up to 0.21 m at the
+  knees, and the hips bounce. Measured 2026-12-30; the cause is not known.
+  Show it with a failing test first.
+  **Layman:** A walking 3D figure can bob at the hips, and its knees can come apart a little.
+  Kind: investigate.
+  Source: write-code-2026-12-30.
+  Priority: 3 — It shows in the most used movement.
+
+- 📋 [BONEDRY-0140] **Check a growing part between its two sizes for touches.**
+  The collision check tests a part that changes size at both sizes only. A
+  thin obstacle reached between the two may be missed. Seen by reading;
+  not tried with a script.
+  **Layman:** A part that grows during a clip may pass through something thin without a warning.
+  Kind: fix.
+  Source: write-code-2026-12-30.
+  Priority: 4 — Needs a growing part and a thin obstacle.
+
+- 📋 [BONEDRY-0141] **Take export() at the end of a pipe in 3D scripts.**
+  clip | export(out=...) works in 2D scripts only. Take it in 3D too, or
+  name the right form in the error.
+  **Layman:** Ending a 3D script with "| export(...)" fails although the same line works in 2D.
+  Kind: enhancement.
+  Source: write-code-2026-12-30.
+  Priority: 4 — The documented form export(rig, clip, out=[...]) works.
