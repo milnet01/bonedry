@@ -265,6 +265,21 @@ def _check_loop_closure(tracks, names, pos_tol=0.005, rot_tol_deg=3.0):
     return max_dp <= pos_tol and max_dr <= rot_tol_deg, max_dp, max_dr
 
 
+def _mesh_reaches(mesh, mat, points, tol=0.01):
+    """Whether every point lies in (or within tol of) the mesh's world bounding box."""
+    placed = mesh.copy()
+    placed.apply_transform(mat)
+    low, high = placed.bounds
+    return all(np.all(p[:3] >= low - tol) and np.all(p[:3] <= high + tol) for p in points)
+
+
+def _face(mesh, axis, side):
+    """Centre of one face of the mesh's local bounding box (side 0 low, 1 high)."""
+    point = mesh.bounds.mean(axis=0)
+    point[axis] = mesh.bounds[side][axis]
+    return np.append(point, 1.0)
+
+
 # =============================================================================
 # Task Oracles (T1 .. T5)
 # =============================================================================
@@ -282,7 +297,12 @@ def grade_t1_four_bar(glb_path: Path):
 
     # Compute total swept crank angle around Y (or dominant axis)
     crank_rots = tr["crank"]["rot"]
-    swept_deg = sum(_rot_angle_deg(crank_rots[k], crank_rots[k + 1]) for k in range(len(crank_rots) - 1))
+    # Signed about Y, so a crank that rocks back and forth does not add up to a turn.
+    swept_deg = abs(sum(
+        float(np.degrees((crank_rots[k + 1] * crank_rots[k].inv()).as_rotvec()[1]))
+        for k in range(len(crank_rots) - 1)
+    ))
+    ground_rot = max(_rot_angle_deg(tr["ground"]["rot"][0], r) for r in tr["ground"]["rot"])
 
     # Measure exact pin-closure distance between coupler(+0.13,0,0) and rocker(0,0,+0.10)
     # In rest pose (frame 0), infer exact pin offset in each link's local frame so any valid origin convention works!
@@ -309,6 +329,23 @@ def grade_t1_four_bar(glb_path: Path):
         pb2 = (tr["crank"]["mat"][fi] @ k_loc_b)[:3]
         max_pin_b_err = max(max_pin_b_err, float(np.linalg.norm(pb1 - pb2)))
 
+    # The crank and rocker must stay on their ground pivots A and D.
+    pin_a = np.array([0.0, 0.0, 0.04, 1.0])
+    pin_d = np.array([0.24, 0.0, 0.04, 1.0])
+    max_pivot_err = 0.0
+    for name, pin in (("crank", pin_a), ("rocker", pin_d)):
+        local = np.linalg.inv(tr[name]["mat"][0]) @ pin
+        for mat in tr[name]["mat"]:
+            max_pivot_err = max(max_pivot_err, float(np.linalg.norm((mat @ local - pin)[:3])))
+
+    # Each link's mesh must reach the pins it is hinged at.
+    pin_b, pin_c = pin_b_world0, pin_c_world0
+    pins = {"ground": (pin_a, pin_d), "crank": (pin_a, pin_b), "coupler": (pin_b, pin_c), "rocker": (pin_d, pin_c)}
+    meshes_ok = all(
+        name in data["meshes"] and _mesh_reaches(data["meshes"][name], tr[name]["mat"][0], points)
+        for name, points in pins.items()
+    )
+
     # Rocker must oscillate (non-trivial rocking amplitude > 15 deg)
     rocker_rots = tr["rocker"]["rot"]
     rocker_amp = max(_rot_angle_deg(rocker_rots[0], r) for r in rocker_rots)
@@ -318,6 +355,9 @@ def grade_t1_four_bar(glb_path: Path):
     passed = (
         g_disp < 1e-3
         and swept_deg >= 340.0
+        and ground_rot < 0.5
+        and max_pivot_err < 0.002
+        and meshes_ok
         and rocker_amp >= 15.0
         and max_pin_c_err < 0.002
         and max_pin_b_err < 0.002
@@ -330,6 +370,9 @@ def grade_t1_four_bar(glb_path: Path):
         "rocker_amp_deg": round(rocker_amp, 2),
         "max_pin_c_err_m": round(max_pin_c_err, 6),
         "max_pin_b_err_m": round(max_pin_b_err, 6),
+        "max_ground_pivot_err_m": round(max_pivot_err, 6),
+        "ground_rot_deg": round(ground_rot, 3),
+        "meshes_reach_pins": meshes_ok,
         "loop_dp_m": round(max_dp, 6),
         "loop_dr_deg": round(max_dr, 3),
         "quat_flips": data["quat_flips"],
@@ -479,18 +522,14 @@ def grade_t3_ik_arm(glb_path: Path):
     data = sample_glb_animation(glb_path)
     tr = data["tracks"]
     req = ["base", "shoulder", "elbow", "wrist"]
-    missing = [r for r in req if r not in tr]
+    missing = [r for r in req if r not in tr or r not in data["meshes"]]
     if missing:
-        return {"pass": False, "error": f"missing nodes: {missing}"}
+        return {"pass": False, "error": f"missing nodes or meshes: {missing}"}
 
     base_disp = float(np.max(np.linalg.norm(tr["base"]["pos"] - tr["base"]["pos"][0], axis=1)))
 
-    # Convention-agnostic wrist tip: +X end face center of wrist mesh (or default (+0.07, 0, 0))
-    if "wrist" in data["meshes"]:
-        wb = data["meshes"]["wrist"].bounds
-        tip_local = np.array([wb[1][0], 0.5 * (wb[0][1] + wb[1][1]), 0.5 * (wb[0][2] + wb[1][2]), 1.0])
-    else:
-        tip_local = np.array([0.07, 0.0, 0.0, 1.0])
+    # The wrist tip is the centre of the wrist mesh's +X end face.
+    tip_local = _face(data["meshes"]["wrist"], 0, 1)
     tips = np.array([(m @ tip_local)[:3] for m in tr["wrist"]["mat"]])
 
     waypoints = [
@@ -501,21 +540,19 @@ def grade_t3_ik_arm(glb_path: Path):
     wp_errs = [float(np.min(np.linalg.norm(tips - wp, axis=1))) for wp in waypoints]
     max_wp_err = max(wp_errs)
 
-    # Convention-agnostic elbow-wrist joint connectivity:
-    # elbow +X face center must coincide with wrist -X face center across ALL frames
-    if "elbow" in data["meshes"] and "wrist" in data["meshes"]:
-        eb = data["meshes"]["elbow"].bounds
-        wb = data["meshes"]["wrist"].bounds
-        e_loc = np.array([eb[1][0], 0.5 * (eb[0][1] + eb[1][1]), 0.5 * (eb[0][2] + eb[1][2]), 1.0])
-        w_loc = np.array([wb[0][0], 0.5 * (wb[0][1] + wb[1][1]), 0.5 * (wb[0][2] + wb[1][2]), 1.0])
-    else:
-        e_loc = np.array([0.12, 0.0, 0.0, 1.0])
-        w_loc = np.array([-0.07, 0.0, 0.0, 1.0])
+    # At every joint the two meshes' end faces must coincide on all frames:
+    # base top and shoulder bottom, shoulder top and elbow -X, elbow +X and wrist -X.
+    joints = [
+        ("base", 2, 1, "shoulder", 2, 0),
+        ("shoulder", 2, 1, "elbow", 0, 0),
+        ("elbow", 0, 1, "wrist", 0, 0),
+    ]
     max_joint_gap = 0.0
-    for fi in range(len(data["times"])):
-        p1 = (tr["elbow"]["mat"][fi] @ e_loc)[:3]
-        p2 = (tr["wrist"]["mat"][fi] @ w_loc)[:3]
-        max_joint_gap = max(max_joint_gap, float(np.linalg.norm(p1 - p2)))
+    for a, a_axis, a_side, b, b_axis, b_side in joints:
+        a_loc = _face(data["meshes"][a], a_axis, a_side)
+        b_loc = _face(data["meshes"][b], b_axis, b_side)
+        for ma, mb in zip(tr[a]["mat"], tr[b]["mat"]):
+            max_joint_gap = max(max_joint_gap, float(np.linalg.norm((ma @ a_loc - mb @ b_loc)[:3])))
 
     loop_ok, max_dp, max_dr = _check_loop_closure(tr, req, pos_tol=0.008, rot_tol_deg=5.0)
     passed = (
@@ -582,6 +619,8 @@ def grade_t4_swept_collision_safe(glb_path: Path):
         if np.dot(q0, q1) < 0:
             q1 = -q1
         M_post = tr["post"]["mat"][fi]
+        # The node's scale, which the position and rotation tracks leave out.
+        scale = r0.as_matrix().T @ tr["arm"]["mat"][fi][:3, :3]
         vp = (M_post[:3, :3] @ h_post.vertices.T).T + M_post[:3, 3]
 
         for sub in (0.0, 0.25, 0.5, 0.75, 1.0):
@@ -589,7 +628,7 @@ def grade_t4_swept_collision_safe(glb_path: Path):
             qs = (1.0 - sub) * q0 + sub * q1
             qs /= np.linalg.norm(qs)
             R_arm = Rotation.from_quat(qs).as_matrix()
-            va = (R_arm @ h_arm.vertices.T).T + ps
+            va = (R_arm @ scale @ h_arm.vertices.T).T + ps
             hit, gap = _convex_sat_distance(va, h_arm.faces, vp, h_post.faces)
             min_gap = min(min_gap, gap)
             if hit:

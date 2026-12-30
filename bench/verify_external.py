@@ -318,6 +318,9 @@ def verify_spine_json(path: Path) -> list[str]:
     for k in ("skeleton", "bones", "slots", "skins", "animations"):
         if k not in d:
             errs.append(f"{path.name}: missing top-level key '{k}'")
+    for k in ("bones", "animations"):
+        if k in d and not d[k]:
+            errs.append(f"{path.name}: '{k}' is empty")
     bones = {b["name"] for b in d.get("bones", [])}
     for b in d.get("bones", []):
         if "parent" in b and b["parent"] not in bones:
@@ -347,15 +350,46 @@ def verify_tscn(path: Path) -> list[str]:
     return errs
 
 
+DRAWABLE = {"path", "polygon", "polyline", "line", "circle", "ellipse", "rect"}
+
+
 def verify_xml_file(path: Path, expected_root: str) -> list[str]:
+    """Parse an MJCF, URDF or SVG file; check it has content, finite numbers and sound references."""
     try:
-        tree = ET.parse(path)
-        root_tag = tree.getroot().tag.split("}")[-1]
-        if root_tag != expected_root:
-            return [f"{path.name}: root tag '{root_tag}' != '{expected_root}'"]
-        return []
+        root = ET.parse(path).getroot()
     except Exception as e:
         return [f"{path.name}: XML parse error: {e}"]
+    root_tag = root.tag.split("}")[-1]
+    if root_tag != expected_root:
+        return [f"{path.name}: root tag '{root_tag}' != '{expected_root}'"]
+
+    errs = []
+    names: dict[str, set] = {}
+    for el in root.iter():
+        tag = el.tag.split("}")[-1]
+        names.setdefault(tag, set()).add(el.get("name"))
+        for key, value in el.attrib.items():
+            if key not in ("name", "id", "class") and re.search(r"(?<![\w.])[-+]?(nan|inf)(?![\w.])", value, re.I):
+                errs.append(f"{path.name}: <{tag}> {key} is not finite")
+
+    needed = {"mujoco": {"body"}, "robot": {"link"}, "svg": DRAWABLE}[expected_root]
+    if not needed & names.keys():
+        errs.append(f"{path.name}: no {'/'.join(sorted(needed))} element")
+
+    if expected_root == "robot":
+        for joint in root.findall("joint"):
+            for end in ("parent", "child"):
+                link = joint.find(end)
+                if link is None or link.get("link") not in names.get("link", set()):
+                    errs.append(f"{path.name}: joint '{joint.get('name')}' has no valid {end} link")
+    elif expected_root == "mujoco":
+        refs = {"joint": "joint", "joint1": "joint", "joint2": "joint", "body1": "body", "body2": "body"}
+        for el in root.iter():
+            for key, kind in refs.items():
+                value = el.get(key)
+                if value is not None and value != "world" and value not in names.get(kind, set()):
+                    errs.append(f"{path.name}: {key}='{value}' names no {kind}")
+    return errs
 
 
 def verify_usda(path: Path) -> list[str]:
