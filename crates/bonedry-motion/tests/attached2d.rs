@@ -246,3 +246,44 @@ fn both_figures_of_a_pair_fall_with_knees_that_bend_one_way() {
         assert!(past < single.max(0.0) + 0.02, "{name} bends {past:.2} rad past its limit, {single:.2} alone");
     }
 }
+
+/// The arm that comes to help takes its hand along, on a tiny figure too (BONEDRY-0147).
+#[test]
+fn a_2d_two_handed_grip_keeps_the_arm_joined() {
+    for size in [1.0, 0.2] {
+        let at = |x: f64, y: f64| Vec2::new(x, y) * size;
+        let mut rig = Rig2D::new("figure");
+        let chest = rig.add_bone_world("chest", None, at(0.0, 1.0), at(0.0, 1.4), 0, None);
+        for (side, x) in [("L", 0.05), ("R", -0.05)] {
+            let upper = rig.add_bone_world(format!("upper_arm_{side}"), Some(chest), at(x, 1.4), at(x + 0.05, 1.12), 1, None);
+            let fore = rig.add_bone_world(format!("forearm_{side}"), Some(upper), at(x + 0.05, 1.12), at(x + 0.15, 0.9), 1, None);
+            rig.add_bone_world(format!("hand_{side}"), Some(fore), at(x + 0.15, 0.9), at(x + 0.2, 0.82), 1, None);
+        }
+        let mut clip = generate_idle_breathe_2d(&rig, "idle", 1.0, 30.0, 1.0);
+        let (mesh, base_local, tip_local, _) = build_weapon_prop_2d("staff", "staff", 1.0, None).unwrap();
+        let holder = rig.link_id("forearm_R").unwrap();
+        rig.equipped_props.push(EquippedProp2D {
+            name: "staff".into(),
+            socket_name: "hand".into(),
+            parent: holder,
+            local_offset: Vec2::ZERO,
+            local_angle: 0.0,
+            mesh,
+            base_local,
+            tip_local,
+            offhand_grip_local: Some(at(0.1, 0.2)),
+            z_order: 2,
+        });
+        let before = clip.clone();
+        apply_two_hand_grip_2d(&rig, &mut clip, None, "");
+        let moved = rig.link_id("forearm_L").unwrap().0;
+        assert_ne!(before.link_tracks[moved].angles, clip.link_tracks[moved].angles);
+        let (gap, place) = widest_gap(&rig, &clip);
+        assert!(gap < 1e-6, "size {size}: {gap:.4} m apart, {place}");
+        let hand = rig.link_id("hand_L").unwrap().0;
+        let bend = |c: &Clip2D, k: usize| angle_diff(c.link_tracks[moved].angles[k], c.link_tracks[hand].angles[k]);
+        for k in 0..clip.num_frames() {
+            assert!((bend(&clip, k) - bend(&before, k)).abs() < 1e-6, "the hand turns on its wrist at frame {k}");
+        }
+    }
+}

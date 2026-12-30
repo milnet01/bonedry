@@ -2,11 +2,12 @@
 
 use crate::d2::locomotion::{generate_step_cycle_2d, Gait2D, WalkCycle2DConfig};
 use crate::d2::procedural::{init_link_tracks_2d, push_frame_poses_2d, Keyframe2DSpec};
+use crate::polish::hangers;
 use crate::pose::pose_figure_2d;
 use crate::gamedev::{grips_right, layer_events, other_side, RUN_STANCE};
 use bonedry_core::d2::angle_diff;
 use bonedry_core::{
-    AnimEvent, Clip2D, HitboxKind, HitboxWindow2D, Joint2D, LinkId, Rig2D, RootMotionMode,
+    AnimEvent, Clip2D, HitboxKind, HitboxWindow2D, Joint2D, LinkId, Rig2D, RootMotionMode, Rot2,
     SmearArc2D, Transform2D, Vec2,
 };
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -584,8 +585,12 @@ pub fn apply_two_hand_grip_2d(
     let Some(fa_ti) = clip.link_tracks.iter().position(|t| t.link_id == fa_id) else { return };
     let Some(wp_ti) = clip.link_tracks.iter().position(|t| t.link_id == prop.parent) else { return };
 
-    let l1 = rig.links[ua_id.0].bone_length.unwrap_or(0.28).max(0.10);
-    let l2 = rig.links[fa_id.0].bone_length.unwrap_or(0.24).max(0.10);
+    let l1 = rig.links[ua_id.0].bone_length.unwrap_or(0.28).max(1e-6);
+    let l2 = rig.links[fa_id.0].bone_length.unwrap_or(0.24).max(1e-6);
+    // The hand, and whatever else hangs from the arm, goes with it.
+    let ids: Vec<LinkId> = clip.link_tracks.iter().map(|t| t.link_id).collect();
+    let joints: Vec<_> = rig.joints.iter().filter(|j| !j.is_loop_closure).map(|j| (j.child, j.parent)).collect();
+    let hanging = hangers(&joints, &ids, [ua_id, fa_id, fa_id]);
     let prop_tf = Transform2D::from_pos_angle(prop.local_offset, prop.local_angle);
     let n = clip.num_frames();
     for fi in 0..n {
@@ -598,7 +603,7 @@ pub fn apply_two_hand_grip_2d(
         let target = wp_tf.compose(&prop_tf).transform_point(grip_local);
         let shoulder = clip.link_tracks[ua_ti].positions[fi];
         let d_vec = target - shoulder;
-        let dist = d_vec.length().clamp((l1 - l2).abs() + 1e-3, (l1 + l2) * 0.995);
+        let dist = d_vec.length().min((l1 + l2) * 0.995).max((l1 - l2).abs() + 1e-3);
         let base_ang = d_vec.y.atan2(d_vec.x);
         let cos_a = ((l1 * l1 + dist * dist - l2 * l2) / (2.0 * l1 * dist)).clamp(-1.0, 1.0);
         let a = cos_a.acos();
@@ -606,8 +611,17 @@ pub fn apply_two_hand_grip_2d(
         let u_ang = if clip.link_tracks[ua_ti].scales[fi].y < 0.0 { base_ang + a } else { base_ang - a };
         let elbow = shoulder + Vec2::from_angle(u_ang) * l1;
         let f_ang = (target - elbow).y.atan2((target - elbow).x);
-        clip.link_tracks[ua_ti].angles[fi] = u_ang;
-        clip.link_tracks[fa_ti].positions[fi] = elbow;
-        clip.link_tracks[fa_ti].angles[fi] = f_ang;
+        let from = [ua_ti, fa_ti].map(|ti| (clip.link_tracks[ti].positions[fi], clip.link_tracks[ti].angles[fi]));
+        let arm = [(shoulder, u_ang), (elbow, f_ang)];
+        for &(ti, bone) in &hanging {
+            let turn = angle_diff(from[bone].1, arm[bone].1);
+            let track = &mut clip.link_tracks[ti];
+            track.positions[fi] = arm[bone].0 + Rot2::from_angle(turn).rotate(track.positions[fi] - from[bone].0);
+            track.angles[fi] += turn;
+        }
+        for (ti, (pos, angle)) in [ua_ti, fa_ti].into_iter().zip(arm) {
+            clip.link_tracks[ti].positions[fi] = pos;
+            clip.link_tracks[ti].angles[fi] = angle;
+        }
     }
 }
