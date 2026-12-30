@@ -1,11 +1,11 @@
 //! walk_cycle / run_cycle on a figure laid out like Vestige's RiggedFigure: faces -Y,
 //! has hands and toes, and its feet carry the foot_L / foot_R tags (BONEDRY-0015, 0017).
 
-use bonedry_core::{AnimEvent, Clip, JointKind, LinkId, RigGraph, Transform, Vec3};
+use bonedry_core::{AnimEvent, Clip, EquippedProp3D, JointKind, LinkId, Quat, RigGraph, Transform, TriMesh, Vec3};
 use bonedry_lint::{lint_rig_and_clip, LintConfig};
 use bonedry_motion::{
     apply_additive_layer_3d, apply_foot_lock_3d, build_humanoid_balance_rig, apply_hitstop_3d, apply_look_at_3d, generate_crouch_walk_3d, generate_dodge_roll_3d, generate_hit_react_3d, generate_idle_breathe_3d, generate_jump_arc_3d, generate_run_cycle_3d,
-    generate_swing_attack_3d, generate_strafe_pack_3d, generate_walk_cycle, mirror_clip_3d, StrideWheelConfig,
+    generate_swing_attack_3d, generate_strafe_pack_3d, apply_two_hand_grip_3d, generate_walk_cycle, mirror_clip_3d, StrideWheelConfig,
 };
 
 const FWD: Vec3 = Vec3 { x: 0.0, y: -1.0, z: 0.0 };
@@ -460,5 +460,56 @@ fn a_figure_of_parts_stays_joined_as_it_acts() {
     let within_reach = |fault: &String| !fault.contains("ankle");
     let mut faults: Vec<String> = clips.iter().flat_map(|c| joints_apart(&rig, c, 1e-3)).filter(within_reach).collect();
     faults.extend(clips.iter().flat_map(|c| joints_apart(&rig, c, 0.015)));
+    assert!(faults.is_empty(), "{}", faults.join("\n"));
+}
+
+/// The second hand reaches the weapon with its arm whole and its hand on: on a figure of parts, on bones, and on a
+/// small figure (BONEDRY-0145).
+#[test]
+fn a_two_handed_grip_keeps_the_arm_joined() {
+    let mut bones = figure();
+    for side in ["L", "R"] {
+        let arm = bones.link_id(&format!("upperarm_{side}")).unwrap();
+        bones.links[arm.0].name = format!("upper_arm_{side}");
+    }
+    let mut small = bones.clone();
+    small.name = "small".into();
+    small.scale_by(0.4);
+    let mut faults = Vec::new();
+    for mut rig in [build_humanoid_balance_rig("parts"), bones, small] {
+        let clip = generate_idle_breathe_3d(&rig, "idle", 1.0, 30.0, 1.0);
+        let link = |name: &str| rig.link_id(name).unwrap();
+        let place = |l: LinkId, k: usize| {
+            let t = &clip.link_tracks[l.0];
+            Transform::from_pos_rot(t.positions[k], t.rotations[k])
+        };
+        let (upper, fore, holder) = (link("upper_arm_L"), link("forearm_L"), link("forearm_R"));
+        // A forearm of parts ends as far below its middle as its joint is above it.
+        let end = rig.links[fore.0].bone_tail_local.unwrap_or(rig.held_at(fore) * -1.0);
+        let shoulder = place(upper, 0).transform_point(rig.held_at(upper));
+        let elbow = place(fore, 0).transform_point(rig.held_at(fore));
+        let ahead = if rig.name == "parts" { Vec3::X } else { FWD };
+        let grip = shoulder + (ahead - Vec3::Z) * ((elbow - shoulder).length() * 0.9);
+        rig.equipped_props.push(EquippedProp3D {
+            name: "staff".into(),
+            socket_name: "hand".into(),
+            parent: holder,
+            local_offset: Vec3::ZERO,
+            local_rot: Quat::IDENTITY,
+            mesh: std::sync::Arc::new(TriMesh::make_box("staff", 0.02, 0.02, 0.5)),
+            base_local: Vec3::ZERO,
+            tip_local: Vec3::Z,
+            offhand_grip_local: Some(place(holder, 0).inverse_rigid().transform_point(grip)),
+        });
+        let mut gripped = clip.clone();
+        apply_two_hand_grip_3d(&rig, &mut gripped, None, "");
+        let arm = |fault: &String| ["shoulder_L", "elbow_L", "upperarm_L", "forearm_L", "hand_L"].iter().any(|j| fault.contains(j));
+        faults.extend(joints_apart(&rig, &gripped, 1e-6).into_iter().filter(arm));
+        let t = &gripped.link_tracks[fore.0];
+        let off = (Transform::from_pos_rot(t.positions[0], t.rotations[0]).transform_point(end) - grip).length();
+        if off > 1e-6 {
+            faults.push(format!("{}: the hand is {off:.4} m from the grip", rig.name));
+        }
+    }
     assert!(faults.is_empty(), "{}", faults.join("\n"));
 }

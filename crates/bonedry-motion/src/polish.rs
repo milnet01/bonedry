@@ -91,7 +91,7 @@ impl Leg {
     }
 }
 
-fn set_pose(clip: &mut Clip, track: usize, frame: usize, pose: &Transform) {
+pub(crate) fn set_pose(clip: &mut Clip, track: usize, frame: usize, pose: &Transform) {
     let t = &mut clip.link_tracks[track];
     t.positions[frame] = pose.pos;
     t.rotations[frame] = pose.rot.normalize();
@@ -149,7 +149,7 @@ fn leg_tracks(
 
 /// The places in `tracks` of the links hanging below `chain`, each with the place in `chain` of the link
 /// it hangs from. `joints` are (child, parent) pairs.
-fn hangers(joints: &[(LinkId, LinkId)], tracks: &[LinkId], chain: [LinkId; 3]) -> Vec<(usize, usize)> {
+pub(crate) fn hangers(joints: &[(LinkId, LinkId)], tracks: &[LinkId], chain: [LinkId; 3]) -> Vec<(usize, usize)> {
     let parent = |l: LinkId| joints.iter().find(|j| j.0 == l).map(|j| j.1);
     let holder = |l: LinkId| {
         std::iter::successors(Some(l), |&l| parent(l))
@@ -160,7 +160,7 @@ fn hangers(joints: &[(LinkId, LinkId)], tracks: &[LinkId], chain: [LinkId; 3]) -
     below.filter_map(|(ti, &l)| Some((ti, holder(l)?))).collect()
 }
 
-fn pose_at(clip: &Clip, track: usize, frame: usize) -> Transform {
+pub(crate) fn pose_at(clip: &Clip, track: usize, frame: usize) -> Transform {
     let t = &clip.link_tracks[track];
     Transform { pos: t.positions[frame], rot: t.rotations[frame], ..Transform::IDENTITY }
 }

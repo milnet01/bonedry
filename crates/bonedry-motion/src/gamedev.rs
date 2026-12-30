@@ -1,6 +1,7 @@
 //! 3D Gamedev Action, Combat, Pose-Mirroring, Upper-Body Layering & Root-Motion Generators.
 
 use crate::locomotion::{generate_walk_cycle, StrideWheelConfig};
+use crate::polish::{hangers, pose_at, set_pose};
 use crate::pose::{pose_figure_3d, TurnAxes};
 use crate::procedural::{init_link_tracks, push_frame_poses};
 use bonedry_core::{
@@ -719,21 +720,26 @@ pub fn apply_two_hand_grip_3d(
     let Some(fa_ti) = clip.link_tracks.iter().position(|t| t.link_id == fa_id) else { return };
     let Some(wp_ti) = clip.link_tracks.iter().position(|t| t.link_id == prop.parent) else { return };
 
-    let l1 = (rig.links[fa_id.0].rest_world.pos - rig.links[ua_id.0].rest_world.pos)
-        .length()
-        .max(0.18);
-    let fa_tail_local = rig.links[fa_id.0]
-        .bone_tail_local
-        .unwrap_or(Vec3::new(0.0, 0.0, 0.26));
-    let l2 = fa_tail_local.length().max(0.18);
-    let ua_axis_rest = rig.links[ua_id.0]
-        .rest_world
-        .rot
-        .conjugate()
-        .rotate_vec3((rig.links[fa_id.0].rest_world.pos - rig.links[ua_id.0].rest_world.pos).normalize_or_zero());
+    let (ua_held, fa_held) = (rig.held_at(ua_id), rig.held_at(fa_id));
+    let (ua_rest, fa_rest) = (rig.links[ua_id.0].rest_world, rig.links[fa_id.0].rest_world);
+    let upper = fa_rest.transform_point(fa_held) - ua_rest.transform_point(ua_held);
+    let l1 = upper.length().max(1e-6);
+    // From the elbow to the wrist. A part of an assembly reaches as far past its middle as its joint is before it.
+    let fa_tail_local = match rig.links[fa_id.0].bone_tail_local {
+        Some(tail) => tail - fa_held,
+        None if fa_held.length_sq() > 1e-8 => fa_held * -2.0,
+        None => Vec3::new(0.0, 0.0, 0.26),
+    };
+    let l2 = fa_tail_local.length().max(1e-6);
+    let ua_axis_rest = ua_rest.rot.conjugate().rotate_vec3(upper.normalize_or_zero());
     let ua_axis = if ua_axis_rest.length_sq() > 0.25 { ua_axis_rest } else { Vec3::Z };
     let fa_axis = fa_tail_local.normalize_or_zero();
     let fa_axis = if fa_axis.length_sq() > 0.25 { fa_axis } else { Vec3::Z };
+
+    // The hand, and whatever else hangs from the arm, goes with it.
+    let ids: Vec<LinkId> = clip.link_tracks.iter().map(|t| t.link_id).collect();
+    let joints: Vec<_> = rig.joints.iter().filter(|j| !j.is_loop_closure).map(|j| (j.child, j.parent)).collect();
+    let hanging = hangers(&joints, &ids, [ua_id, fa_id, fa_id]);
 
     let prop_local_tf = Transform::from_pos_rot(prop.local_offset, prop.local_rot);
     let n = clip.num_frames();
@@ -743,9 +749,10 @@ pub fn apply_two_hand_grip_3d(
             clip.link_tracks[wp_ti].rotations[fi],
         );
         let target = wp_tf.compose(&prop_local_tf).transform_point(grip_local);
-        let shoulder = clip.link_tracks[ua_ti].positions[fi];
+        let before = [ua_ti, fa_ti].map(|ti| pose_at(clip, ti, fi));
+        let shoulder = before[0].transform_point(ua_held);
         let to_t = target - shoulder;
-        let dist = to_t.length().clamp((l1 - l2).abs() + 1e-3, (l1 + l2) * 0.995);
+        let dist = to_t.length().min((l1 + l2) * 0.995).max((l1 - l2).abs() + 1e-3);
         let dir = to_t.normalize_or_zero();
         if dir.length_sq() < 1e-6 {
             continue;
@@ -760,8 +767,16 @@ pub fn apply_two_hand_grip_3d(
 
         let u_dir = (elbow - shoulder).normalize_or_zero();
         let f_dir = (target - elbow).normalize_or_zero();
-        clip.link_tracks[ua_ti].rotations[fi] = Quat::from_rotation_arc(ua_axis, u_dir).normalize();
-        clip.link_tracks[fa_ti].positions[fi] = elbow;
-        clip.link_tracks[fa_ti].rotations[fi] = Quat::from_rotation_arc(fa_axis, f_dir).normalize();
+        let hung = |joint: Vec3, held: Vec3, rot: Quat| Transform::from_pos_rot(joint - rot.rotate_vec3(held), rot);
+        let arm = [
+            hung(shoulder, ua_held, Quat::from_rotation_arc(ua_axis, u_dir).normalize()),
+            hung(elbow, fa_held, Quat::from_rotation_arc(fa_axis, f_dir).normalize()),
+        ];
+        for &(ti, bone) in &hanging {
+            let on_bone = before[bone].inverse_rigid().compose(&pose_at(clip, ti, fi));
+            set_pose(clip, ti, fi, &arm[bone].compose(&on_bone));
+        }
+        set_pose(clip, ua_ti, fi, &arm[0]);
+        set_pose(clip, fa_ti, fi, &arm[1]);
     }
 }
