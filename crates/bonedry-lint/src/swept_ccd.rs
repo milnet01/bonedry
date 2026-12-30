@@ -247,7 +247,7 @@ pub fn check_swept_collisions(rig: &RigGraph, clip: &Clip, eps_tol: f64) -> Lint
         return report;
     }
 
-    let bodies: Vec<Body> = rig.links.iter().map(Body::new).collect();
+    let rest_bodies: Vec<Body> = rig.links.iter().map(Body::new).collect();
     // The last stretch of each link, kept for as long as it lasts.
     let mut drawn: Vec<Option<((Vec3, Vec3), Body)>> = rig.links.iter().map(|_| None).collect();
 
@@ -282,16 +282,18 @@ pub fn check_swept_collisions(rig: &RigGraph, clip: &Clip, eps_tol: f64) -> Lint
         }
 
         let poses = |li: usize| (frame_poses[fi][li], frame_poses[fi + 1][li]);
-        for (li, kept) in drawn.iter_mut().enumerate().filter(|(li, _)| !bodies[*li].shapes.is_empty()) {
+        for (li, kept) in drawn.iter_mut().enumerate().filter(|(li, _)| !rest_bodies[*li].shapes.is_empty()) {
             // A minus sign would turn the faces inside out, so a mirrored part is checked unmirrored.
             let sizes = (poses(li).0.scale.abs(), poses(li).1.scale.abs());
             if (sizes.0 - Vec3::ONE).length() < 1e-6 && (sizes.1 - Vec3::ONE).length() < 1e-6 {
                 *kept = None;
             } else if kept.as_ref().is_none_or(|(last, _)| *last != sizes) {
-                *kept = Some((sizes, bodies[li].stretched(sizes.0, sizes.1)));
+                *kept = Some((sizes, rest_bodies[li].stretched(sizes.0, sizes.1)));
             }
         }
-        let bodies: Vec<&Body> = bodies.iter().zip(&drawn).map(|(b, d)| d.as_ref().map_or(b, |d| &d.1)).collect();
+        let bodies: Vec<&Body> = rest_bodies.iter().zip(&drawn).map(|(b, d)| d.as_ref().map_or(b, |d| &d.1)).collect();
+        // A part that changes size has the shapes of its first size first.
+        let first_shapes = |li: usize| &bodies[li].shapes[..rest_bodies[li].shapes.len()];
         let motions: Vec<LinkMotion> = bodies
             .iter()
             .enumerate()
@@ -323,8 +325,8 @@ pub fn check_swept_collisions(rig: &RigGraph, clip: &Clip, eps_tol: f64) -> Lint
                 if fi == 0 {
                     let (tf_a, tf_b) = (ma.link_transform_at(0.0), mb.link_transform_at(0.0));
                     let inside = |inner: usize, tf_in: &Transform, outer: usize, tf_out: &Transform| {
-                        bodies[inner].shapes.iter().find_map(|a| {
-                            bodies[outer].shapes.iter().find_map(|b| point_inside(&a.mesh, tf_in, &b.mesh, tf_out)).map(|p| (inner, outer, p))
+                        first_shapes(inner).iter().find_map(|a| {
+                            first_shapes(outer).iter().find_map(|b| point_inside(&a.mesh, tf_in, &b.mesh, tf_out)).map(|p| (inner, outer, p))
                         })
                     };
                     if let Some((inner, outer, point)) = inside(i, &tf_a, j, &tf_b).or_else(|| inside(j, &tf_b, i, &tf_a)) {

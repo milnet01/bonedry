@@ -3,6 +3,7 @@
 //!   3D Z-up `RigGraph`/`Clip` on the XZ plane (with thin Y layer offsets per `z_order`) for `.glb` / USD / Jolteon.
 //! - `project_rig_3d_to_2d`: projects an existing 3D `RigGraph` onto the `"xz"` or `"xy"` plane as a `Rig2D`.
 
+use bonedry_core::clip::LimpSpan;
 use bonedry_core::{
     d2::math::angle_diff, gamedev::SceneFigure, Clip, Clip2D, ClothGarment3D, ClothSim2DConfig, ClothPin3D, ClothSim3DConfig, ClothTrack3D, DeformMode, DeformMode2D, EqualityConstraint,
     EqualityConstraint2D, EquippedProp3D, HitboxWindow3D, JointKind, JointTrack, PistonSpec, SkinnedMesh, SmearArc3D, Socket3D, JointKind2D, Link, Link2D, LinkId, LinkTrack, MassProperties,
@@ -386,6 +387,9 @@ pub fn extrude_clip_2d_to_3d(rig_2d: &Rig2D, clip_2d: &Clip2D, depth: f64) -> Cl
         facial: f.facial.clone(),
     };
     clip.figures = clip_2d.figures.iter().map(figure).collect();
+    if clip_2d.is_physics_sim {
+        clip.limp = rig_2d.links.iter().map(|l| LimpSpan { link: l.id, start: 0.0, end: clip_2d.duration }).collect();
+    }
     clip.joint_tracks = clip_2d
         .joint_tracks
         .iter()

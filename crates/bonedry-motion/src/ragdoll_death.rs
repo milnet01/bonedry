@@ -4,6 +4,7 @@
 use crate::d2::procedural::{init_link_tracks_2d, push_frame_poses_2d};
 use crate::procedural::{init_link_tracks, push_frame_poses};
 use bonedry_bind::limp_range_2d;
+use bonedry_core::clip::LimpSpan;
 use bonedry_core::d2::angle_diff;
 use bonedry_core::{
     AnimEvent, Clip, Clip2D, JointKind, JointKind2D, Link, LinkId, Rig2D, RigGraph, Rot2, Shape2D, Transform,
@@ -28,7 +29,7 @@ pub fn generate_ragdoll_death_3d(
     let total_dur = (trig + extra_duration.max(0.5)).max(0.6);
     let mut out = Clip::new(name, total_dur, fps, false);
     out.blow_as(&[src_clip]);
-    out.limp = rig.links.iter().map(|l| l.id).collect();
+    out.limp = rig.links.iter().map(|l| LimpSpan { link: l.id, start: trig, end: total_dur }).collect();
     out.motors = src_clip.motors.clone();
     let pose_at = |t: f64| -> Vec<Transform> { rig.links.iter().map(|l| src_clip.sample_link_pose(l.id, t).unwrap_or(l.rest_world)).collect() };
     let mut tracks = init_link_tracks(rig, out.num_frames());

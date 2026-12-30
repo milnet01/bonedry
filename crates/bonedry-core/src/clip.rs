@@ -95,11 +95,19 @@ pub struct Clip {
     /// The figures of a scene that `pair_scene()` made, in the order of their links; empty for one figure.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub figures: Vec<SceneFigure<ClothSim3DConfig>>,
-    /// Links that fall by themselves in this clip: nobody planted their feet.
+    /// When links fall by themselves: the lint does not ask their feet to stand still then.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub limp: Vec<LinkId>,
+    pub limp: Vec<LimpSpan>,
     pub max_loop_residual_m: f64,
     pub peak_joint_torques: Vec<(String, f64)>,
+}
+
+/// A link that falls by itself for a time, in seconds.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct LimpSpan {
+    pub link: LinkId,
+    pub start: f64,
+    pub end: f64,
 }
 
 /// The most frames a clip may ask for: 27 minutes at 60 fps.

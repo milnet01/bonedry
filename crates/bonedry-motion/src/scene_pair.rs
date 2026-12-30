@@ -3,6 +3,7 @@
 //! hitboxes, smear arcs, and events) into one unified `(Rig, Clip)`, automatically syncing
 //! Character B's reaction/collapse to Character A's first active attack hitbox timestamp!
 
+use bonedry_core::clip::LimpSpan;
 use bonedry_core::{
     AnimEvent, ActuatorSpec, Clip, Clip2D, ClipTag, DrawOrderEvent2D, EqualityConstraint, EqualityConstraint2D, FacialTrack,
     IkConstraint2D, PathConstraint2D, PistonSpec, SceneFigure, TendonSpec, TransformConstraint2D, ClothGarment2D, ClothGarment3D, ClothPin2D, ClothPin3D, ClothTrack2D,
@@ -167,7 +168,7 @@ pub fn compose_pair_scene_3d(
         for sim in figures.iter_mut().filter_map(|f| f.cloth_sim.as_mut()) {
             (sim.wind, sim.gravity) = (root_tf.transform_dir(sim.wind), root_tf.transform_dir(sim.gravity));
         }
-        clip.limp.extend(src_clip.limp.iter().map(|&l| moved(l)));
+        clip.limp.extend(src_clip.limp.iter().map(|s| LimpSpan { link: moved(s.link), start: s.start + delay, end: s.end + delay }));
         clip.figures.append(&mut figures);
         clip.tags.extend(src_clip.tags.iter().map(|tag| ClipTag { tag: tag.tag.clone(), start: tag.start + delay, end: tag.end + delay }));
         for sm in &src_rig.skinned_meshes {

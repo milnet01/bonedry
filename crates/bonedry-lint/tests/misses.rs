@@ -288,6 +288,8 @@ fn a_stretched_part_is_checked_as_it_is_drawn() {
     assert!(run(&[at(0.7, 1.0), at(0.7, 1.0)]).is_clean());
     assert_eq!(run(&[at(0.7, 1.0), at(0.7, 2.5)]).collisions.len(), 1);
     assert!(run(&[at(0.9, 2.5), at(0.9, 2.5)]).is_clean(), "wide, but still clear");
+    let grown = run(&[at(0.7, 1.0), at(0.7, 9.0)]);
+    assert!(!grown.issues.iter().any(|i| i.message.contains("starts inside")), "it is clear at first");
     assert!(run(&[at(0.65, 0.5), at(0.6, 0.5)]).is_clean(), "drawn in, it fits where it would not at rest");
     // A part that stands away from the middle of its link moves in as it is drawn in.
     let far = TriMesh::make_box("b", 0.2, 1.0, 1.0).transformed(&Transform::from_pos(Vec3::new(1.0, 0.0, 0.0)));

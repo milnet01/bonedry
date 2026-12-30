@@ -717,7 +717,6 @@ impl<'a> Reader<'a> {
             let mut matched = self.matched.borrow_mut();
             if !std::ptr::eq(matched.0, tag) {
                 *matched = (tag, self.rules.iter().filter(|r| applies(r.selector, tag, &self.around.borrow(), &self.work)).copied().collect());
-                self.work.set(self.work.get() + self.rules.len());
             }
             self.work.set(self.work.get() + matched.1.len());
             let said = matched.1.iter().filter_map(|r| Some((r.strength, parse_style_prop(r.decls, key)?)));
@@ -1012,6 +1011,12 @@ fn strength(selector: &str) -> Option<[usize; 3]> {
 /// True when a selector such as `.a rect` or `g > .b` names this element, which stands inside those `around` it, the
 /// outermost first. Each look at one of those counts as `work`; past the most work allowed nothing is named.
 fn applies(selector: &str, tag: &str, around: &[&str], work: &Cell<usize>) -> bool {
+    // Reading a long tag, or a long list of classes, takes longer than reading a short one.
+    let reading = |tag: &str| 1 + tag.len() / 8;
+    work.set(work.get() + reading(tag));
+    if work.get() > MAX_STYLE_WORK {
+        return false;
+    }
     let own = selector.rsplit(|c: char| c.is_ascii_whitespace() || c == '>').next().unwrap_or(selector);
     if !is_named(own, tag) {
         return false;
@@ -1032,7 +1037,7 @@ fn applies(selector: &str, tag: &str, around: &[&str], work: &Cell<usize>) -> bo
     // Whether the names up to each one are found, with that one at the element just passed, or at any before it.
     let (mut here, mut before) = (vec![false; outer.len()], vec![false; outer.len()]);
     for element in around {
-        work.set(work.get() + outer.len());
+        work.set(work.get() + outer.len() * reading(element));
         if work.get() > MAX_STYLE_WORK {
             return false;
         }

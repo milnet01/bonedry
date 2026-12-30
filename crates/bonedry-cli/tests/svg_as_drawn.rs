@@ -162,6 +162,14 @@ fn a_heavy_style_sheet_or_gradient_does_not_hang() {
 }
 
 #[test]
+fn many_rules_for_a_shape_with_many_classes_do_not_hang() {
+    let started = std::time::Instant::now();
+    let svg = format!("<svg><style>{}</style><rect {BOX} class=\"{}\"/></svg>", ".x{y:z}".repeat(50_000), "a ".repeat(500_000));
+    let _ = parse_svg_str(&svg, &SvgImportOptions::default());
+    assert!(started.elapsed().as_secs() < 20, "{:?}", started.elapsed());
+}
+
+#[test]
 fn a_rule_for_print_does_not_reach_the_screen() {
     let red = |sheet: &str| (read(&format!("<style>{sheet}</style><rect {BOX} class=\"a\"/>"))[0].mesh.style.fill[0] * 255.0).round() as i32;
     for (sheet, want) in [

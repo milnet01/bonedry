@@ -49,7 +49,7 @@ pub fn check_organic_and_skinning(rig: &RigGraph, clip: Option<&Clip>, cfg: &Lin
         let foot_links: Vec<_> = rig
             .links
             .iter()
-            .filter(|l| l.tags.iter().any(|t| t.starts_with("foot")) && !c.limp.contains(&l.id))
+            .filter(|l| l.tags.iter().any(|t| t.starts_with("foot")))
             .collect();
 
         if !foot_links.is_empty() {
@@ -83,6 +83,8 @@ pub fn check_organic_and_skinning(rig: &RigGraph, clip: Option<&Clip>, cfg: &Lin
                 let mut worst_pen = 0.0f64;
                 let mut worst_pen_t = 0.0f64;
 
+                let falls = |t: f64| c.limp.iter().any(|s| s.link == fl.id && s.start < t && t <= s.end + 1e-6);
+
                 for i in 1..n {
                     let dt = (c.times[i] - c.times[i - 1]).max(1e-6);
                     let p0 = tr.positions[i - 1];
@@ -91,14 +93,16 @@ pub fn check_organic_and_skinning(rig: &RigGraph, clip: Option<&Clip>, cfg: &Lin
                     let vz = (p1.z - p0.z).abs() / dt;
 
                     // Floor penetration check
-                    let pen = ground_foot_z - p1.z;
+                    // The ankle of a foot that lies is lower than that of one that stands.
+                    let falls = falls(c.times[i]);
+                    let pen = if falls { min_z } else { ground_foot_z } - p1.z;
                     if pen > worst_pen {
                         worst_pen = pen;
                         worst_pen_t = c.times[i];
                     }
 
                     // Stance detection: both endpoints grounded & vertical speed small
-                    if p0.z <= stance_z_max && p1.z <= stance_z_max && z_mid <= stance_z_max && vz <= 0.15 {
+                    if !falls && p0.z <= stance_z_max && p1.z <= stance_z_max && z_mid <= stance_z_max && vz <= 0.15 {
                         let vx = (p1.x - p0.x) / dt;
                         let vy = (p1.y - p0.y) / dt;
                         // Cancel declared travel for in-place walk cycles

@@ -1,3 +1,4 @@
+use bonedry_core::clip::LimpSpan;
 use bonedry_core::{Clip, LinkTrack, Quat, Vec3};
 
 /// David Bollo (*Gears of War 4*, SIGGRAPH 2017 / GDC 2018) non-overshooting quintic inertializer.
@@ -83,6 +84,8 @@ pub fn transition_inertial_quintic(
     let total_dur = clip_a.duration + clip_b.duration;
     let mut out = Clip::new(name, total_dur, fps, false);
     out.blow_as(&[clip_a, clip_b]);
+    let later = clip_b.limp.iter().map(|s| LimpSpan { start: s.start + clip_a.duration, end: s.end + clip_a.duration, ..*s });
+    out.limp = clip_a.limp.iter().copied().chain(later).collect();
     out.motors = [clip_b.motors.as_slice(), &clip_a.motors].concat();
     let n_out = out.num_frames();
     let split_t = clip_a.duration;

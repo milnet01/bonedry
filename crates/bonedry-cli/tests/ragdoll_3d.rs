@@ -1,7 +1,7 @@
 //! The 3D figure that falls keeps its limbs whole and lies on the ground (BONEDRY-0121).
 
 use bonedry_cli::BoneDryEngine;
-use bonedry_core::{Clip, JointKind, RigGraph, Vec3};
+use bonedry_core::{Clip, Clip2D, JointKind, RigGraph, Vec3};
 use bonedry_motion::generate_ragdoll_death_3d;
 
 /// Where the fall starts, in seconds.
@@ -89,7 +89,7 @@ fn each_figure_keeps_its_wind() {
     let (rig, c) = fall(&scene, "duration=0.6, impulse=(0,0,0)");
     let winds: Vec<_> = c.figures.iter().map(|f| f.cloth_sim.as_ref().map(|s| s.wind.x)).collect();
     assert_eq!(winds, [Some(3.0), Some(2.0)]);
-    assert!(rig.links.iter().all(|l| c.limp.contains(&l.id)));
+    assert!(rig.links.iter().all(|l| c.limp.iter().any(|s| s.link == l.id && s.start == FALL)));
 
     let flat = scene.replace("biped_rig", "biped_2d").replace(", res=12, cor=false", "").replace(",0,0))", ",0))");
     let mut engine = BoneDryEngine::new_in_memory();
@@ -99,6 +99,34 @@ fn each_figure_keeps_its_wind() {
     let solid = bonedry_export::extrude_clip_2d_to_3d(now.rig_2d.as_deref().unwrap(), clip, 0.1);
     let winds: Vec<_> = solid.figures.iter().map(|f| f.cloth_sim.as_ref().map(|s| s.wind.x)).collect();
     assert_eq!(winds, [Some(3.0), Some(2.0)]);
+}
+
+/// A figure that glides before it falls is told of, and so is a foot that a fall pushes through the floor.
+#[test]
+fn a_fall_hides_no_slide_before_it() {
+    let start = "h = biped_rig(\"h\", res=12, cor=false)\nc = h | animate(name=\"c\", duration=1, fps=30, loop=false) | idle_breathe()";
+    let (rig, clip) = fall(start, "duration=1.0, impulse=(0,0,0)");
+    let codes = |change: &dyn Fn(&mut Clip)| {
+        let mut clip = clip.clone();
+        change(&mut clip);
+        let cfg = bonedry_lint::LintConfig { check_swept_collision: false, ..Default::default() };
+        let issues = bonedry_lint::lint_rig_and_clip(&rig, Some(&clip), &cfg, &[]).issues;
+        issues.into_iter().map(|i| i.code).filter(|c| c == "FOOT_SLIDE" || c == "FLOOR_PENETRATION").collect::<Vec<_>>()
+    };
+    assert!(codes(&|_| {}).is_empty());
+    let twice = bonedry_motion::transition_inertial_quintic(&clip, &clip, 0.2, "twice");
+    let starts: Vec<f64> = twice.limp.iter().filter(|s| s.link == rig.root).map(|s| s.start).collect();
+    assert_eq!(starts, [FALL, clip.duration + FALL]);
+    let mut flat = Clip2D::new("flat", 1.0, 10.0, false);
+    flat.is_physics_sim = true;
+    let solid = bonedry_export::extrude_clip_2d_to_3d(&bonedry_bind::build_biped_2d("k", "side"), &flat, 0.1);
+    assert!(!solid.limp.is_empty());
+    let shift = |c: &mut Clip, by: &dyn Fn(f64) -> Vec3| {
+        let times = c.times.clone();
+        c.link_tracks.iter_mut().for_each(|tr| tr.positions.iter_mut().zip(&times).for_each(|(p, t)| *p = *p + by(*t)));
+    };
+    assert!(codes(&|c| shift(c, &|t| Vec3::Y * (2.0 * t.min(FALL)))).contains(&"FOOT_SLIDE".to_string()));
+    assert!(codes(&|c| shift(c, &|t| Vec3::Z * if t > 0.5 { -0.3 } else { 0.0 })).contains(&"FLOOR_PENETRATION".to_string()));
 }
 
 /// Nobody plants the feet of a figure that falls; the other figure's are checked as ever.
