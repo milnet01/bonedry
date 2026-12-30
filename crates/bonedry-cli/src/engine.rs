@@ -1057,17 +1057,17 @@ impl BoneDryEngine {
                         .link_id("forearm_R")
                         .or_else(|| rig.link_id("hand_R"))
                         .unwrap_or(rig.root);
-                    let tail = rig.links[parent_id.0]
-                        .bone_tail_local
-                        .unwrap_or(Vec3::new(0.0, 0.0, 0.24));
+                    // At the far end of the arm, pointing on from it.
+                    let tail = rig.far_end(parent_id).unwrap_or(Vec3::new(0.0, 0.0, 0.24));
+                    let along = Quat::from_rotation_arc(Vec3::Z, (tail - rig.held_at(parent_id)).normalize_or_zero());
                     rig.sockets.push(Socket3D {
                         name: sock_name.clone(),
                         parent: parent_id,
                         local_offset: tail,
-                        local_rot: Quat::IDENTITY,
+                        local_rot: along,
                         scale: Vec3::ONE,
                     });
-                    (parent_id, tail, Quat::IDENTITY)
+                    (parent_id, tail, along)
                 };
 
                 // Check custom assembly/loaded .glb part first, then fall back to procedural weapon presets

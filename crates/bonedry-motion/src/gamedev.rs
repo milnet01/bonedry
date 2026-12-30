@@ -258,8 +258,9 @@ pub fn generate_swing_attack_3d(
             let rad = ((tip - b).length() * 0.32).max(reach_radius).max(0.14);
             (mid, rad, b, tip)
         } else {
-            let tip = rig.links[fa.0].bone_tail_local.unwrap_or(Vec3::new(0.0, 0.0, 0.25));
-            (tip * 1.4, reach_radius.max(0.10), tip * 0.4, tip * 2.2)
+            let elbow = rig.held_at(fa);
+            let tip = rig.far_end(fa).unwrap_or(Vec3::new(0.0, 0.0, 0.25)) - elbow;
+            (elbow + tip * 1.4, reach_radius.max(0.10), elbow + tip * 0.4, elbow + tip * 2.2)
         };
         clip.hitboxes.push(HitboxWindow3D {
             name: "weapon_slash".into(),
@@ -724,12 +725,8 @@ pub fn apply_two_hand_grip_3d(
     let (ua_rest, fa_rest) = (rig.links[ua_id.0].rest_world, rig.links[fa_id.0].rest_world);
     let upper = fa_rest.transform_point(fa_held) - ua_rest.transform_point(ua_held);
     let l1 = upper.length().max(1e-6);
-    // From the elbow to the wrist. A part of an assembly reaches as far past its middle as its joint is before it.
-    let fa_tail_local = match rig.links[fa_id.0].bone_tail_local {
-        Some(tail) => tail - fa_held,
-        None if fa_held.length_sq() > 1e-8 => fa_held * -2.0,
-        None => Vec3::new(0.0, 0.0, 0.26),
-    };
+    // From the elbow to the wrist.
+    let fa_tail_local = rig.far_end(fa_id).map_or(Vec3::new(0.0, 0.0, 0.26), |end| end - fa_held);
     let l2 = fa_tail_local.length().max(1e-6);
     let ua_axis_rest = ua_rest.rot.conjugate().rotate_vec3(upper.normalize_or_zero());
     let ua_axis = if ua_axis_rest.length_sq() > 0.25 { ua_axis_rest } else { Vec3::Z };

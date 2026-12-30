@@ -208,3 +208,28 @@ fn usd_has_the_stiff_parts_of_a_character() {
     assert!(still.contains("def Mesh \"mesh_head\"") && usd_block(&still, "def Xform \"drone\"", "\n    }").contains("def Mesh"));
     assert!(usd_block(&moves, "over \"drone\"", "\n    }").contains("xformOp:translate.timeSamples"));
 }
+
+/// A figure of parts holds its weapon where its forearm ends, pointing on from it, and strikes there without one
+/// (BONEDRY-0146).
+#[test]
+fn a_figure_of_parts_holds_and_strikes_at_the_end_of_its_arm() {
+    let left_by = |script: &str| {
+        let mut engine = BoneDryEngine::new_in_memory();
+        engine.memory_only = true;
+        engine.eval_script(script, false, &[], None).unwrap_or_else(|e| panic!("{e}"));
+        SceneState::clone(&engine.store.current)
+    };
+    let armed = left_by("r = humanoid_balance_rig(\"p\") | equip(\"sword\")\n");
+    let rig = armed.rig.as_deref().unwrap();
+    let sword = &rig.equipped_props[0];
+    let held = Transform::from_pos_rot(sword.local_offset, sword.local_rot);
+    let (grip, tip) = (held.pos, held.transform_point(sword.tip_local));
+    // The elbow is 0.12 m above the middle of the forearm.
+    assert!(grip.distance(Vec3::new(0.0, 0.0, -0.12)) < 1e-9, "held at {grip:?}");
+    assert!(tip.z < grip.z - 0.5 && tip.x.hypot(tip.y) < 1e-9, "the tip is at {tip:?}");
+
+    let bare = left_by("r = humanoid_balance_rig(\"p\")\nc = r | animate(name=\"a\", duration=0.6, fps=20) | swing_attack(arm=\"right\")\n");
+    let clip = &bare.clips[bare.active_clip.as_ref().unwrap()];
+    let (hit, smear) = (&clip.hitboxes[0], &clip.smear_arcs[0]);
+    assert!(hit.local_offset.z < -0.12 && smear.tip_local.z < smear.base_local.z, "{:?}, {:?} to {:?}", hit.local_offset, smear.base_local, smear.tip_local);
+}

@@ -412,6 +412,13 @@ impl RigGraph {
         self.joints.iter().find(|j| j.child == link && !j.is_loop_closure).map_or(Vec3::ZERO, |j| j.anchor_child)
     }
 
+    /// Where `link` ends, in its own frame: a bone at its tail, a part of an assembly as far past its middle as its
+    /// joint is before it. `None` when nothing tells.
+    pub fn far_end(&self, link: LinkId) -> Option<Vec3> {
+        let held = self.held_at(link);
+        self.links[link.0].bone_tail_local.or((held.length_sq() > 1e-8).then_some(-held))
+    }
+
     /// Find all links carrying semantic `tag` (e.g. `"leg_L"`, `"foot_R"`, `"tail"`).
     pub fn links_with_tag(&self, tag: &str) -> Vec<LinkId> {
         self.links
