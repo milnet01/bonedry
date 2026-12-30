@@ -409,13 +409,15 @@ def grade_t2_forma_gearbox(glb_path: Path, urdf_path: Path = None):
     # Gear ratio must be -2.0 (pinion = -2 * drive) at every frame
     ratio_err_deg = float(np.max(np.abs(ang_p - (-2.0 * ang_d))))
 
-    # Pinion shaft axis (0.0885, 0, 0.044) must stay stationary in world space (< 2 mm drift)
-    pinion_axis0 = np.array([0.0885, 0.0, 0.044, 1.0])
-    p_loc = np.linalg.inv(tr["pinion_gear"]["mat"][0]) @ pinion_axis0
-    pinion_axis_drift = max(
-        float(np.linalg.norm((tr["pinion_gear"]["mat"][fi] @ p_loc)[:3] - pinion_axis0[:3]))
-        for fi in range(len(data["times"]))
-    )
+    def axis_drift(name, x):
+        # The hinge anchors in T2 differ from the fixture mesh centres.
+        anchor = np.array([x, 0.0, 0.044, 1.0])
+        mats = tr[name]["mat"]
+        local = np.linalg.inv(mats[0]) @ anchor
+        return max(float(np.linalg.norm((mat @ local)[:3] - anchor[:3])) for mat in mats)
+
+    drive_axis_drift = axis_drift("drive_gear", 0.0)
+    pinion_axis_drift = axis_drift("pinion_gear", 0.0885)
 
     # Output arm must stay rigidly attached to pinion_gear
     rel0 = np.linalg.inv(tr["pinion_gear"]["mat"][0]) @ tr["output_arm"]["mat"][0]
@@ -432,6 +434,7 @@ def grade_t2_forma_gearbox(glb_path: Path, urdf_path: Path = None):
 
     # URDF exact mass verification vs trimesh on the reference fixture; the task requires the URDF.
     mass_rel_err = None
+    mass_matching = None
     urdf_ok = False
     if urdf_path is not None:
         if urdf_path.is_file():
@@ -441,18 +444,26 @@ def grade_t2_forma_gearbox(glb_path: Path, urdf_path: Path = None):
                 inert = lk.find("inertial")
                 if inert is not None and inert.find("mass") is not None:
                     masses[lk.attrib["name"]] = float(inert.find("mass").attrib["value"])
-            # Compare total steel mass at 7850 kg/m^3 against trimesh reference
             ref_scene = trimesh.load(Path(__file__).parent / "fixtures" / "forma_gearbox.glb")
-            ref_vol = sum(abs(g.volume) for g in ref_scene.geometry.values())
-            ref_mass = ref_vol * 7850.0
+            reference = {name: abs(g.volume) * 7850.0 for name, g in ref_scene.geometry.items()}
+            ref_mass = sum(reference.values())
             got_mass = sum(masses.values())
             mass_rel_err = abs(got_mass - ref_mass) / max(1e-9, ref_mass)
-            urdf_ok = len(masses) == 4 and mass_rel_err < 0.02
+            if len(masses) == len(reference):
+                named = masses.keys() & reference.keys()
+                pairs = [(masses[n], reference[n]) for n in named]
+                mass_matching = "name"
+                if len(named) < len(reference):
+                    mass_matching = "sorted" if not named else "name + sorted"
+                    pairs.extend(zip(sorted(masses[n] for n in masses.keys() - named),
+                                     sorted(reference[n] for n in reference.keys() - named)))
+                urdf_ok = mass_rel_err < 0.02 and all(abs(got - ref) < 0.02 * ref for got, ref in pairs)
 
     passed = (
         base_disp < 1e-3
         and drive_total >= 345.0
         and ratio_err_deg <= 4.0
+        and drive_axis_drift < 0.002
         and pinion_axis_drift < 0.002
         and arm_lock_err < 0.002
         and arm_lock_rot_deg < 2.0
@@ -464,12 +475,14 @@ def grade_t2_forma_gearbox(glb_path: Path, urdf_path: Path = None):
         "base_disp_m": round(base_disp, 6),
         "drive_total_deg": round(drive_total, 2),
         "max_gear_ratio_err_deg": round(ratio_err_deg, 3),
+        "drive_axis_drift_m": round(drive_axis_drift, 6),
         "pinion_axis_drift_m": round(pinion_axis_drift, 6),
         "arm_lock_err_m": round(arm_lock_err, 6),
         "arm_lock_rot_deg": round(arm_lock_rot_deg, 3),
         "loop_dp_m": round(max_dp, 6),
         "loop_dr_deg": round(max_dr, 3),
         "mass_rel_err": None if mass_rel_err is None else round(mass_rel_err, 6),
+        "mass_matching": mass_matching,
         "urdf_ok": urdf_ok,
         "quat_flips": data["quat_flips"],
     }

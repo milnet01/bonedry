@@ -18,6 +18,7 @@ import sys
 import tempfile
 import types
 import unittest
+import zlib
 from pathlib import Path
 from unittest import mock
 
@@ -352,6 +353,23 @@ class ExportText(Files):
 class Iso9283(unittest.TestCase):
     """compare_engine and check_iso_poses on a two-link stand-in engine."""
 
+    def test_failed_cargo_test_with_json_stops_verification(self):
+        def run(cmd, **kwargs):
+            self.assertEqual(cmd[1], "test", "continued after failed cargo test")
+            Path(kwargs["env"]["BONEDRY_ISO9283_OUT"]).write_text("{}")
+            return subprocess.CompletedProcess(cmd, 101)
+
+        stderr = io.StringIO()
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            mock.patch.object(tempfile, "mkdtemp", return_value=tmp),
+            mock.patch.object(sys, "argv", ["verify_iso9283"]),
+            mock.patch.object(subprocess, "run", run),
+            contextlib.redirect_stderr(stderr),
+        ):
+            self.assertNotEqual(verify_iso9283.main(), 0)
+        self.assertIn("cargo test failed", stderr.getvalue())
+
     def run_engine(self, label="mujoco/mjcf", root_shift=0.0, moved=None):
         sample = lambda tag, x: {
             "tag": tag, "q": [x], "tip": [x + 1.0, 0.0, 0.0], "jac_cols": ["j"], "jac": [[1.0], [0.0], [0.0]], "w": 1.0,
@@ -415,17 +433,32 @@ class GraderT2(Files):
             spin(0.0885, 0.07, -2.0, (0.08, 0.02, 0.02), "output_arm", arm_turns),
         ]
 
-    def urdf(self):
+    def urdf(self, swap_gears=False):
         fixture = oracle.trimesh.load(ROOT / "bench" / "fixtures" / "forma_gearbox.glb")
+        masses = {name: abs(g.volume) * 7850.0 for name, g in fixture.geometry.items()}
+        if swap_gears:
+            masses["drive_gear"], masses["pinion_gear"] = masses["pinion_gear"], masses["drive_gear"]
         links = "".join(
-            f'<link name="l{i}"><inertial><mass value="{abs(g.volume) * 7850.0}"/></inertial></link>'
-            for i, g in enumerate(fixture.geometry.values())
+            f'<link name="{name}"><inertial><mass value="{mass}"/></inertial></link>'
+            for name, mass in masses.items()
         )
         return self.text("out.urdf", f"<robot>{links}</robot>")
 
     def test_good_gearbox_passes(self):
         res = oracle.grade_t2_forma_gearbox(self.glb(self.nodes()), self.urdf())
         self.assertTrue(res["pass"], res)
+
+    def test_drive_axis_drift_fails(self):
+        nodes = self.nodes()
+        poses = nodes[1]["poses"]
+        poses[30] = ((0.003, 0.0, 0.044), poses[30][1])
+        res = oracle.grade_t2_forma_gearbox(self.glb(nodes), self.urdf())
+        self.assertFalse(res["pass"], "accepted 3 mm drive shaft drift")
+        self.assertAlmostEqual(res["drive_axis_drift_m"], 0.003)
+
+    def test_swapped_gear_masses_fail(self):
+        res = oracle.grade_t2_forma_gearbox(self.glb(self.nodes()), self.urdf(swap_gears=True))
+        self.assertFalse(res["pass"], "accepted swapped drive and pinion masses")
 
     def test_arm_that_does_not_turn_fails(self):
         res = oracle.grade_t2_forma_gearbox(self.glb(self.nodes(arm_turns=False)), self.urdf())
@@ -480,6 +513,34 @@ class GraderT5(Files):
 
 
 class ExternalJudge(Files):
+    def test_png_chunks_and_pixels(self):
+        def chunk(kind, data):
+            return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+
+        sig = b"\x89PNG\r\n\x1a\n"
+        header = struct.pack(">IIBBBBB", 1, 1, 8, 6, 0, 0, 0)
+        start = sig + chunk(b"IHDR", header)
+        pixels = zlib.compress(bytes(5))
+        data = chunk(b"IDAT", pixels[:3]) + chunk(b"IDAT", pixels[3:])
+        end = chunk(b"IEND", b"")
+        png = start + data + end
+        path = self.tmp / "out.png"
+        path.write_bytes(png)
+        self.assertEqual(verify_external.verify_png(path), [])
+        for fault, raw in {
+            "truncated IEND": png[:-1],
+            "bad CRC": png[:-1] + b"\0",
+            "missing IHDR": sig + data + end,
+            "missing IDAT": start + end,
+            "trailing bytes": png + b"x",
+            "short row": start + chunk(b"IDAT", zlib.compress(bytes(4))) + end,
+            "broken stream": start + chunk(b"IDAT", pixels[:-1]) + end,
+            "interlaced": sig + chunk(b"IHDR", header[:-1] + b"\1") + data + end,
+        }.items():
+            with self.subTest(fault=fault):
+                path.write_bytes(raw)
+                self.assertTrue(verify_external.verify_png(path), f"accepted PNG with {fault}")
+
     def test_missing_animation_or_skin_fails(self):
         glb = self.glb(arm_nodes(arm_path()))
         self.assertEqual(verify_external.verify_glb_deep(glb, (1, 0)), [])
@@ -560,6 +621,13 @@ class Ablation(Files):
     def run_main(self):
         with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
             return grade_ablation.main()
+
+    def test_stale_trial_is_ignored(self):
+        stale = self.tmp / "old" / "trial"
+        stale.mkdir(parents=True)
+        with mock.patch.object(grade_ablation, "Path", return_value=stale.parent):
+            expected = self.tmp / ".bench_ablation" / "trial"
+            self.assertEqual(grade_ablation.find_trial_dir("trial"), expected, "selected stale trial")
 
     def test_missing_trial_is_recorded_as_missing(self):
         self.trial("T1", "pass\n")

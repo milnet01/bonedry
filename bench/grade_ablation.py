@@ -33,13 +33,7 @@ CONDS = ["python_blender", "bonedry"]
 
 
 def find_trial_dir(trial_id: str) -> Path:
-    p1 = ROOT / ".bench_ablation" / trial_id
-    if p1.exists():
-        return p1
-    p2 = Path("/tmp/bd_ablation") / trial_id
-    if p2.exists():
-        return p2
-    return p1
+    return ROOT / ".bench_ablation" / trial_id
 
 
 def run_oracle(task: str, glb: Path, urdf: Path = None):

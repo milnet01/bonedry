@@ -487,10 +487,13 @@ def main() -> int:
     exp_path = args.experiment or tmp / "experiment.json"
     if not args.experiment:
         env = dict(os.environ, BONEDRY_ISO9283_OUT=str(exp_path))
-        subprocess.run(
+        result = subprocess.run(
             ["cargo", "test", "--release", "-p", "bonedry-cli", "--test", "iso9283_manipulability", "--", "--nocapture"],
             cwd=ROOT, env=env, check=False,
         )
+        if result.returncode:
+            print(f"cargo test failed (exit {result.returncode})", file=sys.stderr)
+            return 2
         if not exp_path.exists():
             print("experiment JSON was not written", file=sys.stderr)
             return 2

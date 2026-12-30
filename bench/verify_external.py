@@ -19,6 +19,7 @@ import subprocess
 import sys
 import tempfile
 import xml.etree.ElementTree as ET
+import zlib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -451,12 +452,51 @@ def verify_usda(path: Path) -> list[str]:
 
 def verify_png(path: Path) -> list[str]:
     b = path.read_bytes()
-    if len(b) < 24 or b[:8] != b"\x89PNG\r\n\x1a\n":
+    if b[:8] != b"\x89PNG\r\n\x1a\n":
         return [f"{path.name}: invalid PNG signature"]
-    w, h = struct.unpack(">II", b[16:24])
-    if w == 0 or h == 0:
-        return [f"{path.name}: zero PNG dimensions {w}x{h}"]
-    return []
+    offset = 8
+    stream = zlib.decompressobj()
+    size = 0
+    while offset + 12 <= len(b):
+        length, kind = struct.unpack_from(">I4s", b, offset)
+        end = offset + 8 + length
+        if end + 4 > len(b):
+            return [f"{path.name}: truncated PNG chunk {kind!r}"]
+        data = memoryview(b)[offset + 8:end]
+        if zlib.crc32(data, zlib.crc32(kind)) != struct.unpack_from(">I", b, end)[0]:
+            return [f"{path.name}: bad PNG CRC for {kind!r}"]
+        if offset == 8 or kind == b"IHDR":
+            if offset != 8 or kind != b"IHDR" or length != 13:
+                return [f"{path.name}: invalid or misplaced PNG IHDR"]
+            w, h, depth, color, compression, filtering, interlace = struct.unpack(">IIBBBBB", data)
+            if interlace:
+                return [f"{path.name}: interlaced PNG unsupported"]
+            channels = {0: 1, 2: 3, 3: 1, 4: 2, 6: 4}
+            depths = {0: (1, 2, 4, 8, 16), 3: (1, 2, 4, 8)}
+            if not w or not h or compression or filtering:
+                return [f"{path.name}: invalid PNG IHDR fields"]
+            if color not in channels or depth not in depths.get(color, (8, 16)):
+                return [f"{path.name}: invalid PNG color type or bit depth"]
+            # Each row has a filter byte and ends on a byte boundary.
+            expected = h * (1 + (w * channels[color] * depth + 7) // 8)
+        elif kind == b"IDAT":
+            try:
+                while data:
+                    # Limit each allocation even when the declared dimensions are huge.
+                    size += len(stream.decompress(data, min(64 * 1024, expected - size + 1)))
+                    if size > expected or stream.unused_data:
+                        return [f"{path.name}: excess PNG IDAT data"]
+                    data = stream.unconsumed_tail
+            except zlib.error:
+                return [f"{path.name}: corrupt PNG IDAT stream"]
+        elif kind == b"IEND":
+            if length or end + 4 != len(b):
+                return [f"{path.name}: invalid PNG IEND or trailing bytes"]
+            if not stream.eof or size != expected:
+                return [f"{path.name}: incomplete PNG IDAT stream ({size} bytes, expected {expected})"]
+            return []
+        offset = end + 4
+    return [f"{path.name}: missing or truncated PNG IEND"]
 
 
 def main() -> int:
