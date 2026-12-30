@@ -1799,22 +1799,34 @@ impl BoneDryEngine {
                 Ok(self.finalize_val(input))
             }
             "export" => {
-                let rname = name_at(call, 0, "rig")?;
-                let Some(RuntimeVal::Rig(rig)) = env.get(rname) else {
-                    return Err(format!("export(): '{rname}' is not a rig"));
+                // What is piped in is exported, unless the call names a rig; it is handed on either way.
+                let input = self.finish_val(input);
+                let named = opt_str(get_pos_or_kw(&call.args, 0, "rig"))?;
+                let (rig, moving) = match (&input, named) {
+                    (RuntimeVal::Rig(rig), None) => (rig, None),
+                    (RuntimeVal::ClipBuilder(m), None) => (&*m.rig, Some(m)),
+                    _ => {
+                        let rname = name_at(call, 0, "rig")?;
+                        let Some(RuntimeVal::Rig(rig)) = env.get(rname) else {
+                            return Err(format!("export(): '{rname}' is not a rig"));
+                        };
+                        match opt_str(get_pos_or_kw(&call.args, 1, "clip"))? {
+                            Some(cname) => match env.get(cname) {
+                                Some(RuntimeVal::ClipBuilder(m)) => (rig, Some(m)),
+                                _ => return Err(format!("export(): '{cname}' is not a clip")),
+                            },
+                            None => (rig, None),
+                        }
+                    }
                 };
                 let mut still = None;
-                let clip_opt = match opt_str(get_pos_or_kw(&call.args, 1, "clip"))? {
-                    Some(cname) => match env.get(cname) {
-                        Some(RuntimeVal::ClipBuilder(m)) => Some(m.clip.as_deref().unwrap_or_else(|| {
-                            let c = still.insert(m.stand());
-                            hang_cloth(&m.rig, c);
-                            c
-                        })),
-                        _ => return Err(format!("export(): '{cname}' is not a clip")),
-                    },
-                    None => None,
-                };
+                let clip_opt = moving.map(|m| {
+                    m.clip.as_deref().unwrap_or_else(|| {
+                        let c = still.insert(m.stand());
+                        hang_cloth(&m.rig, c);
+                        c
+                    })
+                });
 
                 let lint_rep =
                     lint_rig_and_clip(rig, clip_opt, lint_cfg, self.registry.lint_rules());
@@ -1849,7 +1861,7 @@ impl BoneDryEngine {
                     let arts = self.registry.export(&ctx)?;
                     pending_artifacts.extend(arts);
                 }
-                Ok(RuntimeVal::Unit)
+                Ok(input)
             }
             other => Err(format!("unknown BoneDry-Pipe operation '{other}'")),
         }

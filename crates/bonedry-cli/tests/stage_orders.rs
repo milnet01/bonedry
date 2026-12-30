@@ -196,6 +196,36 @@ fn an_export_of_a_clip_that_is_not_there_is_refused() {
     }
 }
 
+/// A figure or a clip may go straight into export(), in 3D as in 2D, and goes on from there (BONEDRY-0141).
+#[test]
+fn a_3d_clip_is_exported_at_the_end_of_a_pipe() {
+    let start = "h = humanoid_balance_rig(\"h\") | cloth_cape()\n";
+    let walk = "h | animate(name=\"w\", duration=1, fps=20, loop=true) | walk_cycle() | actuate(\"elbow_L\", from=-70, to=-70)";
+    let files = |script: &str| run(&format!("{start}{script}\n"), false).unwrap_or_else(|e| panic!("{e}\n{script}")).take_captured_outputs();
+    let named = files(&format!("c = {walk}\nexport(h, c, out=[\"a.glb\"])"));
+    assert_eq!(named.len(), 1);
+    for script in [format!("{walk} | export(out=[\"a.glb\"])"), format!("c = {walk} | export(out=\"a.glb\")\nd = c | event(\"x\", at=0.1)"), format!("c = {walk}\nc | export(out=[\"a.glb\"])")] {
+        let piped = files(&script);
+        assert_eq!(piped.len(), 1, "{script}");
+        assert!(piped[0].bytes == named[0].bytes, "{script}: not the file that export(h, c) makes");
+    }
+    assert!(files("h | export(out=[\"a.glb\"])")[0].bytes == files("export(h, out=[\"a.glb\"])")[0].bytes);
+    let still = "h | animate(name=\"w\", duration=1, fps=20)";
+    assert!(files(&format!("{still} | export(out=[\"a.glb\"])"))[0].bytes == files(&format!("c = {still}\nexport(h, c, out=[\"a.glb\"])"))[0].bytes);
+}
+
+/// A cape follows a joint move that is laid on last, whether the clip gets a name or goes straight out.
+#[test]
+fn a_cape_follows_a_joint_move_laid_on_last() {
+    let start = "h = assembly() | part_box(\"base\", size=(0.3,0.3,0.05)) | part_box(\"chest\", size=(0.2,0.3,0.4), at=(0,0,1.25)) | rig_from_parts(root=\"base\") \
+                 | joint(\"waist\", parent=\"base\", child=\"chest\", anchor=(0,0,1), axis=(0,1,0)) | cloth_cape(attach=\"chest\")\n";
+    let file = |script: &str| run(&format!("{start}{script}\n"), false).unwrap_or_else(|e| panic!("{e}\n{script}")).take_captured_outputs().remove(0).bytes;
+    let (still, bend) = ("h | animate(name=\"w\", duration=1, fps=20)", "actuate(\"waist\", from=0, to=40)");
+    let anew = file(&format!("d = {still} | {bend}\nexport(h, d, out=[\"a.glb\"])"));
+    assert!(file(&format!("c = {still}\nd = c | {bend}\nexport(h, d, out=[\"a.glb\"])")) == anew, "named");
+    assert!(file(&format!("c = {still}\nc | {bend} | export(out=[\"a.glb\"])")) == anew, "piped");
+}
+
 /// A misspelt setting is named, not passed over in silence.
 #[test]
 fn a_setting_that_no_stage_knows_is_refused() {
