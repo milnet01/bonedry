@@ -1,6 +1,6 @@
 <!-- ants-roadmap-format: 1 -->
 <!-- Generated from the Ants Terminal roadmap store. Edit it with roadmap_log; hand edits are discarded by the next write. -->
-<!-- ants-roadmap-id-high-water: BONEDRY=141 -->
+<!-- ants-roadmap-id-high-water: BONEDRY=145 -->
 # BoneDry (fork) — Roadmap
 
 Work on the milnet01/bonedry fork only (branch ants-integration). Upstream keeps no roadmap.
@@ -1422,54 +1422,96 @@ run: show each fault before fixing it.
   Source: review-code-2026-12-24.
   Priority: 2 — It blocks every further fix that reaches the web build.
 
-- 📋 [BONEDRY-0136] **Clip an SVG symbol to its view.**
+- ✅ [BONEDRY-0136] **Clip an SVG symbol to its view.**
   A symbol with a viewBox hides what lies outside it unless overflow says
   otherwise. The import draws it all.
+  Fixed 2026-12-30 in 339c2dc.
   **Layman:** Parts of a drawing that a viewer hides at the edge of a symbol are still shown.
   Kind: fix.
   Source: write-code-2026-12-30.
   Priority: 4 — Few drawings have parts outside a symbol's view.
 
-- 📋 [BONEDRY-0137] **Tell a motor at exactly -180 degrees from one at +180.**
+- ✅ [BONEDRY-0137] **Tell a motor at exactly -180 degrees from one at +180.**
   A motor that starts at exactly -180 degrees, drives a gear and is held
   while a second motor is added can come out 0.14 m off, as the solver
   cannot tell +180 from -180. The rest of BONEDRY-0133 is done.
+  Fixed 2026-12-30 in f1f8e05.
   **Layman:** A geared motor that starts at exactly half a turn can end up slightly out of place.
   Kind: fix.
   Source: write-code-2026-12-30.
   Priority: 4 — Needs one exact angle and a rare order of steps.
 
-- 📋 [BONEDRY-0138] **Close the last gaps in the benchmark graders.**
+- ✅ [BONEDRY-0138] **Close the last gaps in the benchmark graders.**
   T2 does not check how far the driving gear drifts, nor its mass.
   grade_ablation.py falls back to /tmp/bd_ablation. verify_iso9283.py
   goes on when its cargo test fails. A PNG that is cut off passes.
+  Fixed 2026-12-30 in c82568c and 8846681.
   **Layman:** A few accuracy checks can still miss a fault or read an old result.
   Kind: fix.
   Source: write-code-2026-12-30.
   Priority: 4 — Affects the graders only, not what the program makes.
 
-- 📋 [BONEDRY-0139] **Look at the hips and knees of the 3D walk.**
+- ✅ [BONEDRY-0139] **Look at the hips and knees of the 3D walk.**
   walk_cycle on humanoid_balance_rig leaves gaps of up to 0.21 m at the
   knees, and the hips bounce. Measured 2026-12-30; the cause is not known.
   Show it with a failing test first.
+  Fixed 2026-12-30 in 1b17c7a and 8846681.
   **Layman:** A walking 3D figure can bob at the hips, and its knees can come apart a little.
   Kind: investigate.
   Source: write-code-2026-12-30.
   Priority: 3 — It shows in the most used movement.
 
-- 📋 [BONEDRY-0140] **Check a growing part between its two sizes for touches.**
+- ✅ [BONEDRY-0140] **Check a growing part between its two sizes for touches.**
   The collision check tests a part that changes size at both sizes only. A
   thin obstacle reached between the two may be missed. Seen by reading;
   not tried with a script.
+  Fixed 2026-12-30 in e894cae.
   **Layman:** A part that grows during a clip may pass through something thin without a warning.
   Kind: fix.
   Source: write-code-2026-12-30.
   Priority: 4 — Needs a growing part and a thin obstacle.
 
-- 📋 [BONEDRY-0141] **Take export() at the end of a pipe in 3D scripts.**
+- ✅ [BONEDRY-0141] **Take export() at the end of a pipe in 3D scripts.**
   clip | export(out=...) works in 2D scripts only. Take it in 3D too, or
   name the right form in the error.
+  Fixed 2026-12-30 in 90fa371.
   **Layman:** Ending a 3D script with "| export(...)" fails although the same line works in 2D.
   Kind: enhancement.
   Source: write-code-2026-12-30.
   Priority: 4 — The documented form export(rig, clip, out=[...]) works.
+
+- ✅ [BONEDRY-0142] **Keep a 3D figure of parts whole in every movement.**
+  idle_breathe, swing_attack, hit_react, jump_arc, dodge_roll and look_at
+  turned each part about its middle instead of its joint, so the joints of
+  humanoid_balance_rig came up to 0.41 m apart. Same cause as BONEDRY-0139.
+  Fixed 2026-12-30 in dbfcfb5 and 8846681.
+  **Layman:** A figure built of blocks no longer comes apart when it stands, strikes, jumps or rolls.
+  Kind: fix.
+  Source: write-code-2026-12-30.
+  Priority: 3 — It shows in common movements.
+
+- 📋 [BONEDRY-0143] **Let a planted foot stay within reach of a straight leg.**
+  foot_lock puts the foot on the ground where the leg is too short for it.
+  humanoid_balance_rig stands on straight legs, and its ankles come up to
+  14 mm apart in idle_breathe.
+  **Layman:** The ankles of a figure that stands with straight legs can come apart by about a centimetre.
+  Kind: fix.
+  Source: write-code-2026-12-30.
+  Priority: 4 — Small, and only for straight legs.
+
+- 📋 [BONEDRY-0144] **Raise the heel where a foot cannot stand flat.**
+  In crouch_walk and in a pure sidestep, humanoid_balance_rig bends its
+  ankles past their 0.7 rad range (to 0.95) while the foot stands flat, and
+  the lint reports it. The figure should stand on its toes instead.
+  **Layman:** In a deep crouch a figure bends its ankles further than they go; it should lift its heels.
+  Kind: fix.
+  Source: write-code-2026-12-30.
+  Priority: 4 — Only a figure with limited ankles, in a crouch or sidestep.
+
+- 📋 [BONEDRY-0145] **Grip a weapon with both hands on a figure of parts.**
+  apply_two_hand_grip_3d takes the middle of the upper arm for the
+  shoulder, as the walk did before BONEDRY-0139. Seen by reading; not tried.
+  **Layman:** A block figure may hold a two-handed weapon with a dislocated arm.
+  Kind: fix.
+  Source: write-code-2026-12-30.
+  Priority: 4 — Seen by reading only.
