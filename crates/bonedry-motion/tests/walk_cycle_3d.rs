@@ -1,7 +1,7 @@
 //! walk_cycle / run_cycle on a figure laid out like Vestige's RiggedFigure: faces -Y,
 //! has hands and toes, and its feet carry the foot_L / foot_R tags (BONEDRY-0015, 0017).
 
-use bonedry_core::{AnimEvent, Clip, EquippedProp3D, JointKind, LinkId, Quat, RigGraph, Transform, TriMesh, Vec3};
+use bonedry_core::{AnimEvent, Clip, EquippedProp3D, JointKind, LinkId, LinkTrack, Quat, RigGraph, Transform, TriMesh, Vec3};
 use bonedry_lint::{lint_rig_and_clip, LintConfig};
 use bonedry_motion::{
     apply_additive_layer_3d, apply_foot_lock_3d, build_humanoid_balance_rig, apply_hitstop_3d, apply_look_at_3d, generate_crouch_walk_3d, generate_dodge_roll_3d, generate_hit_react_3d, generate_idle_breathe_3d, generate_jump_arc_3d, generate_run_cycle_3d,
@@ -487,10 +487,7 @@ fn a_figure_of_parts_stays_joined_as_it_acts() {
     let all: Vec<LinkId> = rig.links.iter().map(|l| l.id).collect();
     let still = generate_idle_breathe_3d(&rig, "still", 0.8, 30.0, 1.0);
     clips.push(apply_additive_layer_3d(&rig, &still, &clips[1], &all, 0.5, "half a swing"));
-    // This figure stands on straight legs, so a foot pinned to the ground may be a little out of their reach.
-    let within_reach = |fault: &String| !fault.contains("ankle");
-    let mut faults: Vec<String> = clips.iter().flat_map(|c| joints_apart(&rig, c, 1e-3)).filter(within_reach).collect();
-    faults.extend(clips.iter().flat_map(|c| joints_apart(&rig, c, 0.015)));
+    let faults: Vec<_> = clips.iter().flat_map(|c| joints_apart(&rig, c, 1e-3)).collect();
     assert!(faults.is_empty(), "{}", faults.join("\n"));
 }
 
@@ -561,5 +558,84 @@ fn a_two_handed_grip_keeps_the_arm_joined() {
             faults.push(format!("{}: the hand is {off:.4} m from the grip", rig.name));
         }
     }
+    assert!(faults.is_empty(), "{}", faults.join("\n"));
+}
+
+/// A figure on straight legs comes down rather than leave the ground or its feet (BONEDRY-0143).
+#[test]
+fn idle_lowers_the_body_without_lifting_the_feet() {
+    let rig = build_humanoid_balance_rig("parts");
+    let clip = generate_idle_breathe_3d(&rig, "idle", 2.0, 30.0, 1.0);
+    let body = &clip.link_tracks[rig.root.0].positions;
+    let peak = clip.num_frames() / 4;
+    let rise = body[peak].z - rig.links[rig.root.0].rest_world.pos.z;
+    assert!(rise < -1e-3, "idle pelvis rises {rise:+.6} m above rest at frame {peak}");
+    for (k, step) in body.windows(2).enumerate() {
+        let dz = (step[1].z - step[0].z).abs();
+        let limit = 0.4 * (clip.times[k + 1] - clip.times[k]) + 1e-6;
+        assert!(dz <= limit, "idle pelvis moves {dz:.6} m at frame {}, limit {limit:.6} m", k + 1);
+    }
+    for foot in ["foot_L", "foot_R"] {
+        let rest = rig.link_by_name(foot).unwrap().rest_world.pos.z;
+        for k in 0..clip.num_frames() {
+            let height = pos(&clip, &rig, foot, k).z;
+            assert!((height - rest).abs() < 1e-3, "idle {foot} at frame {k}: {height:.6} m, rest {rest:.6} m");
+        }
+    }
+}
+
+#[test]
+fn lowering_the_body_keeps_the_swing_foot_on_its_path() {
+    let rig = build_humanoid_balance_rig("parts");
+    let mut clip = Clip::new("swing foot", 0.4, 20.0, true);
+    let shin = rig.link_by_name("shin_R").unwrap();
+    let knee = shin.rest_world.transform_point(rig.held_at(shin.id));
+    clip.link_tracks = rig.links.iter().map(|link| {
+        let rest = link.rest_world;
+        let poses: Vec<_> = clip.times.iter().enumerate().map(|(k, &t)| {
+            let lift = Vec3::Z * if k == 1 { 0.06 } else { 0.0 };
+            let turn = if matches!(link.name.as_str(), "shin_R" | "foot_R") {
+                Quat::from_axis_angle(Vec3::Y, 0.85 + 0.1 * (t * std::f64::consts::TAU / clip.duration).sin())
+            } else { Quat::IDENTITY };
+            (knee + turn.rotate_vec3(rest.pos - knee) + lift, turn.mul(rest.rot))
+        }).collect();
+        LinkTrack { link_id: link.id, link_name: link.name.clone(), positions: poses.iter().map(|p| p.0).collect(), rotations: poses.iter().map(|p| p.1).collect(), scales: vec![rest.scale; poses.len()] }
+    }).collect();
+    let before = clip.clone();
+    apply_foot_lock_3d(&rig, &mut clip, 0.08);
+    let foot = rig.link_id("foot_R").unwrap().0;
+    for (k, (&want, &got)) in before.link_tracks[foot].positions.iter().zip(&clip.link_tracks[foot].positions).enumerate() {
+        let turn = before.link_tracks[foot].rotations[k].conjugate().mul(clip.link_tracks[foot].rotations[k]);
+        assert!((got - want).length() < 1e-6 && turn.w.abs() > 1.0 - 1e-12, "swing foot at frame {k}: {got:?}, wanted {want:?}, rotation difference {turn:?}");
+    }
+    let faults = joints_apart(&rig, &clip, 1e-6);
+    assert!(faults.is_empty(), "{}", faults.join("\n"));
+    let drop = |k| pos(&before, &rig, "pelvis", k).z - pos(&clip, &rig, "pelvis", k).z;
+    assert!(drop(1) > 0.06, "peak body drop is {:.6} m", drop(1));
+    let last = clip.num_frames() - 1;
+    assert!((drop(0) - drop(last)).abs() < 1e-9, "body drop across the loop seam: {:.6} to {:.6} m", drop(last), drop(0));
+    for k in 1..=last {
+        let step = (drop(k) - drop(k - 1)).abs();
+        let limit = 0.4 * (clip.times[k] - clip.times[k - 1]) + 1e-9;
+        assert!(step <= limit, "body drop changes {step:.6} m at frame {k}, limit {limit:.6} m");
+    }
+}
+
+/// A foot planted far out to the side does not pull the whole figure to the ground (BONEDRY-0143).
+#[test]
+fn a_wide_stance_lowers_the_body_only_so_far() {
+    let rig = build_humanoid_balance_rig("parts");
+    let mut clip = Clip::new("wide", 0.4, 20.0, true);
+    let n = clip.num_frames();
+    clip.link_tracks = rig.links.iter().map(|link| {
+        let out = Vec3::Y * if link.name == "foot_L" { 0.79 } else { 0.0 };
+        LinkTrack { link_id: link.id, link_name: link.name.clone(), positions: vec![link.rest_world.pos + out; n], rotations: vec![link.rest_world.rot; n], scales: vec![link.rest_world.scale; n] }
+    }).collect();
+    let before = pos(&clip, &rig, "pelvis", 0).z;
+    apply_foot_lock_3d(&rig, &mut clip, 0.08);
+    let drop = before - pos(&clip, &rig, "pelvis", 0).z;
+    // To reach that foot the body would have to sink 0.59 m; a leg is 0.83 m long.
+    assert!(drop > 0.2 && drop < 0.3, "the body sinks {drop:.3} m");
+    let faults = joints_apart(&rig, &clip, 1e-6);
     assert!(faults.is_empty(), "{}", faults.join("\n"));
 }

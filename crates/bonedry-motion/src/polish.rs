@@ -1,6 +1,7 @@
 //! Physics-Clean `foot_lock` Analytic 2-Bone IK Pass & C2 Zero-Phase Jerk/Seam Motion Polish
 //! for both 3D (`Clip`) and 2D (`Clip2D`).
 
+use crate::locomotion::MAX_HIP_DROP;
 use bonedry_core::d2::angle_diff;
 use bonedry_core::{Clip, Clip2D, LinkId, LinkTrack, Quat, Rig2D, RigGraph, Rot2, Transform, Vec2, Vec3};
 use bonedry_solve::{solve_two_bone_ik, solve_two_bone_ik_2d, TwoBone2DConfig};
@@ -97,6 +98,12 @@ pub(crate) fn set_pose(clip: &mut Clip, track: usize, frame: usize, pose: &Trans
     t.rotations[frame] = pose.rot.normalize();
 }
 
+/// Turn the bone from its current pose, using its rest direction because smoothed joints may have drifted.
+fn turn_bone(bone: Transform, next: Transform, rot: Quat, to: Vec3) -> Quat {
+    let from = rot.mul(bone.rot.conjugate()).rotate_vec3(next.pos - bone.pos);
+    Quat::from_rotation_arc(from.normalize_or_zero(), to.normalize_or_zero()).mul(rot)
+}
+
 /// Stand both feet where they rest until `lift`, and `travel` further on from `land` (both fractions of the clip).
 /// In the air each foot keeps its own path, blended into those two places.
 pub(crate) fn plant_feet_3d(rig: &RigGraph, clip: &mut Clip, lift: f64, land: f64, travel: Vec3) {
@@ -115,17 +122,10 @@ pub(crate) fn plant_feet_3d(rig: &RigGraph, clip: &mut Clip, lift: f64, land: f6
             // The knee keeps to the side it bends to; a straight leg bends the way the body faces.
             let ahead = hip.rot.mul(thigh.rot.conjugate()).rotate_vec3(clip.facing());
             let ik = solve_two_bone_ik(hip.pos, l1, l2, own.pos + dp * w, knee.pos + ahead * 0.05);
-            let turn = |from: Vec3, to: Vec3, rot: Quat| {
-                Quat::from_rotation_arc(from.normalize_or_zero(), to.normalize_or_zero()).mul(rot)
-            };
-            // Where a bone turned to `rot` points; the clip's joints need not agree once smoothed.
-            let points = |bone: &Transform, next: &Transform, rot: Quat| {
-                rot.mul(bone.rot.conjugate()).rotate_vec3(next.pos - bone.pos)
-            };
             let pose = |pos: Vec3, rot: Quat| Transform { pos, rot, ..Transform::IDENTITY };
             let new = [
-                pose(hip.pos, turn(points(&thigh, &shin, hip.rot), ik.mid - hip.pos, hip.rot)),
-                pose(ik.mid, turn(points(&shin, &foot, knee.rot), ik.end - ik.mid, knee.rot)),
+                pose(hip.pos, turn_bone(thigh, shin, hip.rot, ik.mid - hip.pos)),
+                pose(ik.mid, turn_bone(shin, foot, knee.rot, ik.end - ik.mid)),
                 pose(ik.end, Quat::IDENTITY.slerp(dq, w).mul(own.rot)),
             ];
             leg.put(clip, fi, new);
@@ -165,8 +165,10 @@ pub(crate) fn pose_at(clip: &Clip, track: usize, frame: usize) -> Transform {
     Transform { pos: t.positions[frame], rot: t.rotations[frame], ..Transform::IDENTITY }
 }
 
-/// Pin 3D stance feet (`foot_L`/`foot_R`) to exact world ground contacts via analytic 2-bone leg IK
-/// with smooth quintic blend-in/out, eliminating `FOOT_SLIDE` warnings on lunges, slashes, and retargets.
+/// How fast `apply_foot_lock_3d` lowers and raises the body around a stance that needs it, in metres per second.
+const FOOT_LOCK_DROP_RATE_MPS: f64 = 0.4;
+
+/// Keep 3D stance feet on the ground within leg reach, lowering the figure as needed.
 /// Whatever hangs from the leg, such as the toes, moves with the bone it hangs from.
 pub fn apply_foot_lock_3d(rig: &RigGraph, clip: &mut Clip, stance_thresh_m: f64) {
     let nf = clip.num_frames();
@@ -174,67 +176,103 @@ pub fn apply_foot_lock_3d(rig: &RigGraph, clip: &mut Clip, stance_thresh_m: f64)
         return;
     }
     let thresh = stance_thresh_m.clamp(0.005, 0.15);
-    for side in ["L", "R"] {
-        let Some(leg) = Leg::find(rig, clip, side) else { continue };
-        let [thigh, shin, foot] = leg.rest(rig);
+    let mut drop = vec![0.0_f64; nf];
+    let velocity = clip.in_place_velocity();
+    let legs: Vec<_> = ["L", "R"].into_iter().filter_map(|side| {
+        let leg = Leg::find(rig, clip, side)?;
+        let rest @ [thigh, shin, foot] = leg.rest(rig);
+        let l1 = (shin.pos - thigh.pos).length();
+        let l2 = (foot.pos - shin.pos).length();
+        if l1 == 0.0 || l2 == 0.0 {
+            return None;
+        }
+        let folded = (l1 - l2).abs();
+        let reach = ((l1 + l2) * 0.996).max(folded);
         let own_path: Vec<_> = (0..nf).map(|fi| leg.at(clip, fi)).collect();
-        let rest_ft_z = foot.pos.z;
-        let l1 = (shin.pos - thigh.pos).length().max(0.2);
-        let l2 = (foot.pos - shin.pos).length().max(0.2);
-        let th_rest_dir = (shin.pos - thigh.pos).normalize_or_zero();
-        let sh_rest_dir = (foot.pos - shin.pos).normalize_or_zero();
-
-        let is_stance: Vec<bool> = own_path.iter().map(|[.., foot]| foot.pos.z <= rest_ft_z + thresh).collect();
-
-        // Compute locked target per stance interval (anchor at start of stance, accounting for declared speed)
-        // An in-place clip moves the world backward at its travel velocity.
-        let velocity = clip.in_place_velocity();
-        let mut target_pos: Vec<Option<Vec3>> = vec![None; nf];
-        let mut fi = 0;
-        while fi < nf {
-            if !is_stance[fi] {
-                fi += 1;
-                continue;
+        let mut anchor = None;
+        let targets: Vec<_> = own_path.iter().enumerate().map(|(k, &[hip, _, own])| {
+            if own.pos.z <= foot.pos.z + thresh {
+                // An in-place clip moves the ground contact backward from the start of each stance.
+                let (pos, time) = *anchor.get_or_insert((own.pos, clip.times[k]));
+                let expected = pos - velocity * (clip.times[k] - time);
+                let target = Vec3::new(expected.x, expected.y, foot.pos.z);
+                let d = hip.pos - target;
+                let h2 = d.x * d.x + d.y * d.y;
+                if h2 < reach * reach {
+                    // As in the walk, past a point the leg ends short of its place instead of the body sinking on.
+                    drop[k] = drop[k].max((d.z - (reach * reach - h2).sqrt()).min(MAX_HIP_DROP * (l1 + l2)));
+                }
+                Some(target)
+            } else {
+                anchor = None;
+                None
             }
-            let start = fi;
-            while fi < nf && is_stance[fi] {
-                fi += 1;
+        }).collect();
+        Some((leg, rest, l1, l2, folded, reach, own_path, targets))
+    }).collect();
+
+    if drop.iter().any(|&d| d > 0.0) {
+        // The greatest rate-limited need from either direction. A second pass carries it across a loop's seam.
+        let last = nf - 1;
+        let seam = (clip.duration - (clip.times[last] - clip.times[0])).max(0.0) * FOOT_LOCK_DROP_RATE_MPS;
+        for _ in 0..=usize::from(clip.looped) {
+            if clip.looped {
+                drop[0] = drop[0].max(drop[last] - seam);
+                drop[last] = drop[last].max(drop[0] - seam);
             }
-            let end = fi; // exclusive
-            let anchor = own_path[start][2].pos;
-            let t0 = clip.times[start];
-            for (k, slot) in target_pos.iter_mut().enumerate().take(end).skip(start) {
-                let dt = clip.times[k] - t0;
-                let expected = anchor - velocity * dt;
-                *slot = Some(Vec3::new(expected.x, expected.y, rest_ft_z));
+            for k in 1..nf {
+                let step = FOOT_LOCK_DROP_RATE_MPS * (clip.times[k] - clip.times[k - 1]);
+                drop[k] = drop[k].max(drop[k - 1] - step);
+            }
+            for k in (1..nf).rev() {
+                let step = FOOT_LOCK_DROP_RATE_MPS * (clip.times[k] - clip.times[k - 1]);
+                drop[k - 1] = drop[k - 1].max(drop[k] - step);
             }
         }
+        let lower = |(p, &d): (&mut Vec3, &f64)| { if d > 0.0 { p.z -= d; } };
+        for tr in &mut clip.link_tracks {
+            tr.positions.iter_mut().zip(&drop).for_each(lower);
+        }
+        for frames in clip.soft_frames_mut() {
+            frames.iter_mut().zip(&drop).for_each(|(frame, d)| frame.iter_mut().for_each(|p| lower((p, d))));
+        }
+    }
 
-        // Solve 2-bone analytic leg IK toward each locked foot target with the knee bending forward
-        for (fi, tgt_opt) in target_pos.iter().enumerate().take(nf) {
-            let Some(tgt) = *tgt_opt else { continue };
-            let hip = own_path[fi][0].pos;
-            let to_t = tgt - hip;
-            let dist = to_t.length().clamp((l1 - l2).abs() + 1e-3, (l1 + l2) * 0.996);
-            let dir = to_t.normalize_or_zero();
-            if dir.length_sq() < 1e-6 {
+    let facing = clip.facing();
+    for (leg, [thigh, shin, foot], l1, l2, folded, reach, own_path, targets) in legs {
+        let th_rest_dir = (shin.pos - thigh.pos).normalize_or_zero();
+        let sh_rest_dir = (foot.pos - shin.pos).normalize_or_zero();
+        for (fi, ([old_hip, old_knee, own], target)) in own_path.into_iter().zip(targets).enumerate() {
+            let planted = target.is_some();
+            if !planted && drop[fi] == 0.0 {
                 continue;
             }
-            let cos_a = ((l1 * l1 + dist * dist - l2 * l2) / (2.0 * l1 * dist)).clamp(-1.0, 1.0);
+            let tgt = target.unwrap_or(own.pos);
+            let hip = old_hip.pos - Vec3::Z * drop[fi];
+            let to_t = tgt - hip;
+            let raw_dist = to_t.length();
+            let dist = if planted { raw_dist.clamp((folded + 1e-3).min(reach), reach) } else { raw_dist.clamp(folded, l1 + l2) };
+            let dir = if raw_dist > 0.0 { to_t / raw_dist } else { -Vec3::Z };
+            let end = if dist == raw_dist { tgt } else { hip + dir * dist };
+            let cos_a = if dist == 0.0 { 0.0 } else { ((l1 * l1 + dist * dist - l2 * l2) / (2.0 * l1 * dist)).clamp(-1.0, 1.0) };
             let sin_a = (1.0 - cos_a * cos_a).max(0.0).sqrt();
-            let pole_hint = clip.facing();
-            let pole = (pole_hint - dir * pole_hint.dot(dir)).normalize_or_zero();
-            let pole = if pole.length_sq() > 1e-4 { pole } else { pole_hint };
+            let pole_hint = if planted { facing } else {
+                let ahead = old_hip.rot.mul(thigh.rot.conjugate()).rotate_vec3(facing);
+                old_knee.pos - old_hip.pos + ahead * 0.05
+            };
+            let pole = pole_hint - dir * pole_hint.dot(dir);
+            let pole = if pole.length_sq() > 1e-12 { pole.normalize_or_zero() } else { dir.any_orthogonal() };
             let knee = hip + dir * (l1 * cos_a) + pole * (l1 * sin_a);
-            let u_dir = (knee - hip).normalize_or_zero();
-            let l_dir = (tgt - knee).normalize_or_zero();
-            let pose = |pos: Vec3, rot: Quat| Transform { pos, rot, ..Transform::IDENTITY };
-            let new = [
-                pose(hip, Quat::from_rotation_arc(th_rest_dir, u_dir).mul(thigh.rot).normalize()),
-                pose(knee, Quat::from_rotation_arc(sh_rest_dir, l_dir).mul(shin.rot).normalize()),
-                pose(tgt, foot.rot),
-            ];
-            leg.put(clip, fi, new);
+            let (upper_rot, lower_rot, foot_rot) = if planted {
+                (
+                    Quat::from_rotation_arc(th_rest_dir, (knee - hip).normalize_or_zero()).mul(thigh.rot).normalize(),
+                    Quat::from_rotation_arc(sh_rest_dir, (end - knee).normalize_or_zero()).mul(shin.rot).normalize(),
+                    foot.rot,
+                )
+            } else {
+                (turn_bone(thigh, shin, old_hip.rot, knee - hip), turn_bone(shin, foot, old_knee.rot, end - knee), own.rot)
+            };
+            leg.put(clip, fi, [Transform::from_pos_rot(hip, upper_rot), Transform::from_pos_rot(knee, lower_rot), Transform::from_pos_rot(end, foot_rot)]);
         }
     }
 }
