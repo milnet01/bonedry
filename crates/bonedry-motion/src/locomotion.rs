@@ -47,6 +47,8 @@ const SIDESTEP_STAGGER: f64 = 0.18;
 
 /// Farthest a swinging foot turns to spare its ankle (radians); more would put the toe through the ground.
 const MAX_FOOT_DROOP: f64 = 0.35;
+/// Farthest a foot turns on its toe (radians), even if the ankle still bends too far.
+const MAX_HEEL_UP: f64 = 1.0;
 
 /// Thigh and shin, foot, phase offset, and 1 for the left side or -1 for the right.
 type LegGroup<'a> = (&'a [LinkId], Option<LinkId>, f64, f64);
@@ -55,7 +57,7 @@ type LegGroup<'a> = (&'a [LinkId], Option<LinkId>, f64, f64);
 fn ankle_range(rig: &RigGraph, shin: LinkId, foot: LinkId) -> Option<(&Joint, (f64, f64))> {
     let ankle = rig.joints.iter().find(|j| j.parent == shin && j.child == foot && !j.is_loop_closure)?;
     match ankle.kind {
-        JointKind::Hinge { range: Some(range), .. } => Some((ankle, range)),
+        JointKind::Hinge { range: Some((lo, hi)), .. } => Some((ankle, (lo.min(hi), lo.max(hi)))),
         _ => None,
     }
 }
@@ -127,7 +129,7 @@ fn align_bone_rot(rest_rot: Quat, rest_dir_world: Vec3, new_dir_world: Vec3) -> 
 /// Overgrowth-style surveyor-wheel stride-synced locomotion generator driven by Spore semantic bone
 /// tags (`pelvis`, `spine`, `chest`, `head`, `leg_L`/`leg_R`, `foot_L`/`foot_R`, `arm_L`/`arm_R`, `tail`).
 ///
-/// During stance (`stance_fraction` of the cycle, centred on leg phase 0.25; see `LEG_PHASE_OFFSET`), every planted foot translates backward at **exact `-speed_mps`**
+/// During stance (`stance_fraction` of the cycle, centred on leg phase 0.25; see `LEG_PHASE_OFFSET`), the toe of each planted foot moves backward at **exact `-speed_mps`**
 /// relative to the character frame — guaranteeing **zero travel-cancelled foot sliding** at any velocity!
 ///
 /// A `footstep_L` / `footstep_R` event (value `walk`) marks each foot landing.
@@ -216,6 +218,20 @@ pub(crate) fn generate_step_cycle(rig: &RigGraph, name: String, fps: f64, cfg: &
         let rest = rig.links[l.0].rest_world;
         let from_joint = rest.rot.conjugate().rotate_vec3(rest.pos - rest_segs[l.0].0);
         Transform::from_pos_rot(at + rot.rotate_vec3(from_joint), rot)
+    };
+    // From ankle to toe in the foot's frame. A separate toe bends at its joint. A solid foot rolls on its front edge.
+    let toe_offset = |fid: LinkId| {
+        let foot = &rig.links[fid.0];
+        let toe = rig.links.iter().find(|l| {
+            parent_of[l.id.0] == Some(fid) && (l.name.starts_with("toe") || l.tags.iter().any(|t| t.starts_with("toe")))
+        });
+        let point = toe.map(|l| rest_segs[l.id.0].0).or_else(|| {
+            let points = || foot.mesh.iter().flat_map(|m| &m.positions).map(|&p| foot.rest_world.transform_point(p));
+            let (low, high) = points().fold((f64::MAX, f64::MIN), |(lo, hi), p| (lo.min(p.z), hi.max(p.z)));
+            // A sole need not be flat: its front edge is the foremost of what lies near the ground.
+            points().filter(|p| p.z <= low + 0.1 * (high - low)).max_by(|a, b| a.dot(fwd).total_cmp(&b.dot(fwd)))
+        }).unwrap_or(rest_segs[fid.0].1);
+        foot.rest_world.rot.conjugate().rotate_vec3(point - rest_segs[fid.0].0)
     };
 
     // Duty factor beta: each foot is down for beta of the cycle and covers beta * stride.
@@ -307,7 +323,7 @@ pub(crate) fn generate_step_cycle(rig: &RigGraph, name: String, fps: f64, cfg: &
 
     // Each 2-bone leg (`thigh`, `shin`) + `foot` with exact Analytic 2-Bone IK. `droop` is how far the foot has
     // turned further on its ankle when it is highest.
-    let leg_pose = |u: f64, pelvis_delta: &Transform, &(leg_bones, foot, phase_off, side): &LegGroup, droop: f64| -> Vec<(LinkId, Transform)> {
+    let leg_pose = |u: f64, pelvis_delta: &Transform, &(leg_bones, foot, phase_off, side): &LegGroup, droop: f64, toe: Option<Vec3>| -> Vec<(LinkId, Transform)> {
         let &[thigh, shin, ..] = leg_bones else { return Vec::new() };
         let (h0_rest, h1_rest) = rest_segs[thigh.0];
         let (s0_rest, s1_rest) = rest_segs[shin.0];
@@ -317,35 +333,52 @@ pub(crate) fn generate_step_cycle(rig: &RigGraph, name: String, fps: f64, cfg: &
         let hip_world = pelvis_delta.transform_point(h0_rest);
         let ankle_target = foot_target(s1_rest + stagger * side, u + phase_off);
         let knee_pole = hip_world + fwd * 0.6 - Vec3::Z * 0.1;
-        let ik = solve_two_bone_ik(hip_world, l1, l2, ankle_target, knee_pole);
-
-        let thigh_rot = align_bone_rot(
-            rig.links[thigh.0].rest_world.rot,
-            (h1_rest - h0_rest).normalize_or_zero(),
-            (ik.mid - hip_world).normalize_or_zero(),
-        );
-        let shin_rot = align_bone_rot(
-            rig.links[shin.0].rest_world.rot,
-            (s1_rest - s0_rest).normalize_or_zero(),
-            (ik.end - ik.mid).normalize_or_zero(),
-        );
-        let mut leg = vec![(thigh, hung(thigh, hip_world, thigh_rot)), (shin, hung(shin, ik.mid, shin_rot))];
-        if let Some(fid) = foot {
-            // Flat during stance (0 deg pitch), C^1-smooth toe-off/heel-strike during swing
+        let solve = |target| {
+            let ik = solve_two_bone_ik(hip_world, l1, l2, target, knee_pole);
+            let rot = align_bone_rot(rig.links[shin.0].rest_world.rot, (s1_rest - s0_rest).normalize_or_zero(), (ik.end - ik.mid).normalize_or_zero());
+            (ik, hung(shin, ik.mid, rot))
+        };
+        let (mut ik, mut shin_tf) = solve(ankle_target);
+        let foot_pose = foot.map(|fid| {
             let (in_stance, s) = leg_phase(u + phase_off);
             let env = if in_stance { 0.0 } else { (PI * s).sin().powi(2) };
             let foot_pitch = 0.16 * ahead * env * (2.0 * PI * s).sin();
             let mut f_rot = Quat::from_axis_angle(left, foot_pitch).mul(rig.links[fid.0].rest_world.rot);
-            if let Some((ankle, _)) = ankle_range(rig, shin, fid) {
-                f_rot = Quat::from_axis_angle(shin_rot.rotate_vec3(ankle.axis_parent), droop * env).mul(f_rot);
+            let hinge = ankle_range(rig, shin, fid);
+            if let Some((ankle, _)) = hinge {
+                f_rot = Quat::from_axis_angle(shin_tf.rot.rotate_vec3(ankle.axis_parent), droop * env).mul(f_rot);
             }
-            leg.push((fid, hung(fid, ik.end, f_rot.normalize())));
-        }
+            let mut pose = hung(fid, ik.end, f_rot.normalize());
+            if let (Some(toe), Some((ankle, (lo, hi)))) = (toe, hinge) {
+                // Raising the heel about the toe changes the shin's lean, so measure the bend again.
+                let base = pose.rot;
+                let pivot = base.rotate_vec3(toe);
+                let mut heel_up = 0.0;
+                for _ in 0..16 {
+                    let bend = ankle.value_at(&shin_tf, &pose);
+                    let excess = (bend.clamp(lo, hi) - bend) * shin_tf.rot.rotate_vec3(ankle.axis_parent).dot(left);
+                    if excess <= f64::EPSILON || heel_up >= MAX_HEEL_UP {
+                        break;
+                    }
+                    // Aim just inside the limit so rounding cannot leave the ankle bent past it.
+                    heel_up = (heel_up + excess + 1e-9).min(MAX_HEEL_UP);
+                    let turn = Quat::from_axis_angle(left, heel_up);
+                    (ik, shin_tf) = solve(ankle_target + (pivot - turn.rotate_vec3(pivot)));
+                    pose = hung(fid, ik.end, turn.mul(base).normalize());
+                }
+            }
+            (fid, pose)
+        });
+        let thigh_rot = align_bone_rot(rig.links[thigh.0].rest_world.rot, (h1_rest - h0_rest).normalize_or_zero(), (ik.mid - hip_world).normalize_or_zero());
+        let mut leg = vec![(thigh, hung(thigh, hip_world, thigh_rot)), (shin, shin_tf)];
+        leg.extend(foot_pose);
         leg
     };
 
     // A level foot can bend its ankle too far while the shin lies back in the swing: let it turn along, just enough.
-    let droop = leg_groups.each_ref().map(|leg| {
+    let foot_motion = leg_groups.each_ref().map(|leg| {
+        let hinge = leg.1.and_then(|foot| ankle_range(rig, *leg.0.get(1)?, foot));
+        let Some((ankle, (lo, hi))) = hinge else { return (0.0, None) };
         let mut most = 0.0f64;
         for &t in &clip.times {
             let u = (t / duration).clamp(0.0, 1.0);
@@ -356,20 +389,18 @@ pub(crate) fn generate_step_cycle(rig: &RigGraph, name: String, fps: f64, cfg: &
                 continue;
             }
             let delta = pelvis_pose(u, hip_drop).compose(&pelvis_rest.inverse_rigid());
-            if let [_, (shin, shin_tf), (foot, foot_tf)] = leg_pose(u, &delta, leg, 0.0)[..] {
-                if let Some((ankle, (lo, hi))) = ankle_range(rig, shin, foot) {
-                    let bend = ankle.value_at(&shin_tf, &foot_tf);
-                    let need = (bend.clamp(lo.min(hi), hi.max(lo)) - bend) / env;
-                    if need.abs() > most.abs() {
-                        most = need;
-                    }
+            if let [_, (_, shin_tf), (_, foot_tf)] = leg_pose(u, &delta, leg, 0.0, None)[..] {
+                let bend = ankle.value_at(&shin_tf, &foot_tf);
+                let need = (bend.clamp(lo, hi) - bend) / env;
+                if need.abs() > most.abs() {
+                    most = need;
                 }
             }
         }
         // A foot that is hardly lifted can hardly turn: its toe is about a quarter of the leg away.
         let room = leg.0.iter().take(2).map(|l| (rest_segs[l.0].1 - rest_segs[l.0].0).length()).sum::<f64>() * 0.25;
         let most_room = MAX_FOOT_DROOP.min(cfg.step_height_m.max(0.0) / room.max(1e-6));
-        most.clamp(-most_room, most_room)
+        (most.clamp(-most_room, most_room), Some(toe_offset(ankle.child)))
     });
 
     // Where `link` has carried a point that it holds at `rest`.
@@ -403,8 +434,8 @@ pub(crate) fn generate_step_cycle(rig: &RigGraph, name: String, fps: f64, cfg: &
         }
 
         // 3. Legs
-        for (leg, droop) in leg_groups.iter().zip(droop) {
-            for (link, pose) in leg_pose(u, &pelvis_delta_tf, leg, droop) {
+        for (leg, (droop, toe)) in leg_groups.iter().zip(foot_motion) {
+            for (link, pose) in leg_pose(u, &pelvis_delta_tf, leg, droop, toe) {
                 poses[link.0] = pose;
                 posed[link.0] = true;
             }

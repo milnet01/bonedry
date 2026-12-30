@@ -289,6 +289,40 @@ fn crouch_footsteps_fire_when_the_foot_lands() {
     assert_footsteps_on_landing(&rig, &generate_crouch_walk_3d(&rig, "crouch", 120.0, 0.6, 0.5), "footstep_stealth");
 }
 
+/// The heel can lift without the toe sliding or the foot snapping as it leaves the ground.
+#[test]
+fn crouch_walk_rolls_smoothly_on_planted_toes() {
+    let rig = build_humanoid_balance_rig("parts");
+    let clip = generate_crouch_walk_3d(&rig, "crouch", 120.0, 0.8, 0.6);
+    for side in ["L", "R"] {
+        let foot = &rig.links[rig.link_id(&format!("foot_{side}")).unwrap().0];
+        let track = &clip.link_tracks[foot.id.0];
+        let bounds = foot.mesh.as_ref().unwrap().aabb();
+        let at = |k: usize, x| track.positions[k] + track.rotations[k].rotate_vec3(Vec3::new(x, 0.0, bounds.min.z));
+        let lands = clip.events.iter().find(|e| e.name == format!("footstep_stealth_{side}")).unwrap().time;
+        let planted = |k: usize| (clip.times[k] - lands).rem_euclid(clip.duration) < clip.duration * 0.5;
+        let mut heel = 0.0_f64;
+        for k in 0..clip.num_frames() {
+            let prev = (k + clip.num_frames() - 1) % clip.num_frames();
+            let turn = track.rotations[k].angle_between(track.rotations[prev]).to_degrees();
+            // The first and last frames are the same instant. At lift-off a stance-only pivot jumps over 17 degrees.
+            let limit = if k == 0 { 1e-5 } else { 5.0 };
+            assert!(turn < limit, "foot_{side} turns {turn:.6} degrees at frame {k}");
+            let toe = at(k, bounds.max.x);
+            assert!(toe.z >= -1e-6, "toe_{side} below ground at {toe:?} at frame {k}");
+            if planted(k) {
+                heel = heel.max(at(k, bounds.min.x).z);
+                assert!(toe.z.abs() < 1e-6, "planted toe_{side} at {toe:?} at frame {k}");
+                if k > 0 && planted(prev) {
+                    let v = (toe - at(prev, bounds.max.x)) / (clip.times[k] - clip.times[prev]);
+                    assert!((v + clip.in_place_velocity()).length() < 1e-6, "planted toe_{side} moves at {v:?} at frame {k}");
+                }
+            }
+        }
+        assert!(heel > 1e-3, "heel_{side} rose only {heel:.6} m during stance");
+    }
+}
+
 /// A leg that never steps gets no event: here the right leg has no `leg_R` tag.
 #[test]
 fn an_untagged_leg_gets_no_footstep() {
@@ -405,12 +439,9 @@ fn apart_or_off_the_ground(rig: &RigGraph, forward: Vec3) -> Vec<String> {
     for clip in &clips {
         let frames = 0..clip.num_frames();
         faults.extend(joints_apart(rig, clip, 1e-6));
-        // A foot that stands flat may bend its ankle too far in a deep crouch or with the legs crossed.
-        if !["crouch", "strafe_left", "strafe_right"].contains(&clip.name.as_str()) {
-            let lint = lint_rig_and_clip(rig, Some(clip), &LintConfig { check_swept_collision: false, ..LintConfig::default() }, &[]);
-            let bent = lint.issues.iter().filter(|i| i.code == "JOINT_LIMIT_VIOLATION" && i.message.contains("ankle"));
-            faults.extend(bent.map(|i| format!("{} {}: {}", rig.name, clip.name, i.message)));
-        }
+        let lint = lint_rig_and_clip(rig, Some(clip), &LintConfig { check_swept_collision: false, ..LintConfig::default() }, &[]);
+        let bent = lint.issues.iter().filter(|i| i.code == "JOINT_LIMIT_VIOLATION" && i.message.contains("ankle"));
+        faults.extend(bent.map(|i| format!("{} {}: {}", rig.name, clip.name, i.message)));
         for foot in ["foot_L", "foot_R"] {
             let low = frames.clone().map(|k| pos(clip, rig, foot, k).z).fold(f64::MAX, f64::min);
             let rest = rig.links[rig.link_id(foot).unwrap().0].rest_world.pos.z;
