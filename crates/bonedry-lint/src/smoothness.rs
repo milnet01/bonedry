@@ -341,7 +341,7 @@ impl JointLimits {
         }
         if let Some((swing, twist)) = self.ball {
             if let Some(widest) = swing {
-                out.push(("swing", a1.dot(a2).clamp(-1.0, 1.0).acos(), (0.0, widest)));
+                out.push(("swing", a1.angle_to(a2), (0.0, widest)));
             }
             if let Some((range, angle)) = twist.zip(j.ball_twist(parent.rot, child.rot)) {
                 out.push(("twist", same_turn_near(angle, range), range));

@@ -34,7 +34,11 @@ pub fn generate_ragdoll_death_3d(
     let pose_at = |t: f64| -> Vec<Transform> { rig.links.iter().map(|l| src_clip.sample_link_pose(l.id, t).unwrap_or(l.rest_world)).collect() };
     let mut tracks = init_link_tracks(rig, out.num_frames());
 
-    let start = pose_at(trig);
+    // All that the solver starts from is rounded, as its state is.
+    let rounded = |poses: Vec<Transform>| -> Vec<Transform> {
+        poses.iter().map(|p| Transform { pos: p.pos.rounded(1e7), rot: p.rot.rounded(1e7), scale: p.scale.rounded(1e7) }).collect()
+    };
+    let start = rounded(pose_at(trig));
     let (mut limp, own_kinds) = limp_rig_3d(rig, &start);
     let first_kinds: Vec<_> = limp.joints.iter().map(|j| j.kind.clone()).collect();
     let cfg = XpbdConfig { gravity: Vec3::new(0.0, 0.0, -9.81), velocity_damping: 0.002, substeps: 1, iterations_per_substep: 8, ..XpbdConfig::default() };
@@ -43,7 +47,7 @@ pub fn generate_ragdoll_death_3d(
     let floor: Vec<_> = rig.links.iter().flat_map(|l| ground_points(l, start[l.id.0].scale)).collect();
     solver.stand_on(0.0, &floor);
     let t_prev = (trig - 1.0 / fps).max(0.0);
-    let before = pose_at(t_prev);
+    let before = rounded(pose_at(t_prev));
     let h = (trig - t_prev).max(1e-3);
     for l in &rig.links {
         let (now, then, com) = (&start[l.id.0], &before[l.id.0], l.inertial.com_local);
@@ -57,6 +61,8 @@ pub fn generate_ragdoll_death_3d(
         let vel = (now.transform_point(com) - then.transform_point(com)) / h + impulse * push;
         solver.set_link_velocity(l.id, vel, now.rot.mul(then.rot.conjugate()).log_so3() / h);
     }
+
+    solver.round_state();
 
     let trunk = rig.link_id("chest").or_else(|| rig.link_id("pelvis")).unwrap_or(rig.root);
     let mut thud = None;
@@ -73,8 +79,8 @@ pub fn generate_ragdoll_death_3d(
             for (j, (first, own)) in limp.joints.iter_mut().zip(first_kinds.iter().zip(&own_kinds)) {
                 j.kind = coming_back(first, own, back);
             }
-            solver.round_state();
             solver.step(&limp, (t - now) / f64::from(STEPS), &HashMap::new());
+            solver.round_state();
         }
         now = t;
         let mut poses = solver.link_world_transforms();
@@ -175,8 +181,7 @@ fn limp_rig_3d(rig: &RigGraph, poses: &[Transform]) -> (RigGraph, Vec<JointKind>
         j.anchor_parent = j.anchor_parent.comp_mul(parent.scale);
         j.anchor_child = j.anchor_child.comp_mul(child.scale);
         let twist = j.ball_twist(parent.rot, child.rot).unwrap_or(0.0);
-        let (a, b) = (parent.rot.rotate_vec3(j.axis_parent), child.rot.rotate_vec3(j.axis_child));
-        let swing = a.cross(b).length().atan2(a.dot(b));
+        let swing = parent.rot.rotate_vec3(j.axis_parent).angle_to(child.rot.rotate_vec3(j.axis_child));
         let name = &rig.links[j.child.0].name;
         if let JointKind::Ball { swing_limit, twist_limit } = &mut j.kind {
             let body = two_legged.iter().find_map(|figure| name.strip_prefix(figure)).and_then(limp_swing_3d);

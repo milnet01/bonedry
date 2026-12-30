@@ -156,3 +156,25 @@ fn only_the_feet_that_stand_are_checked_for_sliding() {
     let told = slides("walk_cycle()");
     assert!(!told.is_empty() && told.iter().all(|m| m.contains("'a_foot")), "{told:?}");
 }
+
+/// Two machines differ in the last digit of a sine, so a push that differs as little must give the same fall.
+#[test]
+fn a_last_digit_does_not_change_the_fall() {
+    let mut engine = BoneDryEngine::new_in_memory();
+    let script = "h = biped_rig(\"h\", res=12, cor=false)\nc = h | animate(name=\"c\", duration=0.4, fps=30, loop=false) | run_cycle()\n";
+    engine.eval_script(script, false, &[], None).unwrap();
+    let now = engine.store.current.clone();
+    let (rig, clip) = (now.rig.as_deref().unwrap(), &now.clips[now.active_clip.as_ref().unwrap()]);
+    let fall = |nudge: f64| {
+        let mut clip = (**clip).clone();
+        clip.link_tracks.iter_mut().flat_map(|t| &mut t.positions).for_each(|p| p.x += nudge);
+        generate_ragdoll_death_3d(rig, &clip, FALL + nudge, 1.6, Vec3::new(-3.0, 0.2, 1.5), "f")
+    };
+    let first = fall(0.0);
+    let others = (1..=12).filter(|k| {
+        let other = fall(f64::from(*k) * 1e-15);
+        first.link_tracks.iter().zip(&other.link_tracks).any(|(a, b)| a.positions.last().unwrap().distance(*b.positions.last().unwrap()) > 1e-9)
+    });
+    // A number may stand just between two roundings, but seldom does.
+    assert!(others.count() <= 2);
+}

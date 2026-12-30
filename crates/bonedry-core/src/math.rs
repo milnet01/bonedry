@@ -69,6 +69,19 @@ impl Vec3 {
         (self - rhs).length()
     }
 
+    /// The angle to another vector, in radians. acos() of the dot product would lose half its digits where the two
+    /// nearly meet.
+    pub fn angle_to(self, rhs: Self) -> f64 {
+        self.cross(rhs).length().atan2(self.dot(rhs))
+    }
+
+    /// Each part rounded to one of `steps` even steps in a unit.
+    #[must_use]
+    pub fn rounded(self, steps: f64) -> Self {
+        let near = |v: f64| (v * steps).round() / steps;
+        Self::new(near(self.x), near(self.y), near(self.z))
+    }
+
     #[inline]
     pub fn normalize_or_zero(self) -> Self {
         let len = self.length();
@@ -393,6 +406,13 @@ impl Quat {
             w: s0 * self.w + s1 * rhs.w,
         }
         .normalize()
+    }
+
+    /// Each part rounded to one of `steps` even steps in a unit, and made a unit quaternion again.
+    #[must_use]
+    pub fn rounded(self, steps: f64) -> Self {
+        let v = self.vec().rounded(steps);
+        Self { x: v.x, y: v.y, z: v.z, w: (self.w * steps).round() / steps }.normalize()
     }
 
     /// Exact shortest-arc rotation angle between two unit quaternions in [0, pi].
