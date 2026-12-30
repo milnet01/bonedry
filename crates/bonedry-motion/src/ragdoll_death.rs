@@ -73,6 +73,7 @@ pub fn generate_ragdoll_death_3d(
             for (j, (first, own)) in limp.joints.iter_mut().zip(first_kinds.iter().zip(&own_kinds)) {
                 j.kind = coming_back(first, own, back);
             }
+            solver.round_state();
             solver.step(&limp, (t - now) / f64::from(STEPS), &HashMap::new());
         }
         now = t;
@@ -174,7 +175,8 @@ fn limp_rig_3d(rig: &RigGraph, poses: &[Transform]) -> (RigGraph, Vec<JointKind>
         j.anchor_parent = j.anchor_parent.comp_mul(parent.scale);
         j.anchor_child = j.anchor_child.comp_mul(child.scale);
         let twist = j.ball_twist(parent.rot, child.rot).unwrap_or(0.0);
-        let swing = parent.rot.rotate_vec3(j.axis_parent).dot(child.rot.rotate_vec3(j.axis_child)).clamp(-1.0, 1.0).acos();
+        let (a, b) = (parent.rot.rotate_vec3(j.axis_parent), child.rot.rotate_vec3(j.axis_child));
+        let swing = a.cross(b).length().atan2(a.dot(b));
         let name = &rig.links[j.child.0].name;
         if let JointKind::Ball { swing_limit, twist_limit } = &mut j.kind {
             let body = two_legged.iter().find_map(|figure| name.strip_prefix(figure)).and_then(limp_swing_3d);

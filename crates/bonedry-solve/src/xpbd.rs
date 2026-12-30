@@ -330,6 +330,17 @@ impl XpbdSolver {
         self.update_unwrapped_angles(rig);
     }
 
+    /// Round the state to a tenth of a micrometre. The sines of two machines differ in their last digit, and a fall makes
+    /// such a difference grow; rounded after every step, it falls the same way on both.
+    pub fn round_state(&mut self) {
+        let near = |v: Vec3| Vec3::new((v.x * 1e7).round() / 1e7, (v.y * 1e7).round() / 1e7, (v.z * 1e7).round() / 1e7);
+        for b in &mut self.bodies {
+            (b.pos, b.vel, b.omega) = (near(b.pos), near(b.vel), near(b.omega));
+            let turn = near(b.quat.vec());
+            b.quat = Quat { x: turn.x, y: turn.y, z: turn.z, w: (b.quat.w * 1e7).round() / 1e7 }.normalize();
+        }
+    }
+
     pub fn link_world_transforms(&self) -> Vec<Transform> {
         self.bodies.iter().map(|b| b.link_world_transform()).collect()
     }
@@ -609,7 +620,7 @@ impl XpbdSolver {
                             let cross = a1.cross(a2);
                             let dot = a1.dot(a2).clamp(-1.0, 1.0);
                             let dq_align = if cross.length() > 1e-12 {
-                                cross.normalize_or_zero() * dot.acos()
+                                cross.normalize_or_zero() * cross.length().atan2(dot)
                             } else if dot < 0.0 {
                                 a1.any_orthogonal() * PI
                             } else {
@@ -842,7 +853,7 @@ impl XpbdSolver {
                                 .rotate_vec3(rt.axis_child_com)
                                 .normalize_or_zero();
                             if let Some(max_swing) = *swing_limit {
-                                let swing_angle = a1.dot(a2).clamp(-1.0, 1.0).acos();
+                                let swing_angle = a1.cross(a2).length().atan2(a1.dot(a2));
                                 if swing_angle > max_swing {
                                     let axis = a1.cross(a2).normalize_or_zero();
                                     let excess = swing_angle - max_swing;
