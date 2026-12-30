@@ -903,7 +903,6 @@ pub fn link_pair_distance_2d(
 pub struct CollisionResolveConfig2D {
     pub margin: f64,
     pub max_iters: usize,
-    pub smooth_passes: usize,
 }
 
 impl Default for CollisionResolveConfig2D {
@@ -911,7 +910,6 @@ impl Default for CollisionResolveConfig2D {
         Self {
             margin: 0.004,
             max_iters: 18,
-            smooth_passes: 2,
         }
     }
 }

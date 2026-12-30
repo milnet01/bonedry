@@ -13,7 +13,7 @@ use bonedry_motion::{
     clean_mocap_3d, compose_pair_scene_3d, generate_crouch_walk_3d,
     generate_dodge_roll_3d, generate_hit_react_3d, generate_idle_breathe_3d, generate_jump_arc_3d,
     generate_quadruped_gait_3d, generate_ragdoll_death_3d, generate_run_cycle_3d,
-    generate_strafe_pack_3d, generate_swing_attack_3d, mirror_clip_3d, retarget_clip_3d,
+    generate_strafe_pack_3d, generate_swing_attack_3d, mirror_clip_3d, mirror_gear_3d, retarget_clip_3d,
     CleanMocapConfig,
 };
 use bonedry_solve::ClothSim3DConfig;
@@ -65,6 +65,27 @@ pub(crate) fn is_gamedev_3d_op(name: &str) -> bool {
 }
 
 impl BoneDryEngine {
+    /// Say how far `link` stays from its ik_track() path at worst, when anyone can see it.
+    #[inline(never)]
+    pub(crate) fn note_ik_miss(&self, clip: &str, link: &str, (gap, at): (f64, f64)) {
+        if gap > 0.005 {
+            let note = format!("ik_track(\"{link}\") in \"{clip}\": it does not reach its path; it stays up to {gap:.3} m away, at {at:.2} s");
+            let start = note.split(';').next().unwrap_or_default();
+            let mut notes = self.notes.borrow_mut();
+            notes.retain(|n| !n.starts_with(start));
+            notes.push(note);
+        }
+    }
+
+    /// Say what a clip in a pack holds in another place than the figure of the pack does.
+    pub(crate) fn note_gear(&self, clip: &str, of_pack: &[(&str, &str)], own: &[(&str, &str)]) {
+        for (prop, bone) in of_pack {
+            if let Some((_, other)) = own.iter().find(|(p, b)| p == prop && b != bone) {
+                self.notes.borrow_mut().push(format!("pack_clips(): {clip} has {prop} on {other}, but a pack has one figure, and there it stays on {bone}"));
+            }
+        }
+    }
+
     #[inline(never)]
     pub(crate) fn eval_gamedev_call_3d(
         &self,
@@ -260,7 +281,7 @@ impl BoneDryEngine {
                     _ => clip_named(env, name_at(call, 0, "clip")?, "mirror_clip")?,
                 };
                 let name = new_name(call, || format!("{}_mirrored", src.name))?;
-                Ok(Moving::of(rig.clone(), mirror_clip_3d(rig, &src, name)))
+                Ok(Moving::of(Box::new(mirror_gear_3d(rig)), mirror_clip_3d(rig, &src, name)))
             }
 
             "additive_layer" => {
@@ -356,7 +377,9 @@ impl BoneDryEngine {
                     let (rig, c) = clip_named(env, name, "pack_clips")?;
                     let mut c = c.into_owned();
                     match &mut pack {
-                        Some((_, first)) => {
+                        Some((figure, first)) => {
+                            let [of_pack, own] = [&**figure, &**rig].map(|r| r.equipped_props.iter().map(|p| (&*p.name, &*r.links[p.parent.0].name)).collect::<Vec<_>>());
+                            self.note_gear(name, &of_pack, &own);
                             // Keep packs one level deep: export and lint read only that far.
                             let inner = std::mem::take(&mut c.packed_clips);
                             first.packed_clips.push(c);
@@ -382,7 +405,7 @@ impl BoneDryEngine {
                 let mut val = input;
                 let (rig, c) = moving_3d(&mut val, "two_hand_grip")?;
                 let prop = opt_str(get_pos_or_kw(&call.args, 0, "prop"))?;
-                let arm = str_kw(&call.args, "arm", "left")?;
+                let arm = str_kw(&call.args, "arm", "")?;
                 apply_two_hand_grip_3d(rig, c, prop, arm);
                 Ok(val)
             }

@@ -477,6 +477,17 @@ fn a_keyframe_on_a_closed_machine_outlasts_its_next_motor() {
     let (_, steps) = flat(&format!("{flag}c = {start} | {key}\nd = c | actuate(\"m2\", to=15)\n"));
     let gap = apart_2d(&whole, &steps);
     assert!(gap < 3e-3, "a part is {gap:.4} m from its place");
+    // Packed or mirrored in between, too (BONEDRY-0133).
+    let other = format!("{flag}b = r | animate(name=\"b\", duration=1, fps=10, loop=false) | actuate(\"m1\", to=10) | keyframe(time=1, link=\"flag\", angle=70)\n");
+    let (_, packed) = flat(&format!("{other}c = {start} | {key}\nd = c | pack_clips([\"b\"]) | actuate(\"m2\", to=15)\n"));
+    let gap = apart_2d(&whole, &packed);
+    assert!(gap < 3e-3, "packed: a part is {gap:.4} m from its place");
+    let flag_link = whole.link_tracks.iter().position(|t| t.link_name == "flag").unwrap();
+    let turned = packed.packed_clips[0].link_tracks[flag_link].angles[10].to_degrees();
+    assert!((turned - 70.0).abs() < 1e-6, "the flag of the second clip stands at {turned}");
+    let (_, mirrored) = flat(&format!("{flag}c = {start} | {key} | mirror_clip() | actuate(\"m2\", to=15)\n"));
+    let turned = mirrored.link_tracks[flag_link].angles[10].to_degrees();
+    assert!((turned - 40.0).abs() < 1e-6, "mirrored: the flag stands at {turned}");
 }
 
 #[test]

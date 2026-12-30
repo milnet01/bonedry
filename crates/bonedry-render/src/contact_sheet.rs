@@ -417,6 +417,7 @@ pub fn render_contact_sheet_png(
                 color: tile_rgb,
                 depth: Vec::new(),
                 obj_id: Vec::new(),
+                clear: Vec::new(),
             };
             let label = format!("F{} {:.2}S", tile_idx, t);
             let txt_col = if cfg.dark_theme { [200, 204, 214] } else { [35, 42, 54] };

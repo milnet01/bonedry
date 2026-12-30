@@ -250,10 +250,13 @@ pub(crate) fn generate_step_cycle_2d(
         };
         (Vec2::new(rig.links[thigh.0].rest_world.pos.x + x, foot_rest_y + lift), pitch, v < beta)
     };
+    // Two legs that walk vault over the foot that stands: the hips are highest as the legs pass. In a run, and on four
+    // legs, they are lowest there.
+    let vaults = beta >= 0.5 && legs.len() <= 2;
     // Pelvis position (vertical double-frequency bob) and rotation from rest (slight pitch lean).
     let pelvis_pose = |u: f64, drop: f64| -> (Vec2, f64) {
         let theta = 2.0 * PI * u;
-        let bob = -cfg.bounce_m * (2.0 * theta).cos();
+        let bob = cfg.bounce_m * (2.0 * theta).cos() * if vaults { 1.0 } else { -1.0 };
         (
             pelvis_rest.pos + Vec2::new(0.0, bob - drop),
             -lean + 0.03 * (2.0 * theta).sin() + gait.rock_rad * theta.sin(),
@@ -296,7 +299,9 @@ pub(crate) fn generate_step_cycle_2d(
             let (ankle, _, planted) = foot_target(thigh, u + phase_off);
             let d = hip_at(thigh, pelvis_pose(u, 0.0)) - ankle;
             // A target out of reach horizontally cannot be fixed by lowering the hips; IK clamps it.
-            if planted && d.x.abs() < reach {
+            // A foot that has only just left the ground still shows when it slides.
+            let near = vaults && ankle.y < foot_rest_y + 0.015;
+            if (planted || near) && d.x.abs() < reach {
                 hip_drop = hip_drop.max(d.y - (reach * reach - d.x * d.x).sqrt());
             }
         }

@@ -44,12 +44,21 @@ impl Camera {
     }
 }
 
+/// A triangle of see-through paint, in screen places and depths.
+pub(crate) struct ClearTri {
+    corners: [(f64, f64, f64); 3],
+    rgb: [u8; 3],
+    alpha: f32,
+}
+
 pub struct Framebuffer {
     pub w: usize,
     pub h: usize,
     pub color: Vec<[u8; 3]>,
     pub depth: Vec<f32>,
     pub obj_id: Vec<u16>,
+    /// See-through paint, kept until the solid shapes are drawn.
+    pub(crate) clear: Vec<ClearTri>,
 }
 
 impl Framebuffer {
@@ -82,6 +91,7 @@ impl Framebuffer {
             color,
             depth: vec![f32::INFINITY; w * h],
             obj_id: vec![0; w * h],
+            clear: Vec::new(),
         }
     }
 
@@ -188,7 +198,22 @@ impl Framebuffer {
                 ((base_c[2] * lit + sb) * 255.0).clamp(0.0, 255.0) as u8,
             ];
 
-            self.raster_tri(s0, s1, s2, rgb, obj_tag);
+            let alpha = if tint_red { 1.0 } else { mesh.material.base_color[3] };
+            if alpha < 1.0 {
+                self.clear.push(ClearTri { corners: [s0, s1, s2], rgb, alpha: alpha.max(0.0) });
+            } else {
+                self.raster_tri(s0, s1, s2, rgb, 1.0, obj_tag);
+            }
+        }
+    }
+
+    /// Lay the see-through paint over the finished picture, the farthest first. It hides nothing and has no outline.
+    fn blend_clear(&mut self) {
+        let mut waiting = std::mem::take(&mut self.clear);
+        let depth = |t: &ClearTri| t.corners.iter().map(|c| c.2).sum::<f64>();
+        bonedry_core::sort::sort_items(&mut waiting, |a, b| depth(b).total_cmp(&depth(a)));
+        for ClearTri { corners: [a, b, c], rgb, alpha } in waiting {
+            self.raster_tri(a, b, c, rgb, alpha, 0);
         }
     }
 
@@ -198,6 +223,7 @@ impl Framebuffer {
         v1: (f64, f64, f64),
         v2: (f64, f64, f64),
         rgb: [u8; 3],
+        alpha: f32,
         obj_tag: u16,
     ) {
         let min_x = v0.0.min(v1.0).min(v2.0).floor().max(0.0) as usize;
@@ -224,7 +250,10 @@ impl Framebuffer {
                 if w0 >= -1e-6 && w1 >= -1e-6 && w2 >= -1e-6 {
                     let z = (w0 * v0.2 + w1 * v1.2 + w2 * v2.2) as f32;
                     let idx = y * self.w + x;
-                    if z < self.depth[idx] {
+                    if z < self.depth[idx] && alpha < 1.0 {
+                        let under = self.color[idx];
+                        self.color[idx] = std::array::from_fn(|k| (f32::from(under[k]) * (1.0 - alpha) + f32::from(rgb[k]) * alpha).round() as u8);
+                    } else if z < self.depth[idx] {
                         self.depth[idx] = z;
                         self.color[idx] = rgb;
                         self.obj_id[idx] = obj_tag;
@@ -234,7 +263,7 @@ impl Framebuffer {
         }
     }
 
-    /// Crisp silhouette outlines along object-id and depth discontinuities.
+    /// Finish the picture: see-through paint, over crisp silhouette outlines along object-id and depth discontinuities.
     pub fn apply_silhouettes(&mut self) {
         let orig_id = self.obj_id.clone();
         let orig_d = self.depth.clone();
@@ -256,6 +285,7 @@ impl Framebuffer {
                 }
             }
         }
+        self.blend_clear();
     }
 
     pub fn draw_line_2d(&mut self, x0: i32, y0: i32, x1: i32, y1: i32, rgb: [u8; 3]) {
@@ -351,5 +381,36 @@ fn glyph_5x7(c: char) -> [u8; 7] {
         '.' => [0b00000, 0b00000, 0b00000, 0b00000, 0b00000, 0b01100, 0b01100],
         ' ' => [0; 7],
         _ => [0b00000, 0b00000, 0b01110, 0b01110, 0b01110, 0b00000, 0b00000],
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// What is behind clear paint shows through, whichever is drawn first (BONEDRY-0129).
+    #[test]
+    fn clear_paint_shows_what_is_behind_it() {
+        let wall = |x: f64, color: [f32; 4]| {
+            let mut mesh = TriMesh::new("wall", vec![Vec3::new(x, -1.0, -1.0), Vec3::new(x, 1.0, -1.0), Vec3::new(x, 1.0, 1.0), Vec3::new(x, -1.0, 1.0)], vec![[0, 1, 2], [0, 2, 3]]);
+            mesh.material.base_color = color;
+            mesh
+        };
+        let middle = |glass: f32, glass_first: bool| {
+            let cam = Camera::look_at(Vec3::new(5.0, 0.0, 0.0), Vec3::ZERO, Vec3::Z, 30.0, 1.0);
+            let mut fb = Framebuffer::new(32, 32);
+            let (back, front) = (wall(0.0, [1.0, 0.0, 0.0, 1.0]), wall(1.0, [0.0, 0.0, 1.0, glass]));
+            for mesh in if glass_first { [&front, &back] } else { [&back, &front] } {
+                fb.draw_mesh(mesh, &Transform::IDENTITY, &cam, 1, false);
+            }
+            fb.apply_silhouettes();
+            fb.color[16 * 32 + 16]
+        };
+        let (red, blue) = (middle(0.0, false), middle(1.0, false));
+        assert!(red[0] > 150 && red[2] < 80 && blue[2] > 150 && blue[0] < 80, "{red:?} {blue:?}");
+        for first in [false, true] {
+            let half = middle(0.5, first);
+            assert!((60..200).contains(&half[0]) && (60..200).contains(&half[2]), "{half:?}");
+        }
     }
 }

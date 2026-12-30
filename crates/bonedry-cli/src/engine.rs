@@ -274,6 +274,8 @@ pub struct BoneDryEngine {
     skin_refine_log: RefCell<Vec<SkinRefineSummary>>,
     /// What stages of the script being evaluated had to leave out.
     pub(crate) notes: RefCell<Vec<String>>,
+    /// What the engines that the script's own export() files are for have to say about the rigs.
+    export_fit: RefCell<LintReport>,
 }
 
 impl Default for BoneDryEngine {
@@ -326,6 +328,7 @@ impl BoneDryEngine {
             roots: Roots::default(),
             skin_refine_log: RefCell::new(Vec::new()),
             notes: RefCell::default(),
+            export_fit: RefCell::default(),
         }
     }
 
@@ -337,6 +340,10 @@ impl BoneDryEngine {
 
     pub fn mount_file(&mut self, path: impl Into<String>, bytes: Vec<u8>) {
         self.virtual_inputs.insert(path.into(), bytes);
+    }
+
+    pub fn unmount_file(&mut self, path: &str) {
+        self.virtual_inputs.remove(path);
     }
 
     pub fn take_captured_outputs(&mut self) -> Vec<ExportArtifact> {
@@ -425,9 +432,10 @@ impl BoneDryEngine {
     ) -> Result<EvalOutput, String> {
         self.skin_refine_log.borrow_mut().clear();
         self.notes.borrow_mut().clear();
+        self.export_fit.take();
         let prog = parse_program(code)?;
-        let requested: Vec<PathBuf> = extra_out.iter().map(|p| join_base(p, base_dir)).collect();
-        self.check_writes(requested.iter().map(PathBuf::as_path))?;
+        // What export() in a script names lies next to the script; these files lie where the caller stands.
+        self.check_writes(extra_out.iter().map(PathBuf::as_path))?;
         self.store.push_undo();
 
         let result = self.eval_program_inner(&prog, strict, extra_out, base_dir);
@@ -435,6 +443,12 @@ impl BoneDryEngine {
             let _ = self.store.undo();
         }
         result
+    }
+
+    /// Drop the lint report and the telemetry of the last script: they do not belong to the figure that is back.
+    pub(crate) fn forget_reports(&mut self) {
+        self.last_lint = None;
+        self.last_telemetry = None;
     }
 
     fn eval_program_inner(
@@ -509,12 +523,20 @@ impl BoneDryEngine {
                         .as_ref()
                         .and_then(|k| self.store.current.clips.get(k))
                         .map(|c| c.as_ref());
-                    let rep = lint_rig_and_clip(
+                    let mut rep = lint_rig_and_clip(
                         rig,
                         active_clip,
                         &lint_cfg,
                         self.registry.lint_rules(),
                     );
+                    let mut fit = self.export_fit.take();
+                    extra_out.iter().for_each(|p| fit.merge(self.registry.check_fit(p, rig)));
+                    for issue in fit.issues {
+                        // Two files for one engine say the same.
+                        if !rep.issues.iter().any(|i| i.code == issue.code && i.message == issue.message) {
+                            rep.push(issue);
+                        }
+                    }
                     self.last_lint = Some(rep.clone());
                     Some(rep)
                 } else {
@@ -536,7 +558,7 @@ impl BoneDryEngine {
         let out_arts = if extra_out.is_empty() {
             Vec::new()
         } else {
-            self.build_export_artifacts(extra_out, base_dir)?
+            self.build_export_artifacts(extra_out, None)?
         };
         self.check_writes(
             pending_artifacts
@@ -1720,6 +1742,7 @@ impl BoneDryEngine {
                     sdls_config,
                 };
                 let clip = generate_ik_track(&m.rig, m.name.clone(), m.duration, m.fps, m.looped, &spec);
+                self.note_ik_miss(&clip.name, link.as_str()?, bonedry_motion::ik_track_miss(&clip, &spec));
                 Ok(m.with(clip))
             }
             "avoid_collisions" => {
@@ -1822,6 +1845,7 @@ impl BoneDryEngine {
                         lint: Some(&lint_rep),
                         requested_path: full,
                     };
+                    self.export_fit.borrow_mut().merge(self.registry.check_fit(&ctx.requested_path, rig));
                     let arts = self.registry.export(&ctx)?;
                     pending_artifacts.extend(arts);
                 }
@@ -1981,15 +2005,30 @@ fn hold_with(body: &[LinkTrack], holds: &[usize], link: Option<LinkId>, frames: 
 
 /// Simulate the garments and hair of a clip, and of the clips packed in it, that have no movement yet.
 pub(crate) fn hang_cloth(rig: &RigGraph, clip: &mut Clip) {
-    let cfg = clip.cloth_sim.clone().unwrap_or_default();
+    let winds = clip.winds();
+    // The figure with only the garments and hair on these links; None when that is all of them.
+    let part = |links: &std::ops::Range<usize>| {
+        (winds.len() > 1).then(|| {
+            let mut part = rig.clone();
+            part.cloths.retain(|c| links.contains(&c.pins.first().map_or(0, |p| p.link.0)));
+            part.grooms.retain(|g| links.contains(&g.attach_link.0));
+            part
+        })
+    };
     if clip.cloth_tracks.len() < rig.cloths.len() {
-        simulate_cloth_3d(rig, clip, &cfg);
+        let mut tracks = Vec::new();
+        for (links, cfg) in &winds {
+            clip.cloth_tracks.clear();
+            simulate_cloth_3d(part(links).as_ref().unwrap_or(rig), clip, cfg);
+            tracks.append(&mut clip.cloth_tracks);
+        }
+        clip.cloth_tracks = tracks;
         for (track, cloth) in clip.cloth_tracks.iter_mut().zip(&rig.cloths) {
             hold_with(&clip.link_tracks, &clip.holds, cloth.pins.first().map(|p| p.link), &mut track.frames);
         }
     }
     if clip.groom_tracks.len() < rig.grooms.len() {
-        clip.groom_tracks = simulate_grooms_3d(rig, clip, &cfg);
+        clip.groom_tracks = winds.iter().flat_map(|(links, cfg)| simulate_grooms_3d(part(links).as_ref().unwrap_or(rig), clip, cfg)).collect();
         for (track, hair) in clip.groom_tracks.iter_mut().zip(&rig.grooms) {
             hold_with(&clip.link_tracks, &clip.holds, Some(hair.attach_link), &mut track.frames);
         }
@@ -2288,7 +2327,7 @@ fn slice_clip_head(clip: &Clip, duration: f64, fps: f64) -> Clip {
     let dur = duration.clamp(0.05, clip.duration.max(0.05));
     let fps = fps.max(clip.fps).max(10.0);
     let mut out = Clip::new(format!("{}_head", clip.name), dur, fps, false);
-    out.cloth_sim = clip.cloth_sim.clone();
+    out.blow_as(&[clip]);
     out.motors = clip.motors.clone();
     let n = out.num_frames();
     let mut tracks = Vec::with_capacity(clip.link_tracks.len());

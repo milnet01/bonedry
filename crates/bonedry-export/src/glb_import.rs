@@ -1,5 +1,6 @@
 use crate::coords::{gltf_to_z_up_quat, gltf_to_z_up_vec3};
 use bonedry_core::{
+    frame_at,
     clean_name, Clip, JointKind, Link, LinkId, LinkTrack, MassProperties, MaterialPbr, Mat3, Quat, RigGraph,
     SkinBinding, Transform, TriMesh, Vec3,
 };
@@ -216,6 +217,10 @@ fn parse_node_local_tf(node: &Value) -> Transform {
     Transform { pos, rot, scale }
 }
 
+/// The most vertices and indices one file may ask for over all its meshes: about 1 GB. Meshes may share their data in the
+/// file, but each part gets a copy.
+const MAX_MESH_DATA: usize = 30_000_000;
+
 /// Pure-Rust glTF 2.0 `.glb` importer for multi-part `forma` assemblies.
 /// Converts glTF RH Y-up -> BoneDry canonical RH Z-up meters.
 pub fn import_glb_bytes(bytes: &[u8]) -> Result<Vec<ImportedPart>, String> {
@@ -257,6 +262,11 @@ pub fn import_glb_bytes(bytes: &[u8]) -> Result<Vec<ImportedPart>, String> {
 
     // Determine root nodes from active scene or unparented nodes
     let mut root_indices: Vec<usize> = Vec::new();
+    let mut mesh_data = 0;
+    let mut within = |count: usize| {
+        mesh_data += count;
+        if mesh_data > MAX_MESH_DATA { Err(format!("its meshes need over {MAX_MESH_DATA} vertices and indices, the limit")) } else { Ok(()) }
+    };
     if let Some(scenes) = json["scenes"].as_array() {
         let s_idx = json["scene"].as_u64().unwrap_or(0) as usize;
         if let Some(scene) = scenes.get(s_idx) {
@@ -286,6 +296,9 @@ pub fn import_glb_bytes(bytes: &[u8]) -> Result<Vec<ImportedPart>, String> {
             if !hp {
                 root_indices.push(i);
             }
+        }
+        if root_indices.is_empty() && !nodes.is_empty() {
+            return Err("GLB nodes hold each other in a ring; glTF nodes must form a tree".into());
         }
     }
 
@@ -327,6 +340,7 @@ pub fn import_glb_bytes(bytes: &[u8]) -> Result<Vec<ImportedPart>, String> {
                             as usize;
                         let (slice, count, comp_type, stride) =
                             accessor_slice(&json, bin_bytes, pos_acc)?;
+                        within(count)?;
                         if comp_type != 5126 {
                             return Err("POSITION accessor must be FLOAT (5126)".into());
                         }
@@ -344,6 +358,7 @@ pub fn import_glb_bytes(bytes: &[u8]) -> Result<Vec<ImportedPart>, String> {
                         if let Some(idx_acc) = prim["indices"].as_u64().map(|v| v as usize) {
                             let (islice, icount, icomp, _) =
                                 accessor_slice(&json, bin_bytes, idx_acc)?;
+                            within(icount)?;
                             let mut raw_idx = Vec::with_capacity(icount);
                             for i in 0..icount {
                                 let v = match icomp {
@@ -552,38 +567,13 @@ fn read_quat_f32(json: &Value, bin: &[u8], acc_idx: usize) -> Result<Vec<Quat>, 
     Ok(out)
 }
 
-fn sample_vec3(times: &[f64], vals: &[Vec3], t: f64) -> Vec3 {
-    if times.is_empty() || vals.is_empty() {
-        return Vec3::ZERO;
+/// The value a channel shows at `t`, or `none` when it has no keys.
+fn sample_keys<T: Copy>(times: &[f64], vals: &[T], t: f64, none: T, between: fn(T, T, f64) -> T) -> T {
+    match frame_at(times, vals.len(), t) {
+        None => none,
+        Some((i, a)) if a == 0.0 => vals[i],
+        Some((i, a)) => between(vals[i], vals[i + 1], a),
     }
-    if t <= times[0] || times.len() == 1 {
-        return vals[0];
-    }
-    let last = times.len().min(vals.len()) - 1;
-    if t >= times[last] {
-        return vals[last];
-    }
-    let i = times.partition_point(|&tk| tk <= t).saturating_sub(1).min(last - 1);
-    let dt = (times[i + 1] - times[i]).max(1e-9);
-    let a = ((t - times[i]) / dt).clamp(0.0, 1.0);
-    vals[i] * (1.0 - a) + vals[i + 1] * a
-}
-
-fn sample_quat(times: &[f64], vals: &[Quat], t: f64) -> Quat {
-    if times.is_empty() || vals.is_empty() {
-        return Quat::IDENTITY;
-    }
-    if t <= times[0] || times.len() == 1 {
-        return vals[0];
-    }
-    let last = times.len().min(vals.len()) - 1;
-    if t >= times[last] {
-        return vals[last];
-    }
-    let i = times.partition_point(|&tk| tk <= t).saturating_sub(1).min(last - 1);
-    let dt = (times[i + 1] - times[i]).max(1e-9);
-    let a = ((t - times[i]) / dt).clamp(0.0, 1.0);
-    vals[i].slerp(vals[i + 1], a)
 }
 
 /// The most poses, frames times nodes over every clip, one file may ask for: about 800 MB.
@@ -809,9 +799,9 @@ pub fn import_glb_animated_bytes(bytes: &[u8]) -> Result<(RigGraph, Vec<Clip>), 
                 let mut locs = rest_local_y.clone();
                 for (ni, data) in &parsed {
                     match data {
-                        ChanData::Trans(ts, vs) => locs[*ni].pos = sample_vec3(ts, vs, t),
-                        ChanData::Rot(ts, qs) => locs[*ni].rot = sample_quat(ts, qs, t),
-                        ChanData::Scale(ts, vs) => locs[*ni].scale = sample_vec3(ts, vs, t),
+                        ChanData::Trans(ts, vs) => locs[*ni].pos = sample_keys(ts, vs, t, Vec3::ZERO, Vec3::lerp),
+                        ChanData::Rot(ts, qs) => locs[*ni].rot = sample_keys(ts, qs, t, Quat::IDENTITY, Quat::slerp),
+                        ChanData::Scale(ts, vs) => locs[*ni].scale = sample_keys(ts, vs, t, Vec3::ZERO, Vec3::lerp),
                     }
                 }
                 let world_y = eval_world_y(&locs);

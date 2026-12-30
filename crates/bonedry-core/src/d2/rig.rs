@@ -178,6 +178,13 @@ impl Joint2D {
             let apart = child.transform_point(self.anchor_child) - parent.transform_point(self.anchor_parent);
             return apart.dot(self.axis_world(rig, parent));
         }
+        let held = &rig.links[self.child.0];
+        if !held.inherit_rotation {
+            // Such a bone keeps its own direction, whichever way its parent turns.
+            let side = self.side(rig, parent);
+            let rest = if side < 0.0 { held.rest_world.mirrored() } else { held.rest_world };
+            return side * (child.rot.angle() - rest.rot.angle());
+        }
         self.side(rig, parent) * (child.rot.angle() - parent.rot.angle()) - self.rest_rel_angle
     }
 }
@@ -541,7 +548,11 @@ impl Rig2D {
             other => other,
         };
 
-        let is_loop_closure = self.joints.iter().any(|j| j.child == child) || child == self.root;
+        // Joints that hold one another in a ring have no first one: whoever follows them upwards never arrives.
+        let above = |l: &LinkId| self.joints.iter().find(|j| j.child == *l && !j.is_loop_closure).map(|j| j.parent);
+        let holds_some = self.joints.iter().any(|j| j.parent == child);
+        let closes_ring = parent == child || holds_some && std::iter::successors(Some(parent), above).any(|l| l == child);
+        let is_loop_closure = closes_ring || child == self.root || self.joints.iter().any(|j| j.child == child);
         let id = JointId(self.joints.len());
         self.joints.push(Joint2D {
             id,
@@ -576,6 +587,21 @@ impl Rig2D {
         }
         let pair = if a.0 <= b.0 { (a, b) } else { (b, a) };
         self.contact_excludes.contains(&pair)
+    }
+
+    /// Which links never move: each static one, and all that fixed joints hang from it.
+    #[must_use]
+    pub fn held_still(&self) -> Vec<bool> {
+        let mut still: Vec<bool> = self.links.iter().map(|l| l.is_static).collect();
+        let mut waiting: Vec<LinkId> = self.links.iter().filter(|l| l.is_static).map(|l| l.id).collect();
+        while let Some(id) = waiting.pop() {
+            for j in self.joints.iter().filter(|j| j.parent == id && matches!(j.kind, JointKind2D::Fixed)) {
+                if !std::mem::replace(&mut still[j.child.0], true) {
+                    waiting.push(j.child);
+                }
+            }
+        }
+        still
     }
 
     #[must_use]

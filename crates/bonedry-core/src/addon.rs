@@ -5,6 +5,11 @@ use crate::rig::{LinkId, RigGraph};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
+/// `text` as it stands in an attribute or between the tags of an XML file.
+pub fn xml_escape(text: &str) -> String {
+    text.replace('&', "&amp;").replace('"', "&quot;").replace('<', "&lt;").replace('>', "&gt;")
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum LintSeverity {
@@ -119,6 +124,11 @@ pub trait ExporterAddon: Send + Sync {
     /// File suffixes handled by this exporter for 3D rigs (e.g., `[".mjcf", ".xml"]` or `[".ue.glb"]`).
     fn extensions(&self) -> &[&str];
     fn export(&self, ctx: &ExportContext<'_>) -> Result<Vec<ExportArtifact>, String>;
+
+    /// What the engine this exporter writes for asks of a rig; checked with every export.
+    fn profile(&self) -> Option<&dyn RigProfileAddon> {
+        None
+    }
 
     /// File suffixes handled by this exporter for 2D rigs (e.g., `[".spine.json"]`, `[".godot2d.tscn"]`).
     fn extensions_2d(&self) -> &[&str] {

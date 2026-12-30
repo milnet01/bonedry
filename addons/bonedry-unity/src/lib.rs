@@ -1,4 +1,4 @@
-use bonedry_bind::{bake_twist_bones, TwistBakeSpec};
+use bonedry_bind::{for_game_engine, humanoid_bones};
 use bonedry_core::{
     AddonManifest, BoneDryAddon, Clip, Clip2D, ExportArtifact, ExportContext, ExportContext2D,
     ExporterAddon, JointKind2D, LinkId, LintIssue, LintReport, LintSeverity, Mesh2D, Rig2D, RigGraph,
@@ -53,31 +53,7 @@ pub fn build_unity_avatar_descriptor(
     clip: Option<&Clip>,
     baked_twists: Vec<String>,
 ) -> UnityAvatarDescriptor {
-    let mut map = BTreeMap::new();
-    let pairs: &[(&str, &[&str])] = &[
-        ("Hips", &["pelvis", "hips"]),
-        ("Spine", &["spine", "spine_01"]),
-        ("Chest", &["chest", "spine_03"]),
-        ("Head", &["head"]),
-        ("LeftUpperLeg", &["thigh_L", "thigh_l"]),
-        ("LeftLowerLeg", &["shin_L", "calf_l"]),
-        ("LeftFoot", &["foot_L", "foot_l"]),
-        ("RightUpperLeg", &["thigh_R", "thigh_r"]),
-        ("RightLowerLeg", &["shin_R", "calf_r"]),
-        ("RightFoot", &["foot_R", "foot_r"]),
-        ("LeftUpperArm", &["upper_arm_L", "upperarm_l"]),
-        ("LeftLowerArm", &["forearm_L", "lowerarm_l"]),
-        ("RightUpperArm", &["upper_arm_R", "upperarm_r"]),
-        ("RightLowerArm", &["forearm_R", "lowerarm_r"]),
-    ];
-    for &(unity_bone, cands) in pairs {
-        for &c in cands {
-            if let Some(l) = rig.link_by_name(c) {
-                map.insert(unity_bone.to_string(), l.name.clone());
-                break;
-            }
-        }
-    }
+    let map: BTreeMap<_, _> = humanoid_bones(rig).into_iter().map(|(bone, _, link)| (bone.to_string(), link.name.clone())).collect();
 
     let avatar_type = if map.len() >= 10 { "Humanoid" } else { "Generic" }.into();
     UnityAvatarDescriptor {
@@ -145,26 +121,12 @@ impl ExporterAddon for UnityGlbExporter {
         &[".unity.glb"]
     }
 
-    fn export(&self, ctx: &ExportContext<'_>) -> Result<Vec<ExportArtifact>, String> {
-        let mut u_rig = ctx.rig.clone();
-        let mut u_clip = ctx.clip.cloned();
-        let mut baked = Vec::new();
+    fn profile(&self) -> Option<&dyn RigProfileAddon> {
+        Some(&UnityRigProfile)
+    }
 
-        if !u_rig.skinned_meshes.is_empty() {
-            for tname in ["forearm_L", "forearm_R", "upper_arm_L", "upper_arm_R"] {
-                if let Some(lid) = u_rig.link_id(tname) {
-                    if let Ok(ids) = bake_twist_bones(
-                        &mut u_rig,
-                        u_clip.as_mut(),
-                        &TwistBakeSpec { limb_link: lid, count: 2 },
-                    ) {
-                        for id in ids {
-                            baked.push(u_rig.links[id.0].name.clone());
-                        }
-                    }
-                }
-            }
-        }
+    fn export(&self, ctx: &ExportContext<'_>) -> Result<Vec<ExportArtifact>, String> {
+        let (u_rig, u_clip, baked) = for_game_engine(ctx.rig, ctx.clip)?;
 
         // Standard glTFFast / Unity glTF importer ingests RH Y-up .glb and applies LH conversion cleanly.
         let glb_bytes = export_glb_bytes(&u_rig, u_clip.as_ref())?;

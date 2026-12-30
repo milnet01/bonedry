@@ -273,3 +273,27 @@ fn a_hand_on_a_figure_without_feet_is_no_paw() {
     let codes: Vec<String> = lint_rig_and_clip_2d(&rig, Some(&clip), &cfg, &[]).issues.into_iter().map(|i| i.code).collect();
     assert_eq!(codes, [""; 0]);
 }
+
+/// A part drawn out to twice its size is checked at that size (BONEDRY-0114).
+#[test]
+fn a_stretched_part_is_checked_as_it_is_drawn() {
+    let at = |x: f64, width: f64| Transform { scale: Vec3::new(width, 1.0, 1.0), ..Transform::from_pos(Vec3::new(x, 0.0, 0.0)) };
+    let rig = pair(TriMesh::make_box("a", 1.0, 1.0, 1.0), TriMesh::make_box("b", 0.2, 0.2, 0.2), at(0.7, 1.0).pos);
+    let run = |poses: &[Transform]| {
+        let mut clip = moves(poses);
+        clip.link_tracks[0].scales = poses.iter().map(|p| p.scale).collect();
+        check_swept_collisions(&rig, &clip, 1e-4)
+    };
+    // Half the width of each reaches 0.6 at rest and 0.75 stretched.
+    assert!(run(&[at(0.7, 1.0), at(0.7, 1.0)]).is_clean());
+    assert_eq!(run(&[at(0.7, 1.0), at(0.7, 2.5)]).collisions.len(), 1);
+    assert!(run(&[at(0.9, 2.5), at(0.9, 2.5)]).is_clean(), "wide, but still clear");
+    assert!(run(&[at(0.65, 0.5), at(0.6, 0.5)]).is_clean(), "drawn in, it fits where it would not at rest");
+    // A part that stands away from the middle of its link moves in as it is drawn in.
+    let far = TriMesh::make_box("b", 0.2, 1.0, 1.0).transformed(&Transform::from_pos(Vec3::new(1.0, 0.0, 0.0)));
+    let rig = pair(TriMesh::make_box("a", 0.2, 0.2, 0.2), far, Vec3::new(-0.5, 0.0, 0.0));
+    let poses = [at(-0.5, 1.0), at(-0.5, 0.5)];
+    let mut clip = moves(&poses);
+    clip.link_tracks[0].scales = poses.iter().map(|p| p.scale).collect();
+    assert_eq!(check_swept_collisions(&rig, &clip, 1e-4).collisions.len(), 1);
+}

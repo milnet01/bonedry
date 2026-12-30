@@ -185,3 +185,23 @@ fn a_wind_without_gusts_bends_and_holds_still() {
         assert_eq!(clip.link_tracks.iter().all(|t| t.rotations.iter().all(|q| q.dot(t.rotations[0]).abs() > 1.0 - 1e-12)), calm, "{gusts} gusts a second");
     }
 }
+
+#[test]
+fn every_clip_of_a_pack_is_mirrored() {
+    let (solid, flat) = (biped(), build_biped_2d("hero", "side"));
+    let mut pack = generate_swing_attack_3d(&solid, "a", 0.6, 30.0, "right", 30.0, 0.24);
+    let second = generate_swing_attack_3d(&solid, "b", 0.6, 30.0, "left", 60.0, 0.24);
+    pack.packed_clips.push(second.clone());
+    let (got, want) = (mirror_clip_3d(&solid, &pack, "m"), mirror_clip_3d(&solid, &second, "b"));
+    assert_eq!((got.packed_clips.len(), &*got.packed_clips[0].name), (1, "b"));
+    for (a, b) in got.packed_clips[0].link_tracks.iter().zip(&want.link_tracks) {
+        assert!(a.positions.iter().zip(&b.positions).all(|(p, q)| p.distance(*q) < 1e-9), "3D: {}", a.link_name);
+    }
+    let mut pack = generate_swing_attack_2d(&flat, "a", 0.6, 30.0, "right", 30.0, 0.24);
+    let second = generate_swing_attack_2d(&flat, "b", 0.6, 30.0, "left", 60.0, 0.24);
+    pack.packed_clips.push(second.clone());
+    let (got, want) = (mirror_clip_2d(&flat, &pack, "m"), mirror_clip_2d(&flat, &second, "b"));
+    for (a, b) in got.packed_clips[0].link_tracks.iter().zip(&want.link_tracks) {
+        assert!(a.positions.iter().zip(&b.positions).all(|(p, q)| p.distance(*q) < 1e-9), "2D: {}", a.link_name);
+    }
+}

@@ -615,3 +615,29 @@ fn the_2d_loop_seam_is_judged_by_the_clips_own_turns() {
     }
     assert_eq!(jumps(&clip).len(), 2 * dog.links.len());
 }
+
+/// A slide is measured over the same time at any frame rate (BONEDRY-0105).
+#[test]
+fn a_2d_slide_of_a_moment_is_as_fast_at_any_frame_rate() {
+    let rig = build_biped_2d("hero", "side");
+    let foot = rig.link_id("foot_L").unwrap();
+    let limit = LintConfig::default().max_foot_slide_mps;
+    for fps in [50.0, 100.0] {
+        let mut clip = bonedry_core::Clip2D::new("slip", 1.0, fps, false);
+        let slid = |t: f64| Vec2::new(1.17 * limit * (t - 0.44 + 1.0 / 30.0).clamp(0.0, 1.0 / 30.0), 0.0);
+        clip.link_tracks = rig
+            .links
+            .iter()
+            .map(|l| bonedry_core::LinkTrack2D {
+                link_id: l.id,
+                link_name: l.name.clone(),
+                positions: clip.times.iter().map(|&t| l.rest_world.pos + if l.id == foot { slid(t) } else { Vec2::ZERO }).collect(),
+                angles: vec![l.rest_world.rot.angle(); clip.times.len()],
+                scales: vec![Vec2::ONE; clip.times.len()],
+                shears: vec![Vec2::ZERO; clip.times.len()],
+            })
+            .collect();
+        let found = lint_rig_and_clip_2d(&rig, Some(&clip), &LintConfig::default(), &[]);
+        assert!(found.issues.iter().any(|i| i.code == "FOOT_SLIDE_2D"), "nothing said at {fps} fps");
+    }
+}

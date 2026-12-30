@@ -1,4 +1,5 @@
 use bonedry_core::{
+    xml_escape,
     EqualityConstraint, ExportArtifact, ExportContext, ExporterAddon, JointId, JointKind, LinkId, Quat,
     RigGraph, Transform, TriMesh, Vec3,
 };
@@ -22,13 +23,6 @@ pub struct UrdfLossReport {
     pub lossless: bool,
     pub dropped_features: Vec<LossEntry>,
     pub approximated_features: Vec<LossEntry>,
-}
-
-fn xml_escape(s: &str) -> String {
-    s.replace('&', "&amp;")
-        .replace('"', "&quot;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
 }
 
 fn quat_to_rpy(q: Quat) -> (f64, f64, f64) {

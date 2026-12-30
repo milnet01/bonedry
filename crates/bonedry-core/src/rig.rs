@@ -485,8 +485,11 @@ impl RigGraph {
             }
         };
 
-        // Detect if `child` already has a parent in the tree => mark as loop closure.
-        let is_loop_closure = self.joints.iter().any(|j| j.child == child) || child == self.root;
+        // Joints that hold one another in a ring have no first one: whoever follows them upwards never arrives.
+        let above = |l: &LinkId| self.joints.iter().find(|j| j.child == *l && !j.is_loop_closure).map(|j| j.parent);
+        let holds_some = self.joints.iter().any(|j| j.parent == child);
+        let closes_ring = parent == child || holds_some && std::iter::successors(Some(parent), above).any(|l| l == child);
+        let is_loop_closure = closes_ring || child == self.root || self.joints.iter().any(|j| j.child == child);
 
         let id = JointId(self.joints.len());
         self.joints.push(Joint {
@@ -659,6 +662,21 @@ impl RigGraph {
             p.tip_local *= factor;
             p.offhand_grip_local.iter_mut().for_each(|g| *g *= factor);
         }
+    }
+
+    /// Which links never move: each static one, and all that fixed joints hang from it.
+    #[must_use]
+    pub fn held_still(&self) -> Vec<bool> {
+        let mut still: Vec<bool> = self.links.iter().map(|l| l.is_static).collect();
+        let mut waiting: Vec<LinkId> = self.links.iter().filter(|l| l.is_static).map(|l| l.id).collect();
+        while let Some(id) = waiting.pop() {
+            for j in self.joints.iter().filter(|j| j.parent == id && matches!(j.kind, JointKind::Fixed)) {
+                if !std::mem::replace(&mut still[j.child.0], true) {
+                    waiting.push(j.child);
+                }
+            }
+        }
+        still
     }
 
     pub fn total_mass(&self) -> f64 {

@@ -1,4 +1,7 @@
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { createBoneDryWasm, evalPipe } from "../lib/runtime.mjs";
 
 const { result, artifacts } = await evalPipe(
@@ -37,6 +40,18 @@ assert.ok(spec2d.resp.text.includes("load_svg"));
 const gbnf = rt.callJson({ cmd: "spec_gbnf" });
 assert.equal(gbnf.resp.ok, true);
 assert.ok(gbnf.resp.text.includes("op_name"));
+
+// A file handed over wins from one of the same name on disk.
+const disk = fs.mkdtempSync(path.join(os.tmpdir(), "bonedry-npm-files-"));
+const home = process.cwd();
+process.chdir(disk);
+fs.writeFileSync("art.svg", '<svg viewBox="0 0 9 9"><rect id="a" width="9" height="9"/><rect id="b" width="4" height="4"/></svg>');
+const given = await evalPipe('r = load_svg("art.svg") | rig_from_parts()', {
+  files: { "art.svg": new TextEncoder().encode('<svg viewBox="0 0 9 9"><rect id="a" width="9" height="9"/></svg>') },
+});
+process.chdir(home);
+fs.rmSync(disk, { recursive: true });
+assert.equal(given.result.links, 1);
 
 // Verify 2D rigging, walk cycle, SVG, Spine 4.2, and Godot 4 2D parity in WASM
 const res2d = await evalPipe(

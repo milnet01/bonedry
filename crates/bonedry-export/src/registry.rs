@@ -5,9 +5,10 @@ use crate::d2::{
 use crate::glb_export::GlbExporter;
 use bonedry_core::{
     AddonManifest, BoneDryAddon, ExportArtifact, ExportContext, ExportContext2D, ExporterAddon,
-    LintRuleAddon, RigProfileAddon,
+    LintReport, LintRuleAddon, RigGraph, RigProfileAddon,
 };
 use bonedry_render::{render_contact_sheet_png, ContactSheetConfig};
+use std::path::Path;
 
 struct PngContactSheetExporter;
 
@@ -101,11 +102,22 @@ impl AddonRegistry {
 
     /// Dispatch export by longest matching file suffix (so `.ue.glb` wins over `.glb`).
     pub fn export(&self, ctx: &ExportContext<'_>) -> Result<Vec<ExportArtifact>, String> {
-        let lower = ctx
-            .requested_path
-            .to_string_lossy()
-            .to_ascii_lowercase();
+        let exporter = self.exporter_for(&ctx.requested_path).ok_or_else(|| {
+            format!(
+                "no registered core or addon exporter matches '{}'",
+                ctx.requested_path.display()
+            )
+        })?;
+        exporter.export(ctx)
+    }
 
+    /// What the engine that `path` is written for has to say about the rig.
+    pub fn check_fit(&self, path: &Path, rig: &RigGraph) -> LintReport {
+        self.exporter_for(path).and_then(|e| e.profile()).map(|p| p.validate(rig)).unwrap_or_default()
+    }
+
+    fn exporter_for(&self, path: &Path) -> Option<&dyn ExporterAddon> {
+        let lower = path.to_string_lossy().to_ascii_lowercase();
         let mut best: Option<(&dyn ExporterAddon, usize)> = None;
         for exp in &self.exporters {
             for ext in exp.extensions() {
@@ -117,14 +129,7 @@ impl AddonRegistry {
                 }
             }
         }
-
-        let (exporter, _) = best.ok_or_else(|| {
-            format!(
-                "no registered core or addon exporter matches '{}'",
-                ctx.requested_path.display()
-            )
-        })?;
-        exporter.export(ctx)
+        best.map(|(exporter, _)| exporter)
     }
 
     /// Dispatch 2D export by longest matching 2D file suffix (so `.spritesheet.png` wins over `.png`,

@@ -1,11 +1,12 @@
 //! 2D Gamedev Action, Combat, Pose-Mirroring, Upper-Body Layering & Root-Motion Generators.
 
 use crate::d2::locomotion::{generate_step_cycle_2d, Gait2D, WalkCycle2DConfig};
-use crate::d2::procedural::{init_link_tracks_2d, push_frame_poses_2d};
-use crate::gamedev::{layer_events, other_side, RUN_STANCE};
+use crate::d2::procedural::{init_link_tracks_2d, push_frame_poses_2d, Keyframe2DSpec};
+use crate::pose::pose_figure_2d;
+use crate::gamedev::{grips_right, layer_events, other_side, RUN_STANCE};
 use bonedry_core::d2::angle_diff;
 use bonedry_core::{
-    AnimEvent, Clip2D, HitboxKind, HitboxWindow2D, Joint2D, LinkId, Rig2D, RootMotionMode, Rot2,
+    AnimEvent, Clip2D, HitboxKind, HitboxWindow2D, Joint2D, LinkId, Rig2D, RootMotionMode,
     SmearArc2D, Transform2D, Vec2,
 };
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -14,57 +15,6 @@ use std::f64::consts::PI;
 fn smoothstep5(s: f64) -> f64 {
     let x = s.clamp(0.0, 1.0);
     x * x * x * (10.0 - 15.0 * x + 6.0 * x * x)
-}
-
-fn eval_tree_world_2d(rig: &Rig2D, local_deltas: &HashMap<LinkId, (Vec2, f64)>) -> Vec<Transform2D> {
-    let (tree_joints, _) = rig.partition_spanning_tree();
-    let mut parent_of: HashMap<LinkId, LinkId> = HashMap::new();
-    let mut children_of: HashMap<LinkId, Vec<LinkId>> = HashMap::new();
-    for jid in tree_joints {
-        let j = &rig.joints[jid.0];
-        parent_of.insert(j.child, j.parent);
-        children_of.entry(j.parent).or_default().push(j.child);
-    }
-
-    let mut poses: Vec<Transform2D> = rig.links.iter().map(|l| l.rest_world).collect();
-    let mut q = VecDeque::new();
-    let mut vis = vec![false; rig.links.len()];
-    if !rig.links.is_empty() {
-        q.push_back(rig.root);
-        vis[rig.root.0] = true;
-    }
-    while let Some(lid) = q.pop_front() {
-        let rest_w = rig.links[lid.0].rest_world;
-        let (dp, da) = local_deltas.get(&lid).copied().unwrap_or((Vec2::ZERO, 0.0));
-        let cur_w = if let Some(&pid) = parent_of.get(&lid) {
-            let parent_rest = rig.links[pid.0].rest_world;
-            let rest_local = parent_rest.local_of(&rest_w);
-            let mod_local = Transform2D {
-                pos: rest_local.pos + dp,
-                rot: rest_local.rot.mul(Rot2::from_angle(da)).normalize(),
-                scale: rest_local.scale,
-                shear: rest_local.shear,
-            };
-            poses[pid.0].compose(&mod_local)
-        } else {
-            Transform2D {
-                pos: rest_w.pos + dp,
-                rot: rest_w.rot.mul(Rot2::from_angle(da)).normalize(),
-                scale: rest_w.scale,
-                shear: rest_w.shear,
-            }
-        };
-        poses[lid.0] = cur_w;
-        if let Some(ch) = children_of.get(&lid) {
-            for &c in ch {
-                if !vis[c.0] {
-                    vis[c.0] = true;
-                    q.push_back(c);
-                }
-            }
-        }
-    }
-    poses
 }
 
 /// Generate a seamless looping 2D breathing idle animation.
@@ -105,7 +55,7 @@ pub fn generate_idle_breathe_2d(
         if let Some(ar) = arm_r {
             d.insert(ar, (Vec2::ZERO, 0.07 * amp * breath));
         }
-        let poses = eval_tree_world_2d(rig, &d);
+        let poses = pose_figure_2d(rig, &d);
         push_frame_poses_2d(&mut tracks, &poses);
     }
 
@@ -212,7 +162,7 @@ pub fn generate_swing_attack_2d(
         if let Some(oa) = off_uarm {
             d.insert(oa, (Vec2::ZERO, -0.55 * swing));
         }
-        let poses = eval_tree_world_2d(rig, &d);
+        let poses = pose_figure_2d(rig, &d);
         push_frame_poses_2d(&mut tracks, &poses);
     }
 
@@ -321,7 +271,7 @@ pub fn generate_hit_react_2d(
         if let Some(ar) = arm_r {
             d.insert(ar, (Vec2::ZERO, sgn * 0.50 * mag));
         }
-        let poses = eval_tree_world_2d(rig, &d);
+        let poses = pose_figure_2d(rig, &d);
         push_frame_poses_2d(&mut tracks, &poses);
     }
 
@@ -350,6 +300,7 @@ pub fn generate_hit_react_2d(
 pub fn mirror_clip_2d(rig: &Rig2D, clip: &Clip2D, name: impl Into<String>) -> Clip2D {
     let mut out = clip.clone();
     out.name = name.into();
+    out.packed_clips = clip.packed_clips.iter().map(|c| mirror_clip_2d(rig, c, c.name.as_str())).collect();
     let src_by_id: HashMap<LinkId, usize> = clip
         .link_tracks
         .iter()
@@ -373,7 +324,7 @@ pub fn mirror_clip_2d(rig: &Rig2D, clip: &Clip2D, name: impl Into<String>) -> Cl
         ev.name = other_side(&ev.name);
     }
     out.declared_speed_mps = clip.declared_speed_mps.map(|v| -v);
-    if let Some(sim) = &mut out.cloth_sim {
+    for sim in out.cloth_sim.iter_mut().chain(out.figures.iter_mut().filter_map(|f| f.cloth_sim.as_mut())) {
         (sim.wind.x, sim.gravity.x) = (-sim.wind.x, -sim.gravity.x);
     }
     let twin = |l: LinkId| rig.links.get(l.0).and_then(|link| rig.link_id(&other_side(&link.name))).unwrap_or(l);
@@ -412,6 +363,30 @@ pub fn mirror_clip_2d(rig: &Rig2D, clip: &Clip2D, name: impl Into<String>) -> Cl
     }
     // Garments hang from the new poses; the engine simulates them again.
     out.cloth_tracks.clear();
+    out
+}
+
+/// Keyframes laid on a clip, as [`mirror_clip_2d`] moves what they set.
+#[must_use]
+pub fn mirror_keyframes_2d(rig: &Rig2D, keys: &[Keyframe2DSpec]) -> Vec<Keyframe2DSpec> {
+    let mirrored = |k: &Keyframe2DSpec| Keyframe2DSpec {
+        link: rig.link_id(&other_side(&rig.links[k.link.0].name)).unwrap_or(k.link),
+        pos: k.pos.map(|p| Vec2::new(-p.x, p.y)),
+        angle: k.angle.map(|a| PI - a),
+        scale: k.scale.map(|s| Vec2::new(s.x, -s.y)),
+        shear: k.shear.map(|s| -s),
+        ..k.clone()
+    };
+    keys.iter().map(mirrored).collect()
+}
+
+/// `rig` with its sockets, and what it holds in them, on the other side: a clip from [`mirror_clip_2d`] moves them as
+/// the clip itself moves those of `rig`. The clip turns the bones over, so each place on a bone stays.
+#[must_use]
+pub fn mirror_gear_2d(rig: &Rig2D) -> Rig2D {
+    let mut out = rig.clone();
+    let twin = |l: LinkId| rig.link_id(&other_side(&rig.links[l.0].name)).unwrap_or(l);
+    out.sockets.iter_mut().map(|s| &mut s.parent).chain(out.equipped_props.iter_mut().map(|p| &mut p.parent)).for_each(|l| *l = twin(*l));
     out
 }
 
@@ -576,10 +551,10 @@ pub fn apply_look_at_2d(rig: &Rig2D, clip: &mut Clip2D, target_world: Vec2, weig
         if to_t.length_sq() < 1e-6 {
             continue;
         }
-        // Head bone points +Y at rest (angle = +PI/2); facing right (+X) corresponds to angle = PI/2
-        let aim_ang = to_t.y.atan2(to_t.x);
-        let delta = aim_ang.clamp(-0.75, 0.75) * w;
-        clip.link_tracks[hi].angles[fi] += delta;
+        // Head bone points +Y at rest (angle = +PI/2) and faces right (+X), or left once a mirror has turned it over.
+        let side = if clip.link_tracks[hi].scales[fi].y < 0.0 { -1.0 } else { 1.0 };
+        let aim_ang = to_t.y.atan2(side * to_t.x);
+        clip.link_tracks[hi].angles[fi] += side * aim_ang.clamp(-0.75, 0.75) * w;
     }
 }
 
@@ -598,7 +573,7 @@ pub fn apply_two_hand_grip_2d(
     let Some(prop) = prop else { return };
     let Some(grip_local) = prop.offhand_grip_local else { return };
 
-    let is_right = offhand_arm.eq_ignore_ascii_case("right") || offhand_arm.eq_ignore_ascii_case("r");
+    let is_right = grips_right(offhand_arm, &rig.links[prop.parent.0].name);
     let Some(ua_id) = rig.link_id(if is_right { "upper_arm_R" } else { "upper_arm_L" }) else {
         return;
     };
@@ -614,10 +589,12 @@ pub fn apply_two_hand_grip_2d(
     let prop_tf = Transform2D::from_pos_angle(prop.local_offset, prop.local_angle);
     let n = clip.num_frames();
     for fi in 0..n {
-        let wp_tf = Transform2D::from_pos_angle(
-            clip.link_tracks[wp_ti].positions[fi],
-            clip.link_tracks[wp_ti].angles[fi],
-        );
+        let holder = &clip.link_tracks[wp_ti];
+        let wp_tf = Transform2D {
+            scale: holder.scales[fi],
+            shear: holder.shears[fi],
+            ..Transform2D::from_pos_angle(holder.positions[fi], holder.angles[fi])
+        };
         let target = wp_tf.compose(&prop_tf).transform_point(grip_local);
         let shoulder = clip.link_tracks[ua_ti].positions[fi];
         let d_vec = target - shoulder;
@@ -625,7 +602,8 @@ pub fn apply_two_hand_grip_2d(
         let base_ang = d_vec.y.atan2(d_vec.x);
         let cos_a = ((l1 * l1 + dist * dist - l2 * l2) / (2.0 * l1 * dist)).clamp(-1.0, 1.0);
         let a = cos_a.acos();
-        let u_ang = base_ang - a; // natural downward elbow bend in side-view
+        // The elbow bends down in side view, on a figure that a mirror has turned over too.
+        let u_ang = if clip.link_tracks[ua_ti].scales[fi].y < 0.0 { base_ang + a } else { base_ang - a };
         let elbow = shoulder + Vec2::from_angle(u_ang) * l1;
         let f_ang = (target - elbow).y.atan2((target - elbow).x);
         clip.link_tracks[ua_ti].angles[fi] = u_ang;

@@ -130,3 +130,114 @@ fn hit_windows_that_touch_or_overlap_all_count() {
         assert!(keys.contains(&format!("PackedFloat32Array(0.0000, {times})")) && keys.contains(&format!("[false, {on}]")), "{keys}");
     }
 }
+
+/// Every engine gets the twist bones of both halves of the arm, and knows an arm by Unreal's names too (BONEDRY-0094).
+#[test]
+fn every_engine_gets_twist_bones_in_the_whole_arm() {
+    let script = "k = biped_rig(\"knight\", res=12)";
+    for out in ["k.godot.glb", "k.unity.glb", "k.ue.glb"] {
+        let made = files(script, out);
+        let glb = String::from_utf8_lossy(&made.iter().find(|f| f.0 == out).unwrap().1).into_owned();
+        for limb in ["forearm_L", "forearm_R", "upper_arm_L", "upper_arm_R"] {
+            assert!(glb.contains(&format!("\"{limb}_twist_1\"")), "{out} has no twist bones in {limb}");
+        }
+    }
+    let mut engine = BoneDryEngine::new_in_memory();
+    engine.eval_script(script, false, &[], None).unwrap();
+    let mut rig = bonedry_core::RigGraph::clone(engine.store.current.rig.as_deref().unwrap());
+    for (ours, unreal) in [("upper_arm_L", "upperarm_l"), ("forearm_L", "lowerarm_l")] {
+        rig.links.iter_mut().find(|l| l.name == ours).unwrap().name = unreal.into();
+    }
+    let baked = bonedry_bind::for_game_engine(&rig, None).unwrap().2;
+    assert!(baked.contains(&"upperarm_l_twist_1".to_string()) && baked.contains(&"lowerarm_l_twist_1".to_string()), "{baked:?}");
+}
+
+/// A name may hold characters that mean something in the file it goes into (BONEDRY-0102).
+#[test]
+fn odd_names_stay_names_in_godot_and_svg() {
+    let script = r#"
+r = assembly_2d() | part_rect("base.1", size=(1, 0.1)) | part_rect("arm\", size=(0.1, 0.5), at=(0, 0.3)) | part_rect("a&b<c", size=(0.1, 0.1), at=(0.4, 0.3)) | rig_2d(root="base.1", name="bot\")
+  | joint("j", parent="base.1", child="arm\", type="revolute", at=(0, 0.05))
+c = r | animate(name="go\", duration=0.4, fps=10) | actuate("j", from=0, to=20) | hitbox("hit\", bone="arm\", from=0.1, to=0.3) | event("say\", at=0.1)
+p = pack_clips([c]) | state_machine(name="SM", entry="go\", transitions=[("go\", "go\", 0.1, "")])
+"#;
+    let scene = text(script, "b.godot2d.tscn");
+    for part in [
+        r#"[node name="base_1" type="Bone2D""#,
+        r#"[node name="arm\\" type="Bone2D" parent="Skeleton2D/base_1"]"#,
+        r#"NodePath("Skeleton2D/base_1/arm\\/hitbox_hit\\:monitoring")"#,
+        r#"[node name="bot\\" type="Node2D"]"#,
+        r#"resource_name = "go\\""#,
+        r#""go\\": SubResource("#,
+        r#""args": ["say\\"]"#,
+        r#""states/go\\/node" = "#,
+        r#""Start", "go\\", SubResource("#,
+    ] {
+        assert!(scene.contains(part), "no {part} in\n{scene}");
+    }
+    for out in ["b.svg", "b.anim.svg"] {
+        let svg = text(script, out);
+        assert!(!svg.contains("a&b<c"), "{out} has a bare & or <");
+        assert!(out == "b.svg" || svg.contains("id=\"a&amp;b&lt;c\""), "{svg}");
+    }
+    let scene = text(&FIGHTER.replace("knight", "kn\\"), "k.godot.tscn");
+    assert!(scene.contains(r#"[node name="kn\\" type="Node3D"]"#) && scene.contains(r#"NodePath("../Model/kn\\/Skeleton3D")"#), "{scene}");
+}
+
+/// A change of the drawing order plays, and the next clip does not keep it (BONEDRY-0113).
+#[test]
+fn a_2d_arm_passes_behind_the_body_and_back() {
+    let script = "r = biped_2d(\"hero\")
+a = r | animate(name=\"turn\", duration=1.0, fps=10) | walk_cycle() | draw_order(time=0.5, order=[\"upper_arm_R\", \"torso\"])
+b = r | animate(name=\"walk\", duration=1.0, fps=10) | walk_cycle()
+p = pack_clips([a, b])";
+    let scene = text(script, "h.godot2d.tscn");
+    let keys = |link: &str| -> Vec<&str> {
+        let track = format!("/{link}:z_index\")");
+        scene.match_indices(&track).map(|(i, _)| scene[i..].lines().nth(1).unwrap()).collect()
+    };
+    let numbers = |line: &str| -> Vec<i32> { line.split("\"values\": [").nth(1).unwrap().split(']').next().unwrap().split(", ").map(|n| n.parse().unwrap()).collect() };
+    let (arm, torso) = (keys("upper_arm_R"), keys("torso"));
+    assert_eq!((arm.len(), torso.len()), (2, 2), "one track in each clip\n{scene}");
+    assert!(arm[0].contains("PackedFloat32Array(0.0000, 0.5000), \"update\": 1"), "{}", arm[0]);
+    let ([a0, a1], [t0, t1]) = (<[i32; 2]>::try_from(numbers(arm[0])).unwrap(), <[i32; 2]>::try_from(numbers(torso[0])).unwrap());
+    assert!((a0, t0) == (t1, a1) && a0 != t0, "arm {a0} then {a1}, torso {t0} then {t1}");
+    assert_eq!((numbers(arm[1]), numbers(torso[1])), (vec![a0], vec![t0]), "the second clip starts from rest");
+    assert!(block(&scene, "[node name=\"torso\" type=\"Bone2D\"").contains(&format!("z_index = {t0}\n")));
+    assert!(!text("r = biped_2d(\"hero\") | animate(duration=0.5) | walk_cycle()", "h.godot2d.tscn").contains(":z_index"));
+}
+
+/// An export says what its engine will not like about the figure, and only then (BONEDRY-0106).
+#[test]
+fn an_export_is_checked_for_its_engine() {
+    let codes = |script: &str, out: &str| -> Vec<String> {
+        let mut engine = BoneDryEngine::new_in_memory();
+        engine.memory_only = true;
+        let made = engine.eval_script(script, false, &[PathBuf::from(out)], None).unwrap();
+        made.lint.map(|l| l.issues.into_iter().map(|i| i.code).collect()).unwrap_or_default()
+    };
+    let spaced = "r = assembly() | part_box(\"my box\", size=(1, 1, 1)) | rig_from_parts()";
+    assert_eq!(codes(spaced, "x.ue.glb"), ["UE5_BONE_WHITESPACE"]);
+    assert!(codes(spaced, "x.glb").is_empty(), "a plain .glb is not for Unreal");
+    let inside = format!("{spaced}\nexport(\"r\", out=[\"a.ue.glb\", \"b.ue.glb\"])");
+    assert_eq!(codes(&inside, "x.glb"), ["UE5_BONE_WHITESPACE"], "said once, for the script's own export() too");
+    assert!(codes("t = tree_rig(\"oak\", res=12)", "t.godot.glb").is_empty(), "a tree has no hips to miss");
+}
+
+/// Godot 4.8 prints an error for each mesh without them (BONEDRY-0107).
+#[test]
+fn each_mesh_has_places_on_a_texture_for_godot() {
+    for out in ["k.godot.glb", "k.glb"] {
+        let model = files(FIGHTER, out).into_iter().find(|f| f.0 == out).unwrap().1;
+        let length = u32::from_le_bytes(model[12..16].try_into().unwrap()) as usize;
+        let doc: serde_json::Value = serde_json::from_slice(&model[20..20 + length]).unwrap();
+        let count = |accessor: &serde_json::Value| &doc["accessors"][accessor.as_u64().unwrap() as usize]["count"];
+        let meshes = doc["meshes"].as_array().unwrap();
+        assert!(!meshes.is_empty());
+        for prim in meshes.iter().flat_map(|m| m["primitives"].as_array().unwrap()) {
+            let places = prim["attributes"].get("TEXCOORD_0").unwrap_or_else(|| panic!("{out}: {prim}"));
+            assert_eq!(count(places), count(&prim["attributes"]["POSITION"]), "{out}");
+        }
+        bonedry_export::import_glb_bytes(&model).unwrap();
+    }
+}

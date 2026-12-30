@@ -240,7 +240,7 @@ Sources & Presets:
   path_constraint("pc", bones=[...], pts=[(x,y),...], closed=false) | aim_constraint("ac", bone="b", target="t", mix=1.0)
 
 2D Motion, Cloth & Bridges:
-  simulate_2d(substeps=8) | actuate(...) | ik_track("link", tip=(x,y), path=[(x,y),...], bend=1, soft=0.04, solver="2bone"|"fabrik"|"sdls")
+  simulate_2d(substeps=8, impulse=(x,y)|[(x,y),...], target="link"|["a",...]) | actuate(...) | ik_track("link", tip=(x,y), path=[(x,y),...], bend=1, soft=0.04, solver="2bone"|"fabrik"|"sdls")
   walk_cycle(...) | jump_cycle(...) | wind_sway(...) | secondary_chain(...) | squash_stretch(bones=[...], amount=0.15)
   keyframe(time=0.5, link="b", at=(x,y), angle=deg, scale=(sx,sy), shear=(shx,shy)) | draw_order(time=0.5, order=[...])
   cloth_cape(...) | cloth_skirt(...) | cloth_panel(...) | cloth_hair(...) | cloth_sim(wind=(wx,wy), gust=0.5, substeps=8)

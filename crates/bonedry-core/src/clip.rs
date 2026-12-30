@@ -1,11 +1,24 @@
 use crate::cloth::{ClothSim3DConfig, ClothTrack3D, GroomTrack3D};
 use crate::gamedev::{
-    AnimEvent, ClipTag, FacialTrack, HitboxWindow3D, RootMotionMode, SmearArc3D, StateMachineSpec,
+    AnimEvent, ClipTag, FacialTrack, HitboxWindow3D, RootMotionMode, SceneFigure, SmearArc3D, StateMachineSpec,
     CLIP_TAG_NAMES,
 };
 use crate::math::{Aabb, Quat, Transform, Vec3};
 use crate::rig::{JointId, LinkId, RigGraph};
 use serde::{Deserialize, Serialize};
+
+/// The frame showing at `t` out of `count` frames shown at `times`, and how far the picture has moved on to the next
+/// one, 0 to 1. The first frame holds before its time and the last one after; no frames, no answer.
+#[must_use]
+pub fn frame_at(times: &[f64], count: usize, t: f64) -> Option<(usize, f64)> {
+    let last = times.len().min(count).checked_sub(1)?;
+    let next = times[..=last].partition_point(|&tk| tk <= t);
+    if next == 0 || next > last {
+        return Some((next.min(last), 0.0));
+    }
+    let (t0, t1) = (times[next - 1], times[next]);
+    Some((next - 1, ((t - t0) / (t1 - t0)).clamp(0.0, 1.0)))
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LinkTrack {
@@ -79,6 +92,9 @@ pub struct Clip {
     /// Optional procedural facial blink & lip-sync track (glTF morph targets).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub facial: Option<FacialTrack>,
+    /// The figures of a scene that `pair_scene()` made, in the order of their links; empty for one figure.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub figures: Vec<SceneFigure<ClothSim3DConfig>>,
     pub max_loop_residual_m: f64,
     pub peak_joint_torques: Vec<(String, f64)>,
 }
@@ -93,6 +109,7 @@ impl Clip {
         // Capped, so that a stray duration or fps cannot use up the memory.
         let num_frames = ((duration * fps).round() as usize).clamp(2, MAX_FRAMES) + 1;
         let dt = duration / ((num_frames - 1) as f64);
+        let fps = if num_frames > MAX_FRAMES { 1.0 / dt } else { fps };
         let times = (0..num_frames).map(|i| i as f64 * dt).collect();
         Self {
             name: name.into(),
@@ -120,6 +137,7 @@ impl Clip {
             packed_clips: Vec::new(),
             state_machine: None,
             facial: None,
+            figures: Vec::new(),
             max_loop_residual_m: 0.0,
             peak_joint_torques: Vec::new(),
         }
@@ -168,7 +186,7 @@ impl Clip {
                 *r = by.rot.mul(*r);
             }
         }
-        if let Some(sim) = &mut self.cloth_sim {
+        for sim in self.cloth_sim.iter_mut().chain(self.figures.iter_mut().filter_map(|f| f.cloth_sim.as_mut())) {
             (sim.wind, sim.gravity) = (by.transform_dir(sim.wind), by.transform_dir(sim.gravity));
         }
         for p in self.soft_frames_mut().flatten().flatten() {
@@ -186,6 +204,23 @@ impl Clip {
 
     pub fn num_frames(&self) -> usize {
         self.times.len()
+    }
+
+    /// Move garments and hair as the first of `clips` that says how.
+    pub fn blow_as(&mut self, clips: &[&Clip]) {
+        (self.cloth_sim, self.figures) = crate::gamedev::first_winds(clips.iter().map(|c| (&c.cloth_sim, &c.figures[..])));
+    }
+
+    /// How the garments and hair of the links in each range move.
+    #[must_use]
+    pub fn winds(&self) -> Vec<(std::ops::Range<usize>, ClothSim3DConfig)> {
+        crate::gamedev::winds(self.cloth_sim.as_ref(), &self.figures)
+    }
+
+    /// The face movement of the figure that has `link`.
+    #[must_use]
+    pub fn face_of(&self, link: LinkId) -> Option<&FacialTrack> {
+        crate::gamedev::face_of(self.facial.as_ref(), &self.figures, link)
     }
 
     /// Return this clip plus any additional clips bundled via `pack_clips([...])`.
@@ -238,41 +273,13 @@ impl Clip {
 
     pub fn sample_link_pose(&self, link_id: LinkId, t: f64) -> Option<Transform> {
         let track = self.link_tracks.iter().find(|tr| tr.link_id == link_id)?;
-        if self.times.is_empty() || track.positions.is_empty() {
-            return None;
+        let (idx, alpha) = frame_at(&self.times, track.positions.len(), t)?;
+        let pose = |i: usize| Transform { pos: track.positions[i], rot: track.rotations[i], scale: track.scales[i] };
+        if alpha == 0.0 {
+            return Some(pose(idx));
         }
-        if t <= self.times[0] || self.times.len() == 1 {
-            return Some(Transform {
-                pos: track.positions[0],
-                rot: track.rotations[0],
-                scale: track.scales[0],
-            });
-        }
-        let last = self.times.len() - 1;
-        if t >= self.times[last] {
-            return Some(Transform {
-                pos: track.positions[last],
-                rot: track.rotations[last],
-                scale: track.scales[last],
-            });
-        }
-        let idx = self
-            .times
-            .partition_point(|&tk| tk <= t)
-            .saturating_sub(1)
-            .min(last - 1);
-        let t0 = self.times[idx];
-        let t1 = self.times[idx + 1];
-        let alpha = if (t1 - t0).abs() > 1e-12 {
-            ((t - t0) / (t1 - t0)).clamp(0.0, 1.0)
-        } else {
-            0.0
-        };
-        Some(Transform {
-            pos: track.positions[idx].lerp(track.positions[idx + 1], alpha),
-            rot: track.rotations[idx].slerp(track.rotations[idx + 1], alpha),
-            scale: track.scales[idx].lerp(track.scales[idx + 1], alpha),
-        })
+        let (a, b) = (pose(idx), pose(idx + 1));
+        Some(Transform { pos: a.pos.lerp(b.pos, alpha), rot: a.rot.slerp(b.rot, alpha), scale: a.scale.lerp(b.scale, alpha) })
     }
 
     pub fn sample_all_links(&self, rig: &RigGraph, t: f64) -> Vec<Transform> {
@@ -293,35 +300,11 @@ impl Clip {
     }
 
     fn sample_points(&self, frames: &[Vec<Vec3>], t: f64) -> Option<Vec<Vec3>> {
-        if self.times.is_empty() || frames.is_empty() {
-            return None;
+        let (idx, alpha) = frame_at(&self.times, frames.len(), t)?;
+        if alpha == 0.0 {
+            return Some(frames[idx].clone());
         }
-        if t <= self.times[0] || frames.len() == 1 {
-            return Some(frames[0].clone());
-        }
-        let last = self.times.len().min(frames.len()) - 1;
-        if t >= self.times[last] {
-            return Some(frames[last].clone());
-        }
-        let idx = self
-            .times
-            .partition_point(|&tk| tk <= t)
-            .saturating_sub(1)
-            .min(last - 1);
-        let t0 = self.times[idx];
-        let t1 = self.times[idx + 1];
-        let alpha = if (t1 - t0).abs() > 1e-12 {
-            ((t - t0) / (t1 - t0)).clamp(0.0, 1.0)
-        } else {
-            0.0
-        };
-        Some(
-            frames[idx]
-                .iter()
-                .zip(frames[idx + 1].iter())
-                .map(|(&a, &b)| a.lerp(b, alpha))
-                .collect(),
-        )
+        Some(frames[idx].iter().zip(&frames[idx + 1]).map(|(&a, &b)| a.lerp(b, alpha)).collect())
     }
 
     pub fn swept_world_aabb(&self, rig: &RigGraph) -> Aabb {

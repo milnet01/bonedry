@@ -251,21 +251,8 @@ impl ColliderSet {
             });
         }
 
-        // Identify links rigidly fixed to static root so we skip static-static pairs.
-        let mut eff_static: Vec<bool> = rig.links.iter().map(|l| l.is_static).collect();
-        let mut changed = true;
-        while changed {
-            changed = false;
-            for j in &rig.joints {
-                if matches!(j.kind, JointKind::Fixed)
-                    && eff_static[j.parent.0]
-                    && !eff_static[j.child.0]
-                {
-                    eff_static[j.child.0] = true;
-                    changed = true;
-                }
-            }
-        }
+        // Two links that never move need no check against each other.
+        let eff_static = rig.held_still();
 
         let mut link_pairs = Vec::new();
         let mut hull_pairs = Vec::new();

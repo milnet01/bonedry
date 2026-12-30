@@ -514,6 +514,7 @@ fn fuzz_swept_ccd_against_dense_substep_ground_truth() {
             declared_speed_mps: None,
             declared_travel_dir: None,
             declared_facing: None,
+            figures: Vec::new(),
             times: vec![0.0, 0.1],
             link_tracks: vec![
                 LinkTrack {

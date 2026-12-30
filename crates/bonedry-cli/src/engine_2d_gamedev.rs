@@ -18,7 +18,8 @@ use bonedry_motion::{
     generate_crouch_walk_2d, generate_dodge_roll_2d, generate_hit_react_2d,
     generate_idle_breathe_2d, generate_jump_arc_2d, generate_quadruped_gait_2d,
     generate_ragdoll_death_2d, generate_run_cycle_2d, generate_strafe_pack_2d,
-    generate_swing_attack_2d, mirror_clip_2d, retarget_clip_3d_to_2d,
+    generate_swing_attack_2d, mirror_clip_2d, mirror_gear_2d, mirror_keyframes_2d, retarget_clip_3d_to_2d,
+    Keyframe2DSpec,
 };
 use bonedry_solve::ClothSim2DConfig;
 use std::borrow::Cow;
@@ -393,7 +394,12 @@ pub(crate) fn eval_gamedev_call_2d(
                 _ => clip_named_2d(env, name_at(call, 0, "clip")?, "mirror_clip")?,
             };
             let name = new_name(call, || format!("{}_mirrored", src.name))?;
-            Ok(Moving2D::of(rig.clone(), mirror_clip_2d(rig, &src, name)))
+            let of = match &done {
+                RuntimeVal::ClipBuilder2D(m) if m.clip.is_some() => Some(&done),
+                _ => env.get(name_at(call, 0, "clip")?),
+            };
+            let keys = keys_of(of).iter().map(|keys| mirror_keyframes_2d(rig, keys)).collect();
+            Ok(Moving2D::of_keyed(Box::new(mirror_gear_2d(rig)), mirror_clip_2d(rig, &src, name), keys))
         }
 
         "additive_layer" => {
@@ -471,9 +477,11 @@ pub(crate) fn eval_gamedev_call_2d(
         }
 
         "pack_clips" => {
+            let mut keys = Vec::new();
             let mut pack = match engine.finalize_val(input) {
                 RuntimeVal::ClipBuilder2D(mut m) => {
                     m.lay();
+                    keys = m.all_keys();
                     m.clip.take().map(|c| (m.rig, *c))
                 }
                 _ => None,
@@ -481,8 +489,11 @@ pub(crate) fn eval_gamedev_call_2d(
             for name in names_of(Some(need_at(call, 0, "clips=[idle, walk, run]")?))? {
                 let (rig, c) = clip_named_2d(env, name, "pack_clips")?;
                 let mut c = c.into_owned();
+                keys.extend(keys_of(env.get(name)));
                 match &mut pack {
-                    Some((_, first)) => {
+                    Some((figure, first)) => {
+                        let [of_pack, own] = [&**figure, &**rig].map(|r| r.equipped_props.iter().map(|p| (&*p.name, &*r.links[p.parent.0].name)).collect::<Vec<_>>());
+                        engine.note_gear(name, &of_pack, &own);
                         // Keep packs one level deep: export and lint read only that far.
                         let inner = std::mem::take(&mut c.packed_clips);
                         first.packed_clips.push(c);
@@ -492,7 +503,7 @@ pub(crate) fn eval_gamedev_call_2d(
                 }
             }
             let (rig, first) = pack.ok_or("pack_clips(): at least one clip is required")?;
-            Ok(Moving2D::of(rig, first))
+            Ok(Moving2D::of_keyed(rig, first, keys))
         }
 
         "look_at" => {
@@ -508,7 +519,7 @@ pub(crate) fn eval_gamedev_call_2d(
             let mut val = input;
             let (rig, c) = moving_2d(&mut val, "two_hand_grip()")?;
             let prop = opt_str(get_pos_or_kw(&call.args, 0, "prop"))?;
-            let arm = str_kw(&call.args, "arm", "left")?;
+            let arm = str_kw(&call.args, "arm", "")?;
             apply_two_hand_grip_2d(rig, c, prop, arm);
             Ok(val)
         }
@@ -667,4 +678,12 @@ pub(crate) fn eval_gamedev_call_2d(
 /// The clip of `m` and its figure.
 fn clip_of_2d<'a>(m: &'a Moving2D, op: &str) -> Result<(&'a Box<Rig2D>, Cow<'a, Clip2D>), String> {
     m.clip.as_deref().map(|c| (&m.rig, Cow::Borrowed(c))).ok_or_else(|| format!("{op}() must follow a 2D clip stage"))
+}
+
+/// The keyframes of a clip and of each clip packed with it.
+fn keys_of(val: Option<&RuntimeVal>) -> Vec<Vec<Keyframe2DSpec>> {
+    match val {
+        Some(RuntimeVal::ClipBuilder2D(m)) => m.all_keys(),
+        _ => Vec::new(),
+    }
 }

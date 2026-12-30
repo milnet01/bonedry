@@ -27,8 +27,6 @@ pub struct SdlsConfig {
     pub tolerance_m: f64,
     /// Per-mode & total max angular step in radians (Buss & Kim default: pi/4).
     pub gamma_max: f64,
-    /// Damping factor for null-space pseudoinverse projection.
-    pub nullspace_lambda: f64,
     /// Enable active GJK/EPA self-collision & obstacle barrier avoidance during IK solves.
     pub avoid_collisions: bool,
     /// Minimum surface clearance in meters when `avoid_collisions` is enabled.
@@ -43,7 +41,6 @@ impl Default for SdlsConfig {
             max_iterations: 60,
             tolerance_m: 1e-5,
             gamma_max: FRAC_PI_4,
-            nullspace_lambda: 0.05,
             avoid_collisions: false,
             collision_margin: 0.004,
             last_joints: None,
@@ -303,10 +300,18 @@ pub fn solve_sdls_ik_with_balls(
         // If a joint is already at a box limit and the step pushes further into the wall,
         // deactivate its Jacobian column and re-solve so remaining free DOFs absorb the error.
         let mut active_mask = vec![true; n];
+        // A ball joint at a limit keeps its turns along the limit: only the way into it is closed.
+        let mut walls: Vec<(usize, [f64; 3])> = Vec::new();
         let mut dq_total = vec![0.0; n];
 
         for _active_pass in 0..=n {
             let mut j_eff = j_mat.clone();
+            for &(col, wall) in &walls {
+                for row in 0..m {
+                    let along = (0..3).map(|a| j_eff.get(row, col + a) * wall[a]).sum::<f64>();
+                    (0..3).for_each(|a| j_eff.set(row, col + a, j_eff.get(row, col + a) - along * wall[a]));
+                }
+            }
             for col in 0..n {
                 if !active_mask[col] {
                     for row in 0..m {
@@ -381,6 +386,11 @@ pub fn solve_sdls_ik_with_balls(
                         p1.set(col, col, 0.0);
                     }
                 }
+                for &(at, wall) in &walls {
+                    for (a, b) in (0..9).map(|c| (c / 3, c % 3)) {
+                        p1.set(at + a, at + b, p1.get(at + a, at + b) - wall[a] * wall[b]);
+                    }
+                }
                 for i in 0..r {
                     if svd.s[i] > s_thresh {
                         for row in 0..n {
@@ -432,6 +442,22 @@ pub fn solve_sdls_ik_with_balls(
                             || (q[jid.0] >= hi - 1e-7 && dq_total[col] > 1e-9)
                         {
                             active_mask[col] = false;
+                            newly_blocked = true;
+                        }
+                    }
+                    JointKind::Ball { swing_limit, twist_limit } if dof.axis == Vec3::X => {
+                        let way = Vec3::new(dq_total[col], dq_total[col + 1], dq_total[col + 2]);
+                        // A small step that way shows whether the joint stands at a limit, and which way that is.
+                        let small = way.normalize_or_zero() * 1e-4;
+                        let held = limit_ball_turn(balls[jid.0], rig.joints[jid.0].axis_parent, swing_limit, twist_limit);
+                        let turned = Quat::exp_so3(small).mul(held).normalize();
+                        let lost = turned.mul(limit_ball_turn(turned, rig.joints[jid.0].axis_parent, swing_limit, twist_limit).conjugate()).log_so3();
+                        // Square to the walls it has already.
+                        let known = walls.iter().filter(|w| w.0 == col);
+                        let wall = known.fold(lost, |v, w| v - Vec3::new(w.1[0], w.1[1], w.1[2]) * v.dot(Vec3::new(w.1[0], w.1[1], w.1[2])));
+                        if way.length() > 1e-9 && wall.length() > 1e-6 {
+                            let wall = wall.normalize_or_zero();
+                            walls.push((col, [wall.x, wall.y, wall.z]));
                             newly_blocked = true;
                         }
                     }

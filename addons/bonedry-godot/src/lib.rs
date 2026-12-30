@@ -1,44 +1,34 @@
-use bonedry_bind::{bake_twist_bones, TwistBakeSpec};
+use bonedry_bind::{for_game_engine, humanoid_bones};
 use bonedry_core::d2::angle_diff;
 use bonedry_core::{
-    AddonManifest, BoneDryAddon, Clip, Clip2D, ExportArtifact, ExportContext, ExportContext2D,
+    AddonManifest, BoneDryAddon, Clip, Clip2D, DrawItem2D, ExportArtifact, ExportContext, ExportContext2D,
     ExporterAddon, LinkId, LintIssue, LintReport, LintSeverity, Quat, Rig2D, RigGraph, RigProfileAddon,
     StateMachineSpec, Vec2, Vec3,
 };
-use bonedry_export::{export_glb_bytes, tree_parents};
+use bonedry_export::{export_glb_bytes_textured, tree_parents};
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::fmt::Write;
 use std::path::{Path, PathBuf};
 
+/// Text between the double quotes of a Godot file.
+fn quoted(text: &str) -> String {
+    text.replace('\\', "\\\\").replace('"', "\\\"")
+}
+
+/// The name of a node, between quotes: Godot puts `_` for the characters it does not take, so paths must too.
+fn node_name(name: &str) -> String {
+    quoted(&name.replace(['.', ':', '@', '/', '"', '%'], "_"))
+}
+
+/// The name of a bone in a skeleton that Godot made of a .glb, between quotes.
+fn bone_name(name: &str) -> String {
+    quoted(&name.replace([':', '/'], "_"))
+}
+
 /// Map BoneDry semantic bones to Godot 4 `SkeletonProfileHumanoid` standard bone names.
 pub fn build_godot_humanoid_bonemap(rig: &RigGraph) -> BTreeMap<&'static str, String> {
-    let mut map = BTreeMap::new();
-    let pairs: &[(&'static str, &[&str])] = &[
-        ("Root", &["root"]),
-        ("Hips", &["pelvis", "hips"]),
-        ("Spine", &["spine", "spine_01"]),
-        ("Chest", &["chest", "spine_03"]),
-        ("Head", &["head"]),
-        ("LeftUpperLeg", &["thigh_L", "thigh_l"]),
-        ("LeftLowerLeg", &["shin_L", "calf_l"]),
-        ("LeftFoot", &["foot_L", "foot_l"]),
-        ("RightUpperLeg", &["thigh_R", "thigh_r"]),
-        ("RightLowerLeg", &["shin_R", "calf_r"]),
-        ("RightFoot", &["foot_R", "foot_r"]),
-        ("LeftUpperArm", &["upper_arm_L", "upperarm_l"]),
-        ("LeftLowerArm", &["forearm_L", "lowerarm_l"]),
-        ("RightUpperArm", &["upper_arm_R", "upperarm_r"]),
-        ("RightLowerArm", &["forearm_R", "lowerarm_r"]),
-    ];
-    for &(godot_bone, cands) in pairs {
-        for &c in cands {
-            if let Some(l) = rig.link_by_name(c) {
-                map.insert(godot_bone, l.name.clone());
-                break;
-            }
-        }
-    }
-    map
+    let root = rig.link_by_name("root").map(|l| ("Root", l.name.clone()));
+    humanoid_bones(rig).into_iter().map(|(bone, _, link)| (bone, link.name.clone())).chain(root).collect()
 }
 
 /// Emit a native Godot 4 `.bonemap.tres` text resource targeting `SkeletonProfileHumanoid`.
@@ -50,7 +40,7 @@ pub fn emit_godot_bonemap_tres(rig: &RigGraph) -> String {
     let _ = writeln!(out, "[resource]");
     let _ = writeln!(out, "profile = SubResource(\"SkeletonProfileHumanoid_1\")");
     for (profile_bone, src_bone) in &map {
-        let _ = writeln!(out, "bone_map/{profile_bone} = &\"{src_bone}\"");
+        let _ = writeln!(out, "bone_map/{profile_bone} = &\"{}\"", bone_name(src_bone));
     }
     out
 }
@@ -78,7 +68,8 @@ impl RigProfileAddon for GodotRigProfile {
         let mut rep = LintReport::default();
         if !rig.skinned_meshes.is_empty() {
             let map = build_godot_humanoid_bonemap(rig);
-            if !map.contains_key("Hips") {
+            // A tree or a crate has no human bones, and no hips to miss.
+            if map.keys().any(|&bone| bone != "Root") && !map.contains_key("Hips") {
                 rep.push(LintIssue {
                     severity: LintSeverity::Warning,
                     code: "GODOT_MISSING_HIPS".into(),
@@ -104,22 +95,12 @@ impl ExporterAddon for GodotGlbExporter {
         &[".godot.glb"]
     }
 
-    fn export(&self, ctx: &ExportContext<'_>) -> Result<Vec<ExportArtifact>, String> {
-        let mut g_rig = ctx.rig.clone();
-        let mut g_clip = ctx.clip.cloned();
+    fn profile(&self) -> Option<&dyn RigProfileAddon> {
+        Some(&GodotRigProfile)
+    }
 
-        // Bake twist bones on arms for Godot 4 GPU LBS shader quality
-        if !g_rig.skinned_meshes.is_empty() {
-            for tname in ["forearm_L", "forearm_R"] {
-                if let Some(lid) = g_rig.link_id(tname) {
-                    let _ = bake_twist_bones(
-                        &mut g_rig,
-                        g_clip.as_mut(),
-                        &TwistBakeSpec { limb_link: lid, count: 2 },
-                    );
-                }
-            }
-        }
+    fn export(&self, ctx: &ExportContext<'_>) -> Result<Vec<ExportArtifact>, String> {
+        let (g_rig, mut g_clip, _) = for_game_engine(ctx.rig, ctx.clip)?;
 
         // Godot's importer loops a clip whose name ends so, and takes the ending off.
         if let Some(c) = &mut g_clip {
@@ -129,7 +110,7 @@ impl ExporterAddon for GodotGlbExporter {
                 }
             }
         }
-        let glb_bytes = export_glb_bytes(&g_rig, g_clip.as_ref())?;
+        let glb_bytes = export_glb_bytes_textured(&g_rig, g_clip.as_ref())?;
         let mut artifacts = vec![ExportArtifact {
             path: ctx.requested_path.clone(),
             bytes: glb_bytes,
@@ -195,7 +176,7 @@ pub fn emit_godot2d_tscn(rig: &Rig2D, clip: Option<&Clip2D>) -> String {
     // Build Godot node paths under Skeleton2D
     let mut node_path: HashMap<LinkId, String> = HashMap::new();
     for &lid in &order {
-        let name = &rig.links[lid.0].name;
+        let name = node_name(&rig.links[lid.0].name);
         let path = if let Some(&pid) = parent_of.get(&lid) {
             format!("{}/{name}", node_path.get(&pid).map(String::as_str).unwrap_or("Skeleton2D"))
         } else {
@@ -212,13 +193,27 @@ pub fn emit_godot2d_tscn(rig: &Rig2D, clip: Option<&Clip2D>) -> String {
         let mut list = Vec::new();
         for c in &all_clips_vec {
             for hb in &c.hitboxes {
-                if seen.insert(hb.name.clone()) {
-                    list.push((hb.name.clone(), hb.bone, hb.local_offset, hb.radius));
+                if seen.insert(node_name(&hb.name)) {
+                    list.push((node_name(&hb.name), hb.bone, hb.local_offset, hb.radius));
                 }
             }
         }
         list
     };
+    // A clip may change what is drawn in front. Then each thing's z_index is its place from back to front, so that two
+    // things of one `z_order` can change places too.
+    let reordered = all_clips_vec.iter().any(|c| !c.draw_order_events.is_empty());
+    let place = |links: &[LinkId], item: DrawItem2D| rig.draw_items(links).iter().position(|&i| i == item).unwrap_or(0);
+    let at_rest = rig.draw_order_links();
+    let z_index = |item: DrawItem2D, z_order: i32| if reordered { place(&at_rest, item) as i32 } else { z_order };
+    let restacked: Vec<LinkId> = order
+        .iter()
+        .copied()
+        .filter(|&l| {
+            let rest = at_rest.iter().position(|&o| o == l);
+            all_clips_vec.iter().any(|c| c.draw_order_events.iter().any(|ev| c.draw_order_at(rig, ev.time).iter().position(|&o| o == l) != rest))
+        })
+        .collect();
     let load_steps = 1
         + if !all_clips_vec.is_empty() { 1 + all_clips_vec.len() } else { 0 }
         + all_hitboxes.len()
@@ -240,7 +235,7 @@ pub fn emit_godot2d_tscn(rig: &Rig2D, clip: Option<&Clip2D>) -> String {
             0.0,
         );
         let rest_tip = rig.links[tip_lid.0].rest_world.transform_point(tip_local);
-        ik_targets.push((format!("ik_target_{}", ik.name), tip_lid, tip_local, rest_tip));
+        ik_targets.push((format!("ik_target_{}", node_name(&ik.name)), tip_lid, tip_local, rest_tip));
     }
 
     // SkeletonModificationStack2D + per-IK sub-resources (TwoBoneIK or FABRIK)
@@ -302,9 +297,9 @@ pub fn emit_godot2d_tscn(rig: &Rig2D, clip: Option<&Clip2D>) -> String {
         let resized = all_clips_vec.iter().flat_map(|c| &c.link_tracks).flat_map(|t| &t.scales).any(|&s| (s - Vec2::ONE).length() > 1e-3);
         for (ci, c) in all_clips_vec.iter().enumerate() {
             let anim_id = format!("Animation_{}", ci + 1);
-            lib_entries.push(format!("\"{}\": SubResource(\"{anim_id}\")", c.name));
+            lib_entries.push(format!("\"{}\": SubResource(\"{anim_id}\")", quoted(&c.name)));
             let _ = writeln!(out, "[sub_resource type=\"Animation\" id=\"{anim_id}\"]");
-            let _ = writeln!(out, "resource_name = \"{}\"", c.name);
+            let _ = writeln!(out, "resource_name = \"{}\"", quoted(&c.name));
             let _ = writeln!(out, "length = {:.4}", c.duration);
             let _ = writeln!(out, "loop_mode = {}", if c.looped { 1 } else { 0 });
             let mut track_idx = 0usize;
@@ -399,7 +394,7 @@ pub fn emit_godot2d_tscn(rig: &Rig2D, clip: Option<&Clip2D>) -> String {
                 let _ = writeln!(
                     out,
                     "tracks/{track_idx}/path = NodePath(\"cloth_{}:polygon\")",
-                    cloth.name
+                    node_name(&cloth.name)
                 );
                 let _ = writeln!(
                     out,
@@ -408,10 +403,28 @@ pub fn emit_godot2d_tscn(rig: &Rig2D, clip: Option<&Clip2D>) -> String {
                 );
                 track_idx += 1;
             }
+            // Every clip says where each bone that ever changes places stands, so the last clip's order does not stay.
+            for &lid in &restacked {
+                let changes: std::collections::BTreeSet<i64> = c.draw_order_events.iter().map(|ev| (ev.time.max(0.0) * 1e4).round() as i64).chain([0]).collect();
+                let times: Vec<String> = changes.iter().map(|&t| format!("{:.4}", t as f64 / 1e4)).collect();
+                let places: Vec<String> = changes
+                    .iter()
+                    .map(|&t| place(&c.draw_order_at(rig, t as f64 / 1e4 + 5e-5), DrawItem2D::Link(lid)).to_string())
+                    .collect();
+                let _ = writeln!(out, "tracks/{track_idx}/type = \"value\"");
+                let _ = writeln!(out, "tracks/{track_idx}/path = NodePath(\"{}:z_index\")", node_path[&lid]);
+                let _ = writeln!(
+                    out,
+                    "tracks/{track_idx}/keys = {{ \"times\": PackedFloat32Array({}), \"update\": 1, \"values\": [{}] }}",
+                    times.join(", "),
+                    places.join(", ")
+                );
+                track_idx += 1;
+            }
             // Every clip says when each hit area is on, so none stays on after its own clip is cut short.
             for (hb_name, bone, _, _) in &all_hitboxes {
                 let bpath = node_path.get(bone).map(String::as_str).unwrap_or("Skeleton2D");
-                let windows: Vec<_> = c.hitboxes.iter().filter(|hb| hb.name == *hb_name).map(|hb| (hb.start_time, hb.end_time)).collect();
+                let windows: Vec<_> = c.hitboxes.iter().filter(|hb| node_name(&hb.name) == *hb_name).map(|hb| (hb.start_time, hb.end_time)).collect();
                 let keys = hit_keys(&windows);
                 let times: Vec<String> = keys.keys().map(|&t| format!("{:.4}", t as f64 / 1e4)).collect();
                 let on: Vec<String> = keys.values().map(bool::to_string).collect();
@@ -431,7 +444,7 @@ pub fn emit_godot2d_tscn(rig: &Rig2D, clip: Option<&Clip2D>) -> String {
                 let ev_vals: String = c
                     .events
                     .iter()
-                    .map(|e| format!("{{ \"args\": [\"{}\"], \"method\": &\"on_bonedry_event\" }}", e.name))
+                    .map(|e| format!("{{ \"args\": [\"{}\"], \"method\": &\"on_bonedry_event\" }}", quoted(&e.name)))
                     .collect::<Vec<_>>()
                     .join(", ");
                 let _ = writeln!(out, "tracks/{track_idx}/type = \"method\"");
@@ -455,7 +468,7 @@ pub fn emit_godot2d_tscn(rig: &Rig2D, clip: Option<&Clip2D>) -> String {
     if has_events {
         let _ = writeln!(out, "[sub_resource type=\"GDScript\" id=\"Events\"]\nscript/source = {EVENTS_GD:?}\n");
     }
-    let _ = writeln!(out, "[node name=\"{}\" type=\"Node2D\"]{}\n", rig.name, if has_events { "\nscript = SubResource(\"Events\")" } else { "" });
+    let _ = writeln!(out, "[node name=\"{}\" type=\"Node2D\"]{}\n", node_name(&rig.name), if has_events { "\nscript = SubResource(\"Events\")" } else { "" });
     let _ = writeln!(out, "[node name=\"Skeleton2D\" type=\"Skeleton2D\" parent=\".\"]");
     if has_ik {
         let _ = writeln!(out, "modification_stack = SubResource(\"ModStack_1\")");
@@ -478,10 +491,10 @@ pub fn emit_godot2d_tscn(rig: &Rig2D, clip: Option<&Clip2D>) -> String {
         let gy = -local_tf.pos.y * ppu;
         let grot = -local_tf.rot.angle();
         let len_px = link.bone_length.unwrap_or(0.1) * ppu;
-        let _ = writeln!(out, "[node name=\"{}\" type=\"Bone2D\" parent=\"{parent_attr}\"]", link.name);
+        let _ = writeln!(out, "[node name=\"{}\" type=\"Bone2D\" parent=\"{parent_attr}\"]", node_name(&link.name));
         let _ = writeln!(out, "position = Vector2({gx:.2}, {gy:.2})");
         let _ = writeln!(out, "rotation = {grot:.5}");
-        let _ = writeln!(out, "z_index = {}", link.z_order);
+        let _ = writeln!(out, "z_index = {}", z_index(DrawItem2D::Link(lid), link.z_order));
         let _ = writeln!(out, "z_as_relative = false");
         let _ = writeln!(out, "rest = Transform2D({:.5}, {:.5}, {:.5}, {:.5}, {gx:.2}, {gy:.2})",
             grot.cos(), grot.sin(), -grot.sin(), grot.cos());
@@ -500,7 +513,7 @@ pub fn emit_godot2d_tscn(rig: &Rig2D, clip: Option<&Clip2D>) -> String {
                 .join(", ");
             let c = mesh.style.fill;
             let bpath = node_path.get(&lid).map(String::as_str).unwrap_or("Skeleton2D");
-            let _ = writeln!(out, "[node name=\"{}_poly\" type=\"Polygon2D\" parent=\"{bpath}\"]", link.name);
+            let _ = writeln!(out, "[node name=\"{}_poly\" type=\"Polygon2D\" parent=\"{bpath}\"]", node_name(&link.name));
             let _ = writeln!(out, "color = Color({:.3}, {:.3}, {:.3}, {:.3})", c[0], c[1], c[2], c[3]);
             let _ = writeln!(out, "polygon = PackedVector2Array({poly_str})\n");
         }
@@ -518,7 +531,7 @@ pub fn emit_godot2d_tscn(rig: &Rig2D, clip: Option<&Clip2D>) -> String {
     }
 
     // Emit Godot 4 weighted Polygon2D nodes bound to Skeleton2D for SkinnedMesh2D
-    for sm in &rig.skinned_meshes {
+    for (k, sm) in rig.skinned_meshes.iter().enumerate() {
         let poly_str: String = sm
             .mesh
             .positions
@@ -558,9 +571,9 @@ pub fn emit_godot2d_tscn(rig: &Rig2D, clip: Option<&Clip2D>) -> String {
             bone_entries.push(format!("PackedFloat32Array({w_str})"));
         }
         let c = sm.mesh.style.fill;
-        let _ = writeln!(out, "[node name=\"{}\" type=\"Polygon2D\" parent=\".\"]", sm.name);
+        let _ = writeln!(out, "[node name=\"{}\" type=\"Polygon2D\" parent=\".\"]", node_name(&sm.name));
         let _ = writeln!(out, "color = Color({:.3}, {:.3}, {:.3}, {:.3})", c[0], c[1], c[2], c[3]);
-        let _ = writeln!(out, "z_index = {}", sm.z_order);
+        let _ = writeln!(out, "z_index = {}", z_index(DrawItem2D::Skinned(k), sm.z_order));
         let _ = writeln!(out, "skeleton = NodePath(\"../Skeleton2D\")");
         let _ = writeln!(out, "polygon = PackedVector2Array({poly_str})");
         let _ = writeln!(out, "polygons = [{tris_str}]");
@@ -568,7 +581,7 @@ pub fn emit_godot2d_tscn(rig: &Rig2D, clip: Option<&Clip2D>) -> String {
     }
 
     // Emit Godot 4 Polygon2D nodes for 2D XPBD cloth garments
-    for cloth in &rig.cloths {
+    for (k, cloth) in rig.cloths.iter().enumerate() {
         let poly_str: String = cloth
             .rest_positions
             .iter()
@@ -582,8 +595,8 @@ pub fn emit_godot2d_tscn(rig: &Rig2D, clip: Option<&Clip2D>) -> String {
             .collect::<Vec<_>>()
             .join(", ");
         let c = cloth.color;
-        let _ = writeln!(out, "[node name=\"cloth_{}\" type=\"Polygon2D\" parent=\".\"]", cloth.name);
-        let _ = writeln!(out, "z_index = {}", cloth.z_order);
+        let _ = writeln!(out, "[node name=\"cloth_{}\" type=\"Polygon2D\" parent=\".\"]", node_name(&cloth.name));
+        let _ = writeln!(out, "z_index = {}", z_index(DrawItem2D::Cloth(k), cloth.z_order));
         let _ = writeln!(out, "color = Color({:.3}, {:.3}, {:.3}, {:.3})", c[0], c[1], c[2], c[3]);
         let _ = writeln!(out, "polygon = PackedVector2Array({poly_str})");
         let _ = writeln!(out, "polygons = [{tris_str}]\n");
@@ -592,7 +605,7 @@ pub fn emit_godot2d_tscn(rig: &Rig2D, clip: Option<&Clip2D>) -> String {
     // Emit Marker2D socket handles on parent Bone2D nodes
     for sock in &rig.sockets {
         let bpath = node_path.get(&sock.parent).map(String::as_str).unwrap_or("Skeleton2D");
-        let _ = writeln!(out, "[node name=\"socket_{}\" type=\"Marker2D\" parent=\"{bpath}\"]", sock.name);
+        let _ = writeln!(out, "[node name=\"socket_{}\" type=\"Marker2D\" parent=\"{bpath}\"]", node_name(&sock.name));
         let _ = writeln!(
             out,
             "position = Vector2({:.2}, {:.2})",
@@ -603,14 +616,14 @@ pub fn emit_godot2d_tscn(rig: &Rig2D, clip: Option<&Clip2D>) -> String {
     }
 
     // What the figure holds, on the bone that holds it
-    for prop in &rig.equipped_props {
+    for (k, prop) in rig.equipped_props.iter().enumerate() {
         let bpath = node_path.get(&prop.parent).map(String::as_str).unwrap_or("Skeleton2D");
         let outline: Vec<String> = prop.mesh.outline.iter().map(|p| format!("{:.2}, {:.2}", p.x * ppu, -p.y * ppu)).collect();
         let c = prop.mesh.style.fill;
-        let _ = writeln!(out, "[node name=\"prop_{}\" type=\"Polygon2D\" parent=\"{bpath}\"]", prop.name);
+        let _ = writeln!(out, "[node name=\"prop_{}\" type=\"Polygon2D\" parent=\"{bpath}\"]", node_name(&prop.name));
         let _ = writeln!(out, "position = Vector2({:.2}, {:.2})", prop.local_offset.x * ppu, -prop.local_offset.y * ppu);
         let _ = writeln!(out, "rotation = {:.5}", -prop.local_angle);
-        let _ = writeln!(out, "z_index = {}", prop.z_order);
+        let _ = writeln!(out, "z_index = {}", z_index(DrawItem2D::Prop(k), prop.z_order));
         let _ = writeln!(out, "z_as_relative = false");
         let _ = writeln!(out, "color = Color({:.3}, {:.3}, {:.3}, {:.3})", c[0], c[1], c[2], c[3]);
         let _ = writeln!(out, "polygon = PackedVector2Array({})\n", outline.join(", "));
@@ -650,6 +663,7 @@ pub fn emit_godot2d_tscn(rig: &Rig2D, clip: Option<&Clip2D>) -> String {
 }
 
 fn emit_godot_state_machine_resources(out: &mut String, sm: &StateMachineSpec) {
+    let state = |name: &str| quoted(&name.replace('/', "_"));
     // advance_mode 2 lets the tree take a transition by itself; 1 waits for travel().
     let _ = writeln!(out, "[sub_resource type=\"AnimationNodeStateMachineTransition\" id=\"SMTrans_Start\"]\nadvance_mode = 2\n");
     for (si, st) in sm.states.iter().enumerate() {
@@ -657,7 +671,7 @@ fn emit_godot_state_machine_resources(out: &mut String, sm: &StateMachineSpec) {
             out,
             "[sub_resource type=\"AnimationNodeAnimation\" id=\"SMState_{si}\"]"
         );
-        let _ = writeln!(out, "animation = &\"{}\"\n", st.clip_name);
+        let _ = writeln!(out, "animation = &\"{}\"\n", quoted(&st.clip_name));
     }
     for (ti, tr) in sm.transitions.iter().enumerate() {
         let _ = writeln!(
@@ -684,21 +698,18 @@ fn emit_godot_state_machine_resources(out: &mut String, sm: &StateMachineSpec) {
         "[sub_resource type=\"AnimationNodeStateMachine\" id=\"StateMachine_1\"]"
     );
     for (si, st) in sm.states.iter().enumerate() {
-        let _ = writeln!(out, "states/{}/node = SubResource(\"SMState_{si}\")", st.name);
-        let _ = writeln!(
-            out,
-            "states/{}/position = Vector2({:.1}, {:.1})",
-            st.name, st.position[0], st.position[1]
-        );
+        let name = state(&st.name);
+        let _ = writeln!(out, "\"states/{name}/node\" = SubResource(\"SMState_{si}\")");
+        let _ = writeln!(out, "\"states/{name}/position\" = Vector2({:.1}, {:.1})", st.position[0], st.position[1]);
     }
     let mut trans_entries: Vec<String> = Vec::with_capacity(sm.transitions.len() + 1);
     if !sm.entry_state.is_empty() {
-        trans_entries.push(format!("\"Start\", \"{}\", SubResource(\"SMTrans_Start\")", sm.entry_state));
+        trans_entries.push(format!("\"Start\", \"{}\", SubResource(\"SMTrans_Start\")", state(&sm.entry_state)));
     }
     for (ti, tr) in sm.transitions.iter().enumerate() {
         trans_entries.push(format!(
             "\"{}\", \"{}\", SubResource(\"SMTrans_{ti}\")",
-            tr.from, tr.to
+            state(&tr.from), state(&tr.to)
         ));
     }
     let _ = writeln!(out, "transitions = [{}]\n", trans_entries.join(", "));
@@ -742,20 +753,19 @@ func _ready():
 /// Where a node that follows `link` goes, and the node to write for it first, if any.
 /// A skinned rig is imported as one skeleton; a machine is imported as a node per part.
 fn godot_mount(rig: &RigGraph, parents: &[Option<usize>], prefix: &str, name: &str, link: LinkId) -> (String, String) {
-    let safe = |s: &str| s.replace(['.', ':', '@', '/', '"', '%'], "_");
-    let model = format!("Model/{}", safe(&rig.name));
+    let model = format!("Model/{}", node_name(&rig.name));
     if rig.skinned_meshes.is_empty() {
         let mut path = Vec::new();
         let mut at = Some(link.0);
         while let Some(l) = at {
-            path.insert(0, safe(&rig.links[l].name));
+            path.insert(0, node_name(&rig.links[l].name));
             at = parents[l];
         }
         return (format!("{model}/{}", path.join("/")), String::new());
     }
     let node = format!(
         "[node name=\"{prefix}_{name}\" type=\"BoneAttachment3D\" parent=\".\"]\nbone_name = \"{}\"\nuse_external_skeleton = true\nexternal_skeleton = NodePath(\"../{model}/Skeleton3D\")\n\n",
-        rig.links[link.0].name.replace([':', '/'], "_")
+        bone_name(&rig.links[link.0].name)
     );
     (format!("{prefix}_{name}"), node)
 }
@@ -784,8 +794,8 @@ pub fn emit_godot3d_tscn(rig: &RigGraph, clip: Option<&Clip>, glb_filename: &str
     let mut all_hitboxes: Vec<(String, LinkId, bonedry_core::Vec3, f64)> = Vec::new();
     for c in &all_clips_vec {
         for hb in &c.hitboxes {
-            if !all_hitboxes.iter().any(|(n, _, _, _)| n == &hb.name) {
-                all_hitboxes.push((hb.name.clone(), hb.bone, hb.local_offset, hb.radius));
+            if !all_hitboxes.iter().any(|(n, _, _, _)| *n == node_name(&hb.name)) {
+                all_hitboxes.push((node_name(&hb.name), hb.bone, hb.local_offset, hb.radius));
             }
         }
     }
@@ -804,19 +814,19 @@ pub fn emit_godot3d_tscn(rig: &RigGraph, clip: Option<&Clip>, glb_filename: &str
         let _ = writeln!(out, "[sub_resource type=\"GDScript\" id=\"HitTiming\"]\nscript/source = {HIT_TIMING_GD:?}\n");
     }
 
-    let _ = writeln!(out, "[node name=\"{}\" type=\"Node3D\"]", rig.name);
+    let _ = writeln!(out, "[node name=\"{}\" type=\"Node3D\"]", node_name(&rig.name));
     if !all_hitboxes.is_empty() {
         let parents = tree_parents(rig);
         let windows: Vec<String> = all_clips_vec
             .iter()
             .flat_map(|c| all_hitboxes.iter().map(move |h| (c, h)))
             .map(|(c, (name, bone, _, _))| {
-                let windows: Vec<_> = c.hitboxes.iter().filter(|hb| hb.name == *name).map(|hb| (hb.start_time, hb.end_time)).collect();
+                let windows: Vec<_> = c.hitboxes.iter().filter(|hb| node_name(&hb.name) == *name).map(|hb| (hb.start_time, hb.end_time)).collect();
                 let keys = hit_keys(&windows);
                 // The script itself starts every area off.
                 let on = keys.iter().filter(|k| k != &(&0, &false)).map(|(&t, on)| format!(", {:.4}, {on}", t as f64 / 1e4));
                 let mount = godot_mount(rig, &parents, "HitboxAttach", name, *bone).0;
-                format!("[\"{}\", \"{mount}/hitbox_{name}\"{}]", c.name, on.collect::<String>())
+                format!("[\"{}\", \"{mount}/hitbox_{name}\"{}]", quoted(&c.name), on.collect::<String>())
             })
             .collect();
         let _ = writeln!(out, "script = SubResource(\"HitTiming\")\nmetadata/hit_windows = [{}]", windows.join(", "));
@@ -829,9 +839,9 @@ pub fn emit_godot3d_tscn(rig: &RigGraph, clip: Option<&Clip>, glb_filename: &str
     let parents = tree_parents(rig);
     // A machine's sockets are nodes of the model already; on a skeleton they follow the bone from here.
     for sock in rig.sockets.iter().filter(|_| !rig.skinned_meshes.is_empty()) {
-        let (mount, node) = godot_mount(rig, &parents, "Attach", &sock.name, sock.parent);
+        let (mount, node) = godot_mount(rig, &parents, "Attach", &node_name(&sock.name), sock.parent);
         out.push_str(&node);
-        let _ = writeln!(out, "[node name=\"SOCKET_{}\" type=\"Marker3D\" parent=\"{mount}\"]", sock.name);
+        let _ = writeln!(out, "[node name=\"SOCKET_{}\" type=\"Marker3D\" parent=\"{mount}\"]", node_name(&sock.name));
         // Z-up -> Godot Y-up (x, z, -y)
         let q = sock.local_rot;
         let turn = Quat { x: q.x, y: q.z, z: -q.y, w: q.w };
@@ -864,6 +874,7 @@ pub struct Godot3DTscnExporter;
 impl ExporterAddon for Godot3DTscnExporter {
     fn id(&self) -> &str { "godot.3d.tscn" }
     fn extensions(&self) -> &[&str] { &[".godot.tscn"] }
+    fn profile(&self) -> Option<&dyn RigProfileAddon> { Some(&GodotRigProfile) }
     fn export(&self, ctx: &ExportContext<'_>) -> Result<Vec<ExportArtifact>, String> {
         let fname = ctx
             .requested_path

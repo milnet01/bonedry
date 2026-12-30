@@ -1,12 +1,17 @@
 //! Crisp Scalable Vector Graphics (`.svg` contact sheet & `.anim.svg` animated browser preview).
+//! Both draw what the PNG pictures draw, in the same order.
 
 use crate::d2::raster2d::{
     collect_hits_at_time_2d, compute_framing_aabb_2d, sample_cloth_verts_2d, OrthoCamera2D,
 };
 use bonedry_bind::deform_skinned_mesh_2d;
-use bonedry_core::d2::wrap_angle_pi;
-use bonedry_core::{Clip2D, LinkId, LintReport, Rig2D, Vec2};
+use bonedry_core::d2::{wrap_angle_pi, DrawItem2D};
+use bonedry_core::{xml_escape, Clip2D, LinkId, LintReport, Mesh2D, Rig2D, Shape2D, Transform2D, Vec2};
+use std::collections::HashSet;
 use std::fmt::Write;
+
+const RED: [f32; 4] = [0.933, 0.188, 0.165, 1.0];
+const DARK_RED: [f32; 4] = [0.627, 0.047, 0.047, 1.0];
 
 fn rgba_to_svg_hex(c: [f32; 4]) -> (String, f32) {
     let r = (c[0].clamp(0.0, 1.0) * 255.0).round() as u8;
@@ -34,45 +39,219 @@ fn outline_vertex_indices(sm: &bonedry_core::SkinnedMesh2D) -> Vec<usize> {
         .collect()
 }
 
-fn write_local_ornaments(out: &mut String, link: &bonedry_core::Link2D, scale: f64) {
-    let lname = link.name.to_ascii_lowercase();
-    if lname.contains("wheel") {
-        let r = match link.colliders.first() {
-            Some(bonedry_core::Shape2D::Circle { radius, .. }) => *radius,
-            _ => link
-                .mesh
-                .as_ref()
-                .map(|m| m.outline.iter().map(|p| p.length()).fold(0.0f64, f64::max))
-                .unwrap_or(0.0),
-        };
-        if r > 1e-4 {
-            let rr = r * 0.62 * scale;
-            let _ = writeln!(
-                out,
-                r##"      <circle cx="0" cy="0" r="{rr:.2}" fill="none" stroke="#dce2ec" stroke-width="1.4"/>"##
-            );
-            let _ = writeln!(
-                out,
-                r##"      <line x1="{:.2}" y1="0" x2="{:.2}" y2="0" stroke="#dce2ec" stroke-width="1.4"/>"##,
-                -rr, rr
-            );
-            let _ = writeln!(
-                out,
-                r##"      <line x1="0" y1="{:.2}" x2="0" y2="{:.2}" stroke="#dce2ec" stroke-width="1.4"/>"##,
-                -rr, rr
-            );
+/// Moments of a clip, or of a figure at rest, to draw a figure at.
+struct View<'a> {
+    rig: &'a Rig2D,
+    clip: Option<&'a Clip2D>,
+    cam: OrthoCamera2D,
+    times: Vec<f64>,
+    /// The place of every link at each of `times`.
+    poses: Vec<Vec<Transform2D>>,
+    /// The points of every garment at each of `times`.
+    cloths: Vec<Vec<Vec<Vec2>>>,
+    /// How an animation runs from one of `times` to the next.
+    play: String,
+    red: HashSet<LinkId>,
+}
+
+impl<'a> View<'a> {
+    fn new(rig: &'a Rig2D, clip: Option<&'a Clip2D>, cam: OrthoCamera2D, times: Vec<f64>) -> Self {
+        let rest = || rig.links.iter().map(|l| l.rest_world).collect();
+        let poses = times.iter().map(|&t| clip.map_or_else(rest, |c| c.sample_all_links(rig, t))).collect();
+        let cloths = times.iter().map(|&t| sample_cloth_verts_2d(rig, clip, t)).collect();
+        View { rig, clip, cam, times, poses, cloths, play: String::new(), red: HashSet::new() }
+    }
+
+    fn points(&self, points: impl Iterator<Item = Vec2>) -> String {
+        listed(points.map(|p| self.cam.project(p)))
+    }
+
+    /// The colours of a shape.
+    fn look(&self, fill: Option<[f32; 4]>, stroke: Option<([f32; 4], f64)>) -> String {
+        let mut out = fill.map_or(r##"fill="none""##.to_string(), |c| {
+            let (hex, alpha) = rgba_to_svg_hex(c);
+            format!(r##"fill="{hex}" fill-opacity="{alpha:.2}""##)
+        });
+        if let Some((colour, width)) = stroke {
+            let px = (width * self.cam.scale_px_per_m).clamp(0.8, 3.0);
+            let _ = write!(out, r##" stroke="{}" stroke-width="{px:.2}""##, rgba_to_svg_hex(colour).0);
         }
-    } else if lname == "head" {
-        if let Some(bonedry_core::Shape2D::Circle { radius, .. }) = link.colliders.first() {
-            let ex = radius * 0.42 * scale;
-            let ey = -radius * 0.18 * scale;
-            let er = (radius * 0.16 * scale).max(1.8);
-            let _ = writeln!(
-                out,
-                r##"      <circle cx="{ex:.2}" cy="{ey:.2}" r="{er:.2}" fill="#1a1f28"/>"##
-            );
+        out
+    }
+
+    /// A shape whose points are given for each moment.
+    fn polygon(&self, out: &mut String, frames: &[String], look: &str) {
+        let _ = write!(out, r##"  <polygon points="{}" {look}"##, frames[0]);
+        if frames.iter().any(|f| f != &frames[0]) {
+            let _ = writeln!(out, r##"><animate attributeName="points" values="{}" {}/></polygon>"##, frames.join(";"), self.play);
+        } else {
+            let _ = writeln!(out, "/>");
         }
     }
+
+    /// Draw one thing; with an `id` it is a group that moves by itself.
+    fn draw(&self, out: &mut String, item: DrawItem2D, id: Option<&str>) {
+        let group = |out: &mut String| {
+            if let Some(id) = id {
+                let _ = writeln!(out, r##"<g id="{id}">"##);
+            }
+        };
+        match item {
+            DrawItem2D::Link(l) => self.rigid(out, id, l, Transform2D::IDENTITY, &|out, place| self.link(out, l, place)),
+            DrawItem2D::Prop(k) => {
+                let prop = &self.rig.equipped_props[k];
+                let held = Transform2D::from_pos_angle(prop.local_offset, prop.local_angle);
+                self.rigid(out, id, prop.parent, held, &|out, place| self.outline(out, &prop.mesh, false, place));
+            }
+            DrawItem2D::Skinned(k) => {
+                group(out);
+                let sm = &self.rig.skinned_meshes[k];
+                let frames: Vec<Vec<Vec2>> = self.poses.iter().map(|p| deform_skinned_mesh_2d(sm, p)).collect();
+                let look = self.look(Some(sm.mesh.style.fill), None);
+                let at = |corners: &[usize]| -> Vec<String> { frames.iter().map(|v| self.points(corners.iter().map(|&i| v[i]))).collect() };
+                for tri in &sm.mesh.indices {
+                    self.polygon(out, &at(&tri.map(|i| i as usize)), &look);
+                }
+                let edge = outline_vertex_indices(sm);
+                if sm.mesh.style.stroke.is_some() && edge.len() >= 3 {
+                    self.polygon(out, &at(&edge), &self.look(None, sm.mesh.style.stroke));
+                }
+                if id.is_some() {
+                    let _ = writeln!(out, "</g>");
+                }
+            }
+            DrawItem2D::Cloth(k) => {
+                group(out);
+                let cloth = &self.rig.cloths[k];
+                let frames: Vec<String> = self.cloths.iter().map(|v| self.points(cloth.outline_indices.iter().map(|&i| v[k][i]))).collect();
+                self.polygon(out, &frames, &self.look(Some(cloth.color), cloth.stroke));
+                if id.is_some() {
+                    let _ = writeln!(out, "</g>");
+                }
+            }
+        }
+    }
+
+    /// Draw a thing that keeps its shape and hangs at `offset` from `link`. `body` draws it, given where its points go.
+    fn rigid(&self, out: &mut String, id: Option<&str>, link: LinkId, offset: Transform2D, body: &dyn Fn(&mut String, Place<'_>)) {
+        let first = self.poses[0][link.0].compose(&offset);
+        let Some(id) = id else {
+            return body(out, &|p| self.cam.project(first.transform_point(p)));
+        };
+        let scale = self.cam.scale_px_per_m;
+        let own: Place<'_> = &|p| (p.x * scale, -p.y * scale);
+        let Some(c) = self.clip.filter(|_| self.times.len() > 1) else {
+            let ((x, y), (turn, slant, sx, sy)) = (self.cam.project(first.pos), turned(&first));
+            let skew = if slant == 0.0 { String::new() } else { format!(" skewX({slant:.2})") };
+            let deg = -turn.to_degrees();
+            let _ = writeln!(out, r##"<g id="{id}" transform="translate({x:.2},{y:.2}) rotate({deg:.2}){skew} scale({sx:.3},{sy:.3})">"##);
+            body(out, own);
+            let _ = writeln!(out, "</g>");
+            return;
+        };
+        let at = |t: f64| c.sample_link_pose(link, t).unwrap_or(self.rig.links[link.0].rest_world).compose(&offset);
+        let step = c.duration / (self.times.len() - 1) as f64;
+        let stride = c.num_frames().div_ceil(self.times.len()).max(1);
+        let (mut places, mut turns, mut slants, mut scales, mut turn) = (Vec::new(), Vec::new(), Vec::new(), Vec::new(), 0.0);
+        for (&t, pose) in self.times.iter().zip(&self.poses) {
+            let tf = pose[link.0].compose(&offset);
+            let (x, y) = self.cam.project(tf.pos);
+            places.push(format!("{x:.2} {y:.2}"));
+            // An SVG turns by the difference of two numbers, so the turns are counted, over every frame of the
+            // clip. It turns clockwise, in degrees.
+            for i in (0..stride).rev() {
+                let before = (t - i as f64 * step / stride as f64).max(0.0);
+                turn += wrap_angle_pi(turned(&at(before)).0 - turn);
+            }
+            turns.push(format!("{:.2}", -turn.to_degrees()));
+            let (_, slant, sx, sy) = turned(&tf);
+            slants.push(format!("{slant:.2}"));
+            scales.push(format!("{sx:.3} {sy:.3}"));
+        }
+        let _ = writeln!(out, r##"<g id="{id}">"##);
+        let moves = [("translate", places), ("rotate", turns), ("skewX", slants), ("scale", scales)];
+        // Hardly any part slants.
+        let moves = moves.iter().filter(|(kind, values)| *kind != "skewX" || values.iter().any(|v| v != "0.00"));
+        let mut depth = 1;
+        for (kind, values) in moves {
+            depth += 1;
+            let _ = writeln!(out, r##"<g><animateTransform attributeName="transform" type="{kind}" values="{}" {}/>"##, values.join(";"), self.play);
+        }
+        body(out, own);
+        let _ = writeln!(out, "{}", "</g>".repeat(depth));
+    }
+
+    fn outline(&self, out: &mut String, mesh: &Mesh2D, red: bool, place: Place<'_>) {
+        let style = &mesh.style;
+        let (fill, stroke) = if red { (RED, style.stroke.map(|s| (DARK_RED, s.1))) } else { (style.fill, style.stroke) };
+        self.polygon(out, &[listed(mesh.outline.iter().map(|&p| place(p)))], &self.look(Some(fill), stroke));
+    }
+
+    fn link(&self, out: &mut String, id: LinkId, place: Place<'_>) {
+        let link = &self.rig.links[id.0];
+        let circle = |out: &mut String, (x, y): (f64, f64), r: f64, colour: &str| {
+            let _ = writeln!(out, r##"  <circle cx="{x:.2}" cy="{y:.2}" r="{r}" fill="{colour}"/>"##);
+        };
+        let Some(mesh) = &link.mesh else {
+            for shape in &link.colliders {
+                if let Shape2D::EdgeChain { points, closed } = shape {
+                    let kind = if *closed { "polygon" } else { "polyline" };
+                    let points = listed(points.iter().map(|&p| place(p)));
+                    let _ = writeln!(out, r##"  <{kind} points="{points}" fill="none" stroke="#444c5c" stroke-width="2.8"/>"##);
+                }
+            }
+            return;
+        };
+        self.outline(out, mesh, self.red.contains(&id), place);
+        let is = |what: &str| link.tags.iter().any(|t| t == what);
+        if is("wheel") {
+            let size = mesh.aabb().size();
+            let hub = place(Vec2::ZERO);
+            for k in 0..4 {
+                let tip = place(Vec2::from_angle(k as f64 * std::f64::consts::FRAC_PI_2) * (0.39 * size.x.min(size.y)));
+                let colour = if k == 0 { "#f8c63e" } else { "#bac4d4" };
+                let _ = writeln!(out, r##"  <polyline points="{}" stroke="{colour}" stroke-width="2.4"/>"##, listed([hub, tip].into_iter()));
+            }
+            circle(out, hub, 3.2, "#e6ecf4");
+        }
+        if is("head") {
+            // A head points along its own x axis, so a face that looks right is on its -y side.
+            let eye = place(Vec2::new(0.14, -0.065));
+            circle(out, eye, 2.4, "#1a1e26");
+            circle(out, (eye.0 - 0.6, eye.1 - 0.6), 0.8, "#fafcff");
+        }
+    }
+
+    /// Whether there is anything to draw; a bone may be a bare line.
+    fn shows(&self, item: &DrawItem2D) -> bool {
+        let DrawItem2D::Link(l) = item else { return true };
+        let link = &self.rig.links[l.0];
+        link.mesh.is_some() || link.colliders.iter().any(|c| matches!(c, Shape2D::EdgeChain { .. }))
+    }
+
+    /// The name of a thing in the file.
+    fn id(&self, item: DrawItem2D) -> String {
+        let (kind, name) = match item {
+            DrawItem2D::Link(l) => ("", &self.rig.links[l.0].name),
+            DrawItem2D::Skinned(k) => ("skinned_", &self.rig.skinned_meshes[k].name),
+            DrawItem2D::Cloth(k) => ("cloth_", &self.rig.cloths[k].name),
+            DrawItem2D::Prop(k) => ("prop_", &self.rig.equipped_props[k].name),
+        };
+        format!("{kind}{}", xml_escape(name))
+    }
+}
+
+/// A pose as an SVG writes it: a turn in radians, a slant in degrees of its `skewX`, and a width and a height.
+fn turned(tf: &Transform2D) -> (f64, f64, f64, f64) {
+    let slant = tf.shear.y - tf.shear.x;
+    (tf.rot.angle() + tf.shear.x, slant.to_degrees(), tf.scale.x, tf.scale.y * slant.cos())
+}
+
+/// Where a point of a shape goes in the picture.
+type Place<'a> = &'a dyn Fn(Vec2) -> (f64, f64);
+
+fn listed(points: impl Iterator<Item = (f64, f64)>) -> String {
+    points.map(|(x, y)| format!("{x:.2},{y:.2}")).collect::<Vec<_>>().join(" ")
 }
 
 /// Render an 8-frame (4x2) crisp vector `.svg` contact sheet of a [`Rig2D`] & optional [`Clip2D`].
@@ -117,10 +296,7 @@ pub fn render_svg_contact_sheet_2d(
         };
         let ox = (ti % cols) * tw;
         let oy = (ti / cols) * th;
-        let poses = match clip {
-            Some(c) => c.sample_all_links(rig, t),
-            None => rig.links.iter().map(|l| l.rest_world).collect(),
-        };
+        let mut view = View::new(rig, clip, cam, vec![t]);
         let draw_order = match clip {
             Some(c) => c.draw_order_at(rig, t),
             None => rig.draw_order_links(),
@@ -143,133 +319,14 @@ pub fn render_svg_contact_sheet_2d(
             );
         }
 
-        // Back-layer 2D cloth garments (z_order < 0) rendered behind body links
-        let cloth_verts = sample_cloth_verts_2d(rig, clip, t);
-        for (ci, cloth) in rig.cloths.iter().enumerate() {
-            if cloth.z_order >= 0 {
-                continue;
-            }
-            let verts = &cloth_verts[ci];
-            let (fill_hex, fill_a) = rgba_to_svg_hex(cloth.color);
-            let pts_str: String = cloth
-                .outline_indices
-                .iter()
-                .map(|&vi| {
-                    let (sx, sy) = cam.project(verts[vi]);
-                    format!("{sx:.2},{sy:.2}")
-                })
-                .collect::<Vec<_>>()
-                .join(" ");
-            let stroke_attr = if let Some((sc, sw)) = cloth.stroke {
-                let (sh, _) = rgba_to_svg_hex(sc);
-                let px_w = (sw * cam.scale_px_per_m).clamp(0.8, 3.0);
-                format!(r##"stroke="{sh}" stroke-width="{px_w:.2}""##)
-            } else {
-                r##"stroke="none""##.to_string()
-            };
-            let _ = writeln!(
-                out,
-                r##"<polygon points="{pts_str}" fill="{fill_hex}" fill-opacity="{fill_a:.2}" {stroke_attr}/>"##
-            );
-        }
-
-        for &lid in &draw_order {
-            let link = &rig.links[lid.0];
-            let tf = &poses[lid.0];
-            if let Some(ref mesh) = link.mesh {
-                let (fill_hex, fill_a) = if red_links.contains(&lid) {
-                    ("#ee302a".to_string(), 1.0)
-                } else {
-                    rgba_to_svg_hex(mesh.style.fill)
-                };
-                let pts_str: String = mesh
-                    .outline
-                    .iter()
-                    .map(|&p| {
-                        let (sx, sy) = cam.project(tf.transform_point(p));
-                        format!("{sx:.2},{sy:.2}")
-                    })
-                    .collect::<Vec<_>>()
-                    .join(" ");
-                let stroke_attr = if let Some((sc, sw)) = mesh.style.stroke {
-                    let (sh, _) = rgba_to_svg_hex(sc);
-                    let px_w = (sw * cam.scale_px_per_m).clamp(0.8, 3.0);
-                    format!(r##"stroke="{sh}" stroke-width="{px_w:.2}""##)
-                } else {
-                    r##"stroke="none""##.to_string()
-                };
-                let _ = writeln!(
-                    out,
-                    r##"<polygon points="{pts_str}" fill="{fill_hex}" fill-opacity="{fill_a:.2}" {stroke_attr}/>"##
-                );
-            }
-        }
-
-        for sm in &rig.skinned_meshes {
-            let verts = deform_skinned_mesh_2d(sm, &poses);
-            let (fill_hex, fill_a) = rgba_to_svg_hex(sm.mesh.style.fill);
-            for &[i0, i1, i2] in &sm.mesh.indices {
-                let p0 = cam.project(verts[i0 as usize]);
-                let p1 = cam.project(verts[i1 as usize]);
-                let p2 = cam.project(verts[i2 as usize]);
-                let _ = writeln!(
-                    out,
-                    r##"<polygon points="{:.2},{:.2} {:.2},{:.2} {:.2},{:.2}" fill="{fill_hex}" fill-opacity="{fill_a:.2}"/>"##,
-                    p0.0, p0.1, p1.0, p1.1, p2.0, p2.1
-                );
-            }
-            if let Some((sc, sw)) = sm.mesh.style.stroke {
-                let oidx = outline_vertex_indices(sm);
-                if oidx.len() >= 3 {
-                    let (sh, _) = rgba_to_svg_hex(sc);
-                    let px_w = (sw * cam.scale_px_per_m).clamp(0.8, 3.0);
-                    let pts_str: String = oidx
-                        .iter()
-                        .map(|&vi| {
-                            let (sx, sy) = cam.project(verts[vi]);
-                            format!("{sx:.2},{sy:.2}")
-                        })
-                        .collect::<Vec<_>>()
-                        .join(" ");
-                    let _ = writeln!(
-                        out,
-                        r##"<polygon points="{pts_str}" fill="none" stroke="{sh}" stroke-width="{px_w:.2}"/>"##
-                    );
-                }
-            }
-        }
-        // Front-layer 2D cloth garments (z_order >= 0) rendered in front of body links
-        for (ci, cloth) in rig.cloths.iter().enumerate() {
-            if cloth.z_order < 0 {
-                continue;
-            }
-            let verts = &cloth_verts[ci];
-            let (fill_hex, fill_a) = rgba_to_svg_hex(cloth.color);
-            let pts_str: String = cloth
-                .outline_indices
-                .iter()
-                .map(|&vi| {
-                    let (sx, sy) = cam.project(verts[vi]);
-                    format!("{sx:.2},{sy:.2}")
-                })
-                .collect::<Vec<_>>()
-                .join(" ");
-            let stroke_attr = if let Some((sc, sw)) = cloth.stroke {
-                let (sh, _) = rgba_to_svg_hex(sc);
-                let px_w = (sw * cam.scale_px_per_m).clamp(0.8, 3.0);
-                format!(r##"stroke="{sh}" stroke-width="{px_w:.2}""##)
-            } else {
-                r##"stroke="none""##.to_string()
-            };
-            let _ = writeln!(
-                out,
-                r##"<polygon points="{pts_str}" fill="{fill_hex}" fill-opacity="{fill_a:.2}" {stroke_attr}/>"##
-            );
+        view.red = red_links;
+        for item in rig.draw_items(&draw_order) {
+            view.draw(&mut out, item, None);
         }
 
         // Joint pins & collision X markers
         for j in &rig.joints {
-            let p = cam.project(poses[j.parent.0].transform_point(j.anchor_parent));
+            let p = cam.project(view.poses[0][j.parent.0].transform_point(j.anchor_parent));
             let _ = writeln!(
                 out,
                 r##"<circle cx="{:.2}" cy="{:.2}" r="2.2" fill="#fad648" stroke="#1c222c" stroke-width="0.9"/>"##,
@@ -355,249 +412,31 @@ pub fn render_animated_svg_2d(rig: &Rig2D, clip: Option<&Clip2D>) -> String {
     }
 
     let orders = drawing_orders(rig, clip);
-    let sample_n = clip.map(|c| c.num_frames().min(61)).unwrap_or(1).max(1);
-
-    let emit_cloth_anim_svg = |out: &mut String, cloth: &bonedry_core::ClothGarment2D| {
-        let (fill_hex, fill_a) = rgba_to_svg_hex(cloth.color);
-        let stroke_attr = if let Some((sc, sw)) = cloth.stroke {
-            let (sh, _) = rgba_to_svg_hex(sc);
-            let px_w = (sw * cam.scale_px_per_m).clamp(0.8, 3.0);
-            format!(r##"stroke="{sh}" stroke-width="{px_w:.2}""##)
-        } else {
-            r##"stroke="none""##.to_string()
-        };
-        if let Some(c) = clip {
-            let mut vals = Vec::with_capacity(sample_n);
-            for k in 0..sample_n {
-                let t = c.duration * (k as f64) / ((sample_n - 1).max(1) as f64);
-                let verts = c
-                    .sample_cloth_positions(&cloth.name, t)
-                    .unwrap_or_else(|| cloth.rest_positions.clone());
-                let pts_str: String = cloth
-                    .outline_indices
-                    .iter()
-                    .map(|&vi| {
-                        let (sx, sy) = cam.project(verts[vi]);
-                        format!("{sx:.2},{sy:.2}")
-                    })
-                    .collect::<Vec<_>>()
-                    .join(" ");
-                vals.push(pts_str);
-            }
-            let init_pts = vals.first().map(String::as_str).unwrap_or("");
-            let _ = writeln!(
-                out,
-                r##"<polygon id="cloth_{}" points="{init_pts}" fill="{fill_hex}" fill-opacity="{fill_a:.2}" {stroke_attr}><animate attributeName="points" values="{}" {play}/></polygon>"##,
-                cloth.name,
-                vals.join(";")
-            );
-        } else {
-            let pts_str: String = cloth
-                .outline_indices
-                .iter()
-                .map(|&vi| {
-                    let (sx, sy) = cam.project(cloth.rest_positions[vi]);
-                    format!("{sx:.2},{sy:.2}")
-                })
-                .collect::<Vec<_>>()
-                .join(" ");
-            let _ = writeln!(
-                out,
-                r##"<polygon id="cloth_{}" points="{pts_str}" fill="{fill_hex}" fill-opacity="{fill_a:.2}" {stroke_attr}/>"##,
-                cloth.name
-            );
-        }
-    };
-
-    let emit_link = |out: &mut String, lid: LinkId, drawn: bool| {
-        let link = &rig.links[lid.0];
-        let Some(ref mesh) = link.mesh else { return };
-        if drawn {
-            let _ = writeln!(out, r##"<use href="#{}"/>"##, link.name);
-            return;
-        }
-        let (fill_hex, fill_a) = rgba_to_svg_hex(mesh.style.fill);
-        let scale = cam.scale_px_per_m;
-        // Local outline in SVG Y-down pixel coordinates centered at local (0, 0)
-        let local_pts: String = mesh
-            .outline
-            .iter()
-            .map(|&p| format!("{:.2},{:.2}", p.x * scale, -p.y * scale))
-            .collect::<Vec<_>>()
-            .join(" ");
-
-        let stroke_attr = if let Some((sc, sw)) = mesh.style.stroke {
-            let (sh, _) = rgba_to_svg_hex(sc);
-            let px_w = (sw * scale).clamp(0.8, 3.0);
-            format!(r##"stroke="{sh}" stroke-width="{px_w:.2}""##)
-        } else {
-            r##"stroke="none""##.to_string()
-        };
-
-        if let Some(c) = clip {
-            let mut trans_vals = Vec::with_capacity(sample_n);
-            let mut rot_vals = Vec::with_capacity(sample_n);
-            let mut turn = 0.0;
-            let step = c.duration / (sample_n - 1).max(1) as f64;
-            let stride = c.num_frames().div_ceil(sample_n).max(1);
-            let mut scale_vals = Vec::with_capacity(sample_n);
-            for k in 0..sample_n {
-                let t = c.duration * (k as f64) / ((sample_n - 1).max(1) as f64);
-                let tf = c.sample_link_pose(lid, t).unwrap_or(link.rest_world);
-                let (sx, sy) = cam.project(tf.pos);
-                trans_vals.push(format!("{sx:.2} {sy:.2}"));
-                // An SVG turns by the difference of two numbers, so the turns are counted, over every frame of the
-                // clip. It turns clockwise, in degrees.
-                for i in (0..stride).rev() {
-                    let before = (t - i as f64 * step / stride as f64).max(0.0);
-                    let angle = c.sample_link_pose(lid, before).unwrap_or(link.rest_world).rot.angle();
-                    turn += wrap_angle_pi(angle - turn);
-                }
-                rot_vals.push(format!("{:.2}", -turn.to_degrees()));
-                scale_vals.push(format!("{:.3} {:.3}", tf.scale.x, tf.scale.y));
-            }
-            let _ = writeln!(out, r##"<g id="{}">"##, link.name);
-            let _ = writeln!(
-                out,
-                r##"  <animateTransform attributeName="transform" type="translate" values="{}" {play}/>"##,
-                trans_vals.join(";")
-            );
-            let _ = writeln!(out, "  <g>");
-            let _ = writeln!(
-                out,
-                r##"    <animateTransform attributeName="transform" type="rotate" values="{}" {play}/>"##,
-                rot_vals.join(";")
-            );
-            let _ = writeln!(out, "    <g>");
-            let _ = writeln!(
-                out,
-                r##"      <animateTransform attributeName="transform" type="scale" values="{}" {play}/>"##,
-                scale_vals.join(";")
-            );
-            let _ = writeln!(
-                out,
-                r##"      <polygon points="{local_pts}" fill="{fill_hex}" fill-opacity="{fill_a:.2}" {stroke_attr}/>"##
-            );
-            write_local_ornaments(out, link, scale);
-            let _ = writeln!(out, "    </g></g></g>");
-        } else {
-            let tf = link.rest_world;
-            let (sx, sy) = cam.project(tf.pos);
-            let deg = -tf.rot.angle().to_degrees();
-            let _ = writeln!(
-                out,
-                r##"<g id="{}" transform="translate({sx:.2},{sy:.2}) rotate({deg:.2}) scale({:.3},{:.3})">"##,
-                link.name, tf.scale.x, tf.scale.y
-            );
-            let _ = writeln!(
-                out,
-                r##"      <polygon points="{local_pts}" fill="{fill_hex}" fill-opacity="{fill_a:.2}" {stroke_attr}/>"##
-            );
-            write_local_ornaments(out, link, scale);
-            let _ = writeln!(out, "</g>");
-        }
-    };
-
-    // Emit back-layer 2D cloth garments (z_order < 0) behind character links
-    for cloth in &rig.cloths {
-        if cloth.z_order < 0 {
-            emit_cloth_anim_svg(&mut out, cloth);
-        }
-    }
-
-    let mut drawn = vec![false; rig.links.len()];
-    for layer in &orders {
+    let n = clip.map_or(1, |c| c.num_frames().min(61)).max(1);
+    let mut view = View::new(rig, clip, cam, (0..n).map(|k| clip.map_or(0.0, |c| c.duration) * k as f64 / (n - 1).max(1) as f64).collect());
+    view.play = play;
+    for (nth, layer) in orders.iter().enumerate() {
         if orders.len() > 1 {
             let _ = writeln!(
                 out,
-                r##"<g class="order" visibility="{}"><animate attributeName="visibility" calcMode="discrete" values="{}" keyTimes="{}" {play}/>"##,
+                r##"<g class="order" visibility="{}"><animate attributeName="visibility" calcMode="discrete" values="{}" keyTimes="{}" {}/>"##,
                 layer.shown[0],
                 layer.shown.join(";"),
-                layer.times.join(";")
+                layer.times.join(";"),
+                view.play
             );
         }
-        for &lid in &layer.links {
-            emit_link(&mut out, lid, std::mem::replace(&mut drawn[lid.0], true));
+        for item in rig.draw_items(&layer.links).into_iter().filter(|i| view.shows(i)) {
+            // Each order holds everything, so the first one draws it all.
+            let id = view.id(item);
+            if nth == 0 {
+                view.draw(&mut out, item, Some(&id));
+            } else {
+                let _ = writeln!(out, r##"<use href="#{id}"/>"##);
+            }
         }
         if orders.len() > 1 {
             let _ = writeln!(out, "</g>");
-        }
-    }
-
-    // Deformable SkinnedMesh2D animated per-frame via SMIL <animate attributeName="points"/>
-    for sm in &rig.skinned_meshes {
-        let (fill_hex, fill_a) = rgba_to_svg_hex(sm.mesh.style.fill);
-        let oidx = outline_vertex_indices(sm);
-        if let Some(c) = clip {
-            let mut frames_verts: Vec<Vec<(f64, f64)>> = Vec::with_capacity(sample_n);
-            for k in 0..sample_n {
-                let t = c.duration * (k as f64) / ((sample_n - 1).max(1) as f64);
-                let poses = c.sample_all_links(rig, t);
-                let dv = deform_skinned_mesh_2d(sm, &poses);
-                frames_verts.push(dv.into_iter().map(|p| cam.project(p)).collect());
-            }
-            let _ = writeln!(out, r##"<g id="skinned_{}">"##, sm.name);
-            for &[i0, i1, i2] in &sm.mesh.indices {
-                let tri_vals: Vec<String> = frames_verts
-                    .iter()
-                    .map(|fv| {
-                        let p0 = fv[i0 as usize];
-                        let p1 = fv[i1 as usize];
-                        let p2 = fv[i2 as usize];
-                        format!("{:.2},{:.2} {:.2},{:.2} {:.2},{:.2}", p0.0, p0.1, p1.0, p1.1, p2.0, p2.1)
-                    })
-                    .collect();
-                let init_pts = tri_vals.first().map(String::as_str).unwrap_or("");
-                let _ = writeln!(
-                    out,
-                    r##"  <polygon points="{init_pts}" fill="{fill_hex}" fill-opacity="{fill_a:.2}"><animate attributeName="points" values="{}" {play}/></polygon>"##,
-                    tri_vals.join(";")
-                );
-            }
-            if let Some((sc, sw)) = sm.mesh.style.stroke {
-                if oidx.len() >= 3 {
-                    let (sh, _) = rgba_to_svg_hex(sc);
-                    let px_w = (sw * cam.scale_px_per_m).clamp(0.8, 3.0);
-                    let out_vals: Vec<String> = frames_verts
-                        .iter()
-                        .map(|fv| {
-                            oidx.iter()
-                                .map(|&vi| format!("{:.2},{:.2}", fv[vi].0, fv[vi].1))
-                                .collect::<Vec<_>>()
-                                .join(" ")
-                        })
-                        .collect();
-                    let init_pts = out_vals.first().map(String::as_str).unwrap_or("");
-                    let _ = writeln!(
-                        out,
-                        r##"  <polygon points="{init_pts}" fill="none" stroke="{sh}" stroke-width="{px_w:.2}"><animate attributeName="points" values="{}" {play}/></polygon>"##,
-                        out_vals.join(";")
-                    );
-                }
-            }
-            let _ = writeln!(out, "</g>");
-        } else {
-            let poses: Vec<_> = rig.links.iter().map(|l| l.rest_world).collect();
-            let dv = deform_skinned_mesh_2d(sm, &poses);
-            let _ = writeln!(out, r##"<g id="skinned_{}">"##, sm.name);
-            for &[i0, i1, i2] in &sm.mesh.indices {
-                let p0 = cam.project(dv[i0 as usize]);
-                let p1 = cam.project(dv[i1 as usize]);
-                let p2 = cam.project(dv[i2 as usize]);
-                let _ = writeln!(
-                    out,
-                    r##"  <polygon points="{:.2},{:.2} {:.2},{:.2} {:.2},{:.2}" fill="{fill_hex}" fill-opacity="{fill_a:.2}"/>"##,
-                    p0.0, p0.1, p1.0, p1.1, p2.0, p2.1
-                );
-            }
-            let _ = writeln!(out, "</g>");
-        }
-    }
-
-    // Emit front-layer 2D cloth garments (z_order >= 0) in front of character links
-    for cloth in &rig.cloths {
-        if cloth.z_order >= 0 {
-            emit_cloth_anim_svg(&mut out, cloth);
         }
     }
 

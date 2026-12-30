@@ -77,7 +77,7 @@ pub fn handle_tool_call(engine: &mut BoneDryEngine, params: &Value) -> Result<Va
     let payload: Result<Value, String> = match name {
         "eval" => {
             let code = args["code"].as_str().ok_or("eval requires 'code'")?;
-            let strict = args["strict"].as_bool().unwrap_or(false);
+            let strict = args["strict"].as_bool().unwrap_or(true);
             let prev_deny = engine.deny_warnings;
             engine.deny_warnings = args["deny_warnings"].as_bool().unwrap_or(false);
             let outs: Vec<PathBuf> = args["out"]
@@ -105,16 +105,17 @@ pub fn handle_tool_call(engine: &mut BoneDryEngine, params: &Value) -> Result<Va
                 "rollback" => {
                     let tag = args["tag"].as_str().ok_or("rollback requires 'tag'")?;
                     engine.store.rollback(tag)?;
+                    engine.forget_reports();
                     Ok(json!({ "ok": true, "rolled_back_to": tag }))
                 }
                 "undo" => {
                     engine.store.undo()?;
+                    engine.forget_reports();
                     Ok(json!({ "ok": true }))
                 }
                 "reset" => {
                     engine.store.reset();
-                    engine.last_lint = None;
-                    engine.last_telemetry = None;
+                    engine.forget_reports();
                     engine.captured_outputs.clear();
                     engine.virtual_inputs.clear();
                     Ok(json!({ "ok": true }))

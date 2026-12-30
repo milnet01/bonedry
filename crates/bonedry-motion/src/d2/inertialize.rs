@@ -15,7 +15,7 @@ pub fn transition_inertial_quintic_2d(
     let blend = blend_duration.clamp(1.0 / fps, clip_b.duration.max(1.0 / fps));
     let total_dur = clip_a.duration + clip_b.duration;
     let mut out = Clip2D::new(name, total_dur, fps, false);
-    out.cloth_sim = clip_a.cloth_sim.clone().or_else(|| clip_b.cloth_sim.clone());
+    out.blow_as(&[clip_a, clip_b]);
     out.motors = [clip_b.motors.as_slice(), &clip_a.motors].concat();
 
     let n_a = clip_a.num_frames();

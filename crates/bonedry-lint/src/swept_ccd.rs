@@ -1,8 +1,9 @@
 use crate::bvh::{mesh_min_distance, MeshBvh};
 use bonedry_core::{
-    Aabb, Clip, LinkId, LintIssue, LintReport, LintSeverity, Quat, RigGraph, SweptCollision,
+    Aabb, Clip, Link, LinkId, LintIssue, LintReport, LintSeverity, Quat, RigGraph, SweptCollision,
     Transform, TriMesh, Vec3,
 };
+use std::borrow::Cow;
 use std::f64::consts::PI;
 
 struct LinkMotion {
@@ -72,9 +73,58 @@ impl LinkMotion {
 
 /// One solid of a link.
 struct CcdShape<'a> {
-    mesh: &'a TriMesh,
+    mesh: Cow<'a, TriMesh>,
     bvh: MeshBvh,
     convex: bool,
+}
+
+/// What a link is made of, in its own frame. A link without shapes touches nothing.
+struct Body<'a> {
+    shapes: Vec<CcdShape<'a>>,
+    com: Vec3,
+    /// How far the shapes reach from `com`.
+    r_max: f64,
+    aabb: Aabb,
+}
+
+impl<'a> Body<'a> {
+    /// A link with convex collision hulls (`UCX_*`, from Hullyeah and Forma) is checked by those: they are faster, and
+    /// what runtime physics uses.
+    fn new(link: &'a Link) -> Self {
+        let mut shapes: Vec<CcdShape> = link
+            .collision_hulls
+            .iter()
+            .map(|h| CcdShape { mesh: Cow::Borrowed(&**h), bvh: MeshBvh::build(h), convex: true })
+            .collect();
+        let com = link.inertial.com_local;
+        let mut r_max = link.inertial.max_radius_from_com;
+        let corners = shapes.iter().flat_map(|s| &s.mesh.positions);
+        r_max = corners.fold(r_max, |r, &p| r.max((p - com).length()));
+        if let Some(m) = link.mesh.as_deref().filter(|_| shapes.is_empty()) {
+            let bvh = MeshBvh::build(m);
+            shapes.push(CcdShape { mesh: Cow::Borrowed(m), convex: is_convex(m, &bvh), bvh });
+        }
+        let aabb = shapes.iter().fold(Aabb::EMPTY, |all, s| all.union(&s.mesh.aabb()));
+        Self { shapes, com, r_max, aabb }
+    }
+
+    /// The same body drawn out along its own axes: as it is at both ends of a frame, where they differ.
+    fn stretched(&self, from: Vec3, to: Vec3) -> Body<'static> {
+        let sizes = if (from - to).length() < 1e-9 { &[from][..] } else { &[from, to] };
+        let shapes: Vec<CcdShape<'static>> = sizes
+            .iter()
+            .flat_map(|by| self.shapes.iter().map(move |s| (s, *by)))
+            .map(|(s, by)| {
+                let mesh = TriMesh::new(s.mesh.name.clone(), s.mesh.positions.iter().map(|p| p.comp_mul(by)).collect(), s.mesh.indices.clone());
+                CcdShape { bvh: MeshBvh::build(&mesh), mesh: Cow::Owned(mesh), convex: s.convex }
+            })
+            .collect();
+        let aabb = shapes.iter().fold(Aabb::EMPTY, |all, s| all.union(&s.mesh.aabb()));
+        let com = self.com.comp_mul(from);
+        let reach = |s: &CcdShape| s.mesh.positions.iter().map(|p| p.distance(com)).fold(0.0, f64::max);
+        let r_max = shapes.iter().map(reach).fold(0.0, f64::max);
+        Body { shapes, com, r_max, aabb }
+    }
 }
 
 /// The moment two solids touch, `s` seconds into an interval.
@@ -140,7 +190,7 @@ fn first_contact(a: (&LinkMotion, &CcdShape), b: (&LinkMotion, &CcdShape), until
     let ((ma, sa), (mb, sb)) = (a, b);
     let mut s = 0.0;
     for step in 0.. {
-        let q = mesh_min_distance(sa.mesh, &sa.bvh, &ma.link_transform_at(s), sb.mesh, &sb.bvh, &mb.link_transform_at(s));
+        let q = mesh_min_distance(&sa.mesh, &sa.bvh, &ma.link_transform_at(s), &sb.mesh, &sb.bvh, &mb.link_transform_at(s));
         let normal = (q.point_b - q.point_a).normalize_or_zero();
         if q.distance <= eps_tol {
             return Some(Hit { s, distance: q.distance, point: (q.point_a + q.point_b) * 0.5, normal });
@@ -197,54 +247,9 @@ pub fn check_swept_collisions(rig: &RigGraph, clip: &Clip, eps_tol: f64) -> Lint
         return report;
     }
 
-    // Build BVHs and local AABBs once per link.
-    // When Hullyeah/Forma `UCX_*` convex collision hulls are attached to a link, use those
-    // for swept CCD (faster and matches runtime physics collision proxies).
-    let link_shapes: Vec<Vec<CcdShape>> = rig
-        .links
-        .iter()
-        .map(|l| {
-            if !l.collision_hulls.is_empty() {
-                l.collision_hulls
-                    .iter()
-                    .map(|h| CcdShape { mesh: h, bvh: MeshBvh::build(h), convex: true })
-                    .collect()
-            } else if let Some(ref m) = l.mesh {
-                let bvh = MeshBvh::build(m);
-                vec![CcdShape { mesh: m, convex: is_convex(m, &bvh), bvh }]
-            } else {
-                Vec::new()
-            }
-        })
-        .collect();
-    let local_aabbs: Vec<Aabb> = link_shapes
-        .iter()
-        .map(|shapes| {
-            let mut acc = Aabb::EMPTY;
-            for shape in shapes {
-                acc = acc.union(&shape.mesh.aabb());
-            }
-            acc
-        })
-        .collect();
-    let effective_r_max: Vec<f64> = rig
-        .links
-        .iter()
-        .enumerate()
-        .map(|(li, l)| {
-            if l.collision_hulls.is_empty() {
-                l.inertial.max_radius_from_com
-            } else {
-                let mut r = l.inertial.max_radius_from_com;
-                for shape in &link_shapes[li] {
-                    for &p in &shape.mesh.positions {
-                        r = r.max((p - l.inertial.com_local).length());
-                    }
-                }
-                r
-            }
-        })
-        .collect();
+    let bodies: Vec<Body> = rig.links.iter().map(Body::new).collect();
+    // The last stretch of each link, kept for as long as it lasts.
+    let mut drawn: Vec<Option<((Vec3, Vec3), Body)>> = rig.links.iter().map(|_| None).collect();
 
     // Sample all frame transforms indexed by [frame][link]
     let frame_poses: Vec<Vec<Transform>> = (0..n_frames)
@@ -276,31 +281,35 @@ pub fn check_swept_collisions(rig: &RigGraph, clip: &Clip, eps_tol: f64) -> Lint
             continue;
         }
 
-        let motions: Vec<LinkMotion> = rig
-            .links
+        let poses = |li: usize| (frame_poses[fi][li], frame_poses[fi + 1][li]);
+        for (li, kept) in drawn.iter_mut().enumerate().filter(|(li, _)| !bodies[*li].shapes.is_empty()) {
+            // A minus sign would turn the faces inside out, so a mirrored part is checked unmirrored.
+            let sizes = (poses(li).0.scale.abs(), poses(li).1.scale.abs());
+            if (sizes.0 - Vec3::ONE).length() < 1e-6 && (sizes.1 - Vec3::ONE).length() < 1e-6 {
+                *kept = None;
+            } else if kept.as_ref().is_none_or(|(last, _)| *last != sizes) {
+                *kept = Some((sizes, bodies[li].stretched(sizes.0, sizes.1)));
+            }
+        }
+        let bodies: Vec<&Body> = bodies.iter().zip(&drawn).map(|(b, d)| d.as_ref().map_or(b, |d| &d.1)).collect();
+        let motions: Vec<LinkMotion> = bodies
             .iter()
             .enumerate()
-            .map(|(li, link)| {
-                LinkMotion::from_interval(
-                    frame_poses[fi][li],
-                    frame_poses[fi + 1][li],
-                    dt,
-                    link.inertial.com_local,
-                    effective_r_max[li],
-                    &local_aabbs[li],
-                )
+            .map(|(li, body)| {
+                let rigid = |tf: Transform| Transform::from_pos_rot(tf.pos, tf.rot);
+                LinkMotion::from_interval(rigid(poses(li).0), rigid(poses(li).1), dt, body.com, body.r_max, &body.aabb)
             })
             .collect();
 
         for i in 0..rig.links.len() {
-            if link_shapes[i].is_empty() {
+            if bodies[i].shapes.is_empty() {
                 continue;
             }
             for j in (i + 1)..rig.links.len() {
                 if rig.is_contact_excluded(LinkId(i), LinkId(j)) {
                     continue;
                 }
-                if link_shapes[j].is_empty() {
+                if bodies[j].shapes.is_empty() {
                     continue;
                 }
 
@@ -314,8 +323,8 @@ pub fn check_swept_collisions(rig: &RigGraph, clip: &Clip, eps_tol: f64) -> Lint
                 if fi == 0 {
                     let (tf_a, tf_b) = (ma.link_transform_at(0.0), mb.link_transform_at(0.0));
                     let inside = |inner: usize, tf_in: &Transform, outer: usize, tf_out: &Transform| {
-                        link_shapes[inner].iter().find_map(|a| {
-                            link_shapes[outer].iter().find_map(|b| point_inside(a.mesh, tf_in, b.mesh, tf_out)).map(|p| (inner, outer, p))
+                        bodies[inner].shapes.iter().find_map(|a| {
+                            bodies[outer].shapes.iter().find_map(|b| point_inside(&a.mesh, tf_in, &b.mesh, tf_out)).map(|p| (inner, outer, p))
                         })
                     };
                     if let Some((inner, outer, point)) = inside(i, &tf_a, j, &tf_b).or_else(|| inside(j, &tf_b, i, &tf_a)) {
@@ -327,8 +336,8 @@ pub fn check_swept_collisions(rig: &RigGraph, clip: &Clip, eps_tol: f64) -> Lint
 
                 // Narrowphase, for each pair of shapes up to the earliest contact so far
                 let mut first: Option<Hit> = None;
-                for a in &link_shapes[i] {
-                    for b in &link_shapes[j] {
+                for a in &bodies[i].shapes {
+                    for b in &bodies[j].shapes {
                         let until = first.as_ref().map_or(dt, |h| h.s);
                         first = first_contact((ma, a), (mb, b), until, dt, eps_tol).or(first);
                     }

@@ -50,6 +50,7 @@ pub extern "C" fn bonedry_session_new() -> u32 {
 
 /// # Safety
 /// Pointers must reference valid UTF-8 path and raw file bytes inside WASM linear memory.
+/// A null `data_ptr` takes the file away again.
 #[no_mangle]
 pub unsafe extern "C" fn bonedry_mount_file(
     sid: u32,
@@ -62,16 +63,15 @@ pub unsafe extern "C" fn bonedry_mount_file(
     let Ok(path_str) = std::str::from_utf8(path_bytes) else {
         return -1;
     };
-    let data = if data_len > 0 && !data_ptr.is_null() {
-        slice::from_raw_parts(data_ptr, data_len).to_vec()
-    } else {
-        Vec::new()
-    };
     let mut guard = sessions().lock().unwrap();
     let Some(sess) = guard.get_mut(sid as usize) else {
         return -2;
     };
-    sess.engine.mount_file(path_str.to_string(), data);
+    if data_ptr.is_null() {
+        sess.engine.unmount_file(path_str);
+    } else {
+        sess.engine.mount_file(path_str.to_string(), slice::from_raw_parts(data_ptr, data_len).to_vec());
+    }
     0
 }
 

@@ -7,9 +7,7 @@ fresh deterministic seeds, and exports a zero-dependency `.bdpol.json` policy re
 BoneDry CLI / WASM / Forma Goal Planner rollouts (`policy_rollout` / `policy_blend`).
 """
 import argparse
-import importlib.util
 import json
-import math
 import os
 import time
 from pathlib import Path
@@ -18,114 +16,23 @@ import numpy as np
 import torch
 import torch.nn as nn
 
-
-class RunningNorm:
-    def __init__(self, shape):
-        self.mean = np.zeros(shape, dtype=np.float64)
-        self.var = np.ones(shape, dtype=np.float64)
-        self.count = 1e-4
-
-    def update(self, x):
-        x = np.asarray(x, dtype=np.float64)
-        batch_mean = x.mean(axis=0)
-        batch_var = x.var(axis=0)
-        batch_count = x.shape[0]
-        delta = batch_mean - self.mean
-        tot = self.count + batch_count
-        new_mean = self.mean + delta * batch_count / tot
-        m_a = self.var * self.count
-        m_b = batch_var * batch_count
-        m2 = m_a + m_b + np.square(delta) * self.count * batch_count / tot
-        self.mean = new_mean
-        self.var = m2 / tot
-        self.count = tot
-
-    def normalize(self, x):
-        std = np.sqrt(np.maximum(self.var, 1e-6))
-        return np.clip((x - self.mean) / std, -10.0, 10.0).astype(np.float32)
-
-
-class ActorCritic(nn.Module):
-    def __init__(self, obs_dim, act_dim, hidden=64):
-        super().__init__()
-        self.actor = nn.Sequential(
-            nn.Linear(obs_dim, hidden),
-            nn.Tanh(),
-            nn.Linear(hidden, hidden),
-            nn.Tanh(),
-            nn.Linear(hidden, act_dim),
-            nn.Tanh(),
-        )
-        self.critic = nn.Sequential(
-            nn.Linear(obs_dim, hidden),
-            nn.Tanh(),
-            nn.Linear(hidden, hidden),
-            nn.Tanh(),
-            nn.Linear(hidden, 1),
-        )
-        self.log_std = nn.Parameter(torch.full((act_dim,), -0.45))
-
-        for m in self.modules():
-            if isinstance(m, nn.Linear):
-                nn.init.orthogonal_(m.weight, gain=math.sqrt(2.0))
-                nn.init.zeros_(m.bias)
-        nn.init.orthogonal_(self.actor[-2].weight, gain=0.05)
-        nn.init.orthogonal_(self.critic[-1].weight, gain=1.0)
-
-    def get_action_and_value(self, x, action=None):
-        mean = self.actor(x)
-        std = torch.exp(self.log_std.clamp(-2.4, 0.35)).expand_as(mean)
-        dist = torch.distributions.Normal(mean, std)
-        if action is None:
-            action = dist.sample()
-        log_prob = dist.log_prob(action).sum(-1)
-        entropy = dist.entropy().sum(-1)
-        value = self.critic(x).squeeze(-1)
-        return action, log_prob, entropy, value
-
-
-def load_puffer_module(puffer_py_path: Path):
-    spec = importlib.util.spec_from_file_location("bonedry_rig_env_mod", str(puffer_py_path))
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    return mod
+from ppo_common import ActorCritic, RunningNorm, load_env_module, write_bdpol
 
 
 def export_bdpol(model: ActorCritic, norm: RunningNorm, rig_spec: dict, total_steps: int, sps: float, eval_rate: float, out_path: Path):
-    linears = [m for m in model.actor if isinstance(m, nn.Linear)]
-    layers = []
-    for i, lin in enumerate(linears):
-        w = lin.weight.detach().cpu().numpy().astype(np.float64)
-        b = lin.bias.detach().cpu().numpy().astype(np.float64)
-        layers.append({
-            "in_dim": int(w.shape[1]),
-            "out_dim": int(w.shape[0]),
-            "weights": [round(float(v), 6) for v in w.reshape(-1)],
-            "bias": [round(float(v), 6) for v in b.reshape(-1)],
-            "activation": "tanh",
-        })
     ee_idx = int(rig_spec.get("ee_link", 0))
     ee_name = rig_spec["links"][ee_idx]["name"] if rig_spec.get("links") else ""
-    payload = {
-        "format": "bdpol/1.0",
-        "obs_dim": int(norm.mean.shape[0]),
-        "act_dim": int(linears[-1].out_features),
-        "obs_mean": [round(float(v), 6) for v in norm.mean],
-        "obs_std": [round(float(v), 6) for v in np.sqrt(np.maximum(norm.var, 1e-6))],
-        "layers": layers,
-        "metadata": {
-            "trainer": "bonedry-puffer-rig-ppo",
-            "env_name": f"BoneDryRig-{rig_spec.get('rig_name', 'custom')}",
-            "total_steps": int(total_steps),
-            "sps": round(float(sps), 1),
-            "eval_survival_rate": round(float(eval_rate), 4),
-            "task": rig_spec.get("task", "reach"),
-            "end_effector": ee_name,
-            "joint_names": list(rig_spec.get("actuated_joints", [])),
-        },
+    metadata = {
+        "trainer": "bonedry-puffer-rig-ppo",
+        "env_name": f"BoneDryRig-{rig_spec.get('rig_name', 'custom')}",
+        "total_steps": int(total_steps),
+        "sps": round(float(sps), 1),
+        "eval_survival_rate": round(float(eval_rate), 4),
+        "task": rig_spec.get("task", "reach"),
+        "end_effector": ee_name,
+        "joint_names": list(rig_spec.get("actuated_joints", [])),
     }
-    out_path.parent.mkdir(parents=True, exist_ok=True)
-    out_path.write_text(json.dumps(payload, separators=(",", ":")))
+    write_bdpol(model, norm, metadata, out_path)
 
 
 @torch.no_grad()
@@ -163,7 +70,7 @@ def main():
     np.random.seed(args.seed)
     torch.set_num_threads(4)
 
-    mod = load_puffer_module(Path(args.env_py))
+    mod = load_env_module(Path(args.env_py))
     env_cls = mod.BoneDryRigPufferEnv
     env = env_cls(num_envs=args.num_envs, seed=args.seed, lib_path=args.lib)
     obs_dim, act_dim = env.obs_dim, env.act_dim
@@ -213,12 +120,12 @@ def main():
             b_obs[t] = x_norm
             with torch.no_grad():
                 act_t, logp_t, _ent, val_t = model.get_action_and_value(torch.from_numpy(x_norm))
-            act_np = np.clip(act_t.numpy(), -1.0, 1.0)
-            b_act[t] = act_np
+            # The drawn action, not the clipped one: its log-probability is the one stored.
+            b_act[t] = act_t.numpy()
             b_logp[t] = logp_t.numpy()
             b_val[t] = val_t.numpy()
 
-            obs, rew, done, _trunc, _ = env.step(act_np)
+            obs, rew, done, _trunc, _ = env.step(np.clip(b_act[t], -1.0, 1.0))
             b_rew[t] = rew
             b_done[t] = done.astype(np.float32)
             total_steps += N

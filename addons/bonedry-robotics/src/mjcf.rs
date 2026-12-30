@@ -1,16 +1,10 @@
 use bonedry_core::{
+    xml_escape,
     EqualityConstraint, ExportArtifact, ExportContext, ExporterAddon, Joint, JointId, JointKind, LinkId, PistonSpec,
     RigGraph, Transform, Vec3,
 };
 use std::collections::HashMap;
 use std::fmt::Write;
-
-fn xml_escape(s: &str) -> String {
-    s.replace('&', "&amp;")
-        .replace('"', "&quot;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-}
 
 /// Shortest round-trip decimal for `x`: the parser reads back the exact same f64.
 fn fmt_f(x: f64) -> String {
@@ -123,7 +117,7 @@ pub fn emit_mjcf_xml(rig: &RigGraph) -> String {
     let _ = writeln!(xml, "  <worldbody>");
     for l in rig.links.iter().filter(|l| !held[l.id.0]) {
         let free = pulled[l.id.0] && !l.is_static && l.id != rig.root;
-        emit_body_rec(&mut xml, rig, l.id, if free { "<freejoint/>" } else { "" }, &Transform::IDENTITY, &children_map, 2);
+        emit_bodies(&mut xml, rig, l.id, if free { "<freejoint/>" } else { "" }, &children_map);
     }
     let _ = writeln!(xml, "  </worldbody>");
 
@@ -304,16 +298,36 @@ fn piston_ends(p: &PistonSpec) -> [(LinkId, Vec3); 2] {
     [(p.base_link, p.base_anchor), (p.target_link, p.target_anchor)]
 }
 
-fn emit_body_rec(
-    xml: &mut String,
-    rig: &RigGraph,
-    link_id: LinkId,
-    joint: &str,
-    parent_world: &Transform,
-    children_map: &HashMap<LinkId, Vec<(LinkId, String)>>,
-    depth: usize,
-) {
-    let ind = "  ".repeat(depth);
+/// The start and the end of a body, waiting to be written.
+enum Step<'a> {
+    Open { link: LinkId, joint: &'a str, parent_world: Transform, depth: usize },
+    Close { depth: usize },
+}
+
+/// As far as the lines are indented: a skeleton may be thousands of bones deep.
+fn indent(depth: usize) -> String {
+    "  ".repeat(depth.min(40))
+}
+
+/// The body of `first` with all that hangs from it.
+fn emit_bodies(xml: &mut String, rig: &RigGraph, first: LinkId, joint: &str, children_map: &HashMap<LinkId, Vec<(LinkId, String)>>) {
+    let mut todo = vec![Step::Open { link: first, joint, parent_world: Transform::IDENTITY, depth: 2 }];
+    while let Some(step) = todo.pop() {
+        match step {
+            Step::Close { depth } => {
+                let _ = writeln!(xml, "{}</body>", indent(depth));
+            }
+            Step::Open { link, joint, parent_world, depth } => {
+                emit_body_start(xml, rig, link, joint, &parent_world, &indent(depth));
+                todo.push(Step::Close { depth });
+                let children = children_map.get(&link).into_iter().flatten().rev();
+                todo.extend(children.map(|(child, joint)| Step::Open { link: *child, joint, parent_world: rig.links[link.0].rest_world, depth: depth + 1 }));
+            }
+        }
+    }
+}
+
+fn emit_body_start(xml: &mut String, rig: &RigGraph, link_id: LinkId, joint: &str, parent_world: &Transform, ind: &str) {
     let link = &rig.links[link_id.0];
     let local_tf = parent_world.inverse_rigid().compose(&link.rest_world);
 
@@ -379,14 +393,6 @@ fn emit_body_rec(
     };
     rig.tendons.iter().for_each(|td| sites(&td.name, &td.via_sites));
     rig.pistons.iter().filter(|p| !p.has_halves()).for_each(|p| sites(&p.name, &piston_ends(p)));
-
-    if let Some(children) = children_map.get(&link_id) {
-        for (cid, joint) in children {
-            emit_body_rec(xml, rig, *cid, joint, &link.rest_world, children_map, depth + 1);
-        }
-    }
-
-    let _ = writeln!(xml, "{ind}</body>");
 }
 
 pub struct MjcfExporter;

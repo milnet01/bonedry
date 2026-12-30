@@ -89,6 +89,7 @@ fn rotational_conservative_advancement_catches_midframe_tunneling_collision() {
         declared_travel_dir: None,
         declared_facing: None,
         times: vec![0.0, 0.2],
+        figures: Vec::new(),
         link_tracks: vec![
             LinkTrack {
                 link_id: rig.link_id("post").unwrap(),

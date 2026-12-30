@@ -1610,12 +1610,13 @@ clip = rig
           return { error: failed ? resp.error ?? resp.result.content[0].text : null, artifacts };
         },
         mountFile(name, data) {
-          mounted.set(name, data);
           const p = writeBytes(encoder.encode(name));
           const d = writeBytes(data);
-          ex.bonedry_mount_file(sid, p.ptr, p.len, d.ptr, d.len);
+          const rc = ex.bonedry_mount_file(sid, p.ptr, p.len, d.ptr, d.len);
           freeBytes(p);
           freeBytes(d);
+          if (rc !== 0) throw new Error(`bonedry_mount_file failed with code ${rc}`);
+          mounted.set(name, data);
         },
         callJson(obj) {
           const req = writeBytes(encoder.encode(JSON.stringify(obj)));
@@ -1782,8 +1783,14 @@ clip = rig
       const u8 = new Uint8Array(await file.arrayBuffer());
       // The name goes into the script, inside quotes and a comment.
       const name = file.name.replace(/["\\\p{Cc}]/gu, "_");
-      wasm.mountFile(name, u8);
-      wasm.mountFile("-", u8);
+      try {
+        wasm.mountFile(name, u8);
+        wasm.mountFile("-", u8);
+      } catch (e) {
+        mountedLabel.textContent = `${name} did not load`;
+        toast("File did not load", e.message);
+        return;
+      }
       const kb = (u8.length / 1024).toFixed(1);
       mountedLabel.textContent = `VFS: ${name} (${kb} KB)`;
       if (name.toLowerCase().endsWith(".svg")) {

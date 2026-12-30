@@ -81,6 +81,10 @@ pub(crate) fn is_2d_call(
     ) {
         return true;
     }
+    if matches!(call.name.as_str(), "export" | "animate") {
+        let named = if matches!(input, RuntimeVal::Rig(_) | RuntimeVal::ClipBuilder(_)) { None } else { get_pos_or_kw(&call.args, 0, "rig") };
+        return named.and_then(|v| v.as_str().ok()).is_some_and(|n| matches!(env.get(n), Some(RuntimeVal::Rig2D(_))));
+    }
     if matches!(
         call.name.as_str(),
         "pack_clips" | "mirror_clip" | "additive_layer" | "transition" | "pair_scene"
@@ -147,8 +151,19 @@ fn hold_with(body: &[LinkTrack2D], holds: &[usize], link: Option<LinkId>, frames
 /// Simulate the garments of a clip, and of the clips packed in it, that have no movement yet.
 pub(crate) fn hang_cloth_2d(rig: &Rig2D, clip: &mut Clip2D) {
     if clip.cloth_tracks.len() < rig.cloths.len() {
-        let cfg = clip.cloth_sim.clone().unwrap_or_default();
-        simulate_cloth_2d(rig, clip, &cfg);
+        let winds = clip.winds();
+        let mut tracks = Vec::new();
+        for (links, cfg) in &winds {
+            let part = (winds.len() > 1).then(|| {
+                let mut part = rig.clone();
+                part.cloths.retain(|c| links.contains(&c.pins.first().map_or(0, |p| p.link.0)));
+                part
+            });
+            clip.cloth_tracks.clear();
+            simulate_cloth_2d(part.as_ref().unwrap_or(rig), clip, cfg);
+            tracks.append(&mut clip.cloth_tracks);
+        }
+        clip.cloth_tracks = tracks;
         for (track, cloth) in clip.cloth_tracks.iter_mut().zip(&rig.cloths) {
             let link = cloth.pins.first().map(|p| p.link);
             hold_with(&clip.link_tracks, &clip.holds, link, &mut track.frames);
@@ -183,6 +198,9 @@ pub(crate) struct Moving2D {
     /// How many of the joint moves, keyframes and draw orders `clip` has.
     pub(crate) laid: [usize; 3],
     pub(crate) clip: Option<Box<Clip2D>>,
+    /// The keyframes that a finished clip came with, and those of each clip packed with it: a joint move that poses a
+    /// keyed bone anew has them laid over it again.
+    pub(crate) held_keys: Vec<Vec<Keyframe2DSpec>>,
 }
 
 impl Moving2D {
@@ -201,8 +219,26 @@ impl Moving2D {
             draw_orders: Vec::new(),
             laid: [0; 3],
             clip: None,
+            held_keys: Vec::new(),
         };
         Box::new(empty).with(clip)
+    }
+
+    /// [`Self::of`] with the keyframes that the clip and those packed with it have.
+    pub(crate) fn of_keyed(rig: Box<Rig2D>, clip: Clip2D, keys: Vec<Vec<Keyframe2DSpec>>) -> RuntimeVal {
+        let mut done = Self::of(rig, clip);
+        if let RuntimeVal::ClipBuilder2D(m) = &mut done {
+            m.held_keys = keys;
+        }
+        done
+    }
+
+    /// The keyframes of the clip and of each clip packed with it.
+    pub(crate) fn all_keys(&self) -> Vec<Vec<Keyframe2DSpec>> {
+        let mut keys = self.held_keys.clone();
+        keys.resize(1 + self.clip.as_ref().map_or(0, |c| c.packed_clips.len()), Vec::new());
+        keys[0].extend(self.keyframes.iter().cloned());
+        keys
     }
 
     /// The same figure with a new movement, over which the joint moves, keyframes and draw orders are laid again.
@@ -218,6 +254,7 @@ impl Moving2D {
         self.fps = clip.fps;
         self.looped = clip.looped;
         self.laid = [0; 3];
+        self.held_keys.clear();
         self.clip = Some(Box::new(clip));
         RuntimeVal::ClipBuilder2D(self)
     }
@@ -232,7 +269,7 @@ impl Moving2D {
     /// not have yet. The joint moves go to the clips packed with it too.
     #[inline(never)]
     pub(crate) fn lay(&mut self) -> &mut Clip2D {
-        let Self { rig, name, duration, fps, looped, actuates, ik_tracks, keyframes, draw_orders, laid, clip } = self;
+        let Self { rig, name, duration, fps, looped, actuates, ik_tracks, keyframes, draw_orders, laid, clip, held_keys } = self;
         let on = |drives: &[(ActuateTarget2D, Swing)], looped: bool| -> Vec<ActuateTarget2D> {
             let drive = |(t, swing): &(ActuateTarget2D, Swing)| {
                 let (continuous, cyclic) = swing.on(looped);
@@ -256,8 +293,11 @@ impl Moving2D {
         if laid[0] < actuates.len() {
             let new = &actuates[laid[0]..];
             posed_anew = apply_actuate_2d(rig, clip, &on(new, clip.looped));
-            for c in &mut clip.packed_clips {
-                apply_actuate_2d(rig, c, &on(new, c.looped));
+            for (k, c) in clip.packed_clips.iter_mut().enumerate() {
+                let posed_anew = apply_actuate_2d(rig, c, &on(new, c.looped));
+                let mut keys = held_keys.get(k + 1).cloned().unwrap_or_default();
+                keys.retain(|key| posed_anew[key.link.0]);
+                apply_keyframes_2d(rig, c, &keys, &[]);
                 c.cloth_tracks.clear();
             }
         }
@@ -267,7 +307,7 @@ impl Moving2D {
         }
         // A keyframe laid before the joint moves counts over them all the same.
         let (old, new) = keyframes.split_at(laid[1]);
-        let mut keys = old.to_vec();
+        let mut keys = [held_keys.first().map_or(&[][..], |k| k), old].concat();
         keys.retain(|key| posed_anew[key.link.0]);
         keys.extend_from_slice(new);
         apply_keyframes_2d(rig, clip, &keys, &draw_orders[laid[2]..]);
@@ -786,11 +826,7 @@ pub(crate) fn eval_call_2d(
             let tl = bone_2d(&rig, call, need(call, "target")?)?;
             let ba = vec2_kw(&call.args, "base_anchor", Vec2::ZERO)? * sc;
             let ta = vec2_kw(&call.args, "target_anchor", Vec2::ZERO)? * sc;
-            let stroke = get_kw(&call.args, "stroke")
-                .map(|v| v.as_pair_f64())
-                .transpose()?
-                .map(|(a, b)| (a * sc, b * sc))
-                .unwrap_or((0.05, 0.50));
+            let stroke = range_kw(&call.args, "stroke")?.map_or((0.05, 0.50), |(a, b)| (a * sc, b * sc));
             rig.equalities.push(EqualityConstraint2D::Piston {
                 name,
                 base_link: bl,
@@ -929,6 +965,12 @@ pub(crate) fn eval_call_2d(
 
         // 2D Animation Pipeline
         "animate" | "animate_2d" => {
+            // animate("rig") alone starts from the rig of that name.
+            let input = match (input, get_pos_or_kw(&call.args, 0, "rig").and_then(|v| v.as_str().ok()).and_then(|n| env.get(n))) {
+                (RuntimeVal::Rig2D(rig), _) => RuntimeVal::Rig2D(rig),
+                (_, Some(RuntimeVal::Rig2D(rig))) => RuntimeVal::Rig2D(rig.clone()),
+                (other, _) => other,
+            };
             let rig = rig_with_bones_2d(input, &call.name)?;
             let name = str_kw(&call.args, "name", "clip_2d")?.to_string();
             let duration = f64_kw(&call.args, "duration", 2.0)?;
@@ -947,6 +989,7 @@ pub(crate) fn eval_call_2d(
                 draw_orders: Vec::new(),
                 laid: [0; 3],
                 clip: None,
+                held_keys: Vec::new(),
             })))
         }
 
@@ -978,11 +1021,21 @@ pub(crate) fn eval_call_2d(
                 }
             }
             let mut init_vels = HashMap::new();
-            if let Some(push_v) = opt_vec2(get_kw(&call.args, "impulse"))? {
-                let target_link = opt_str(get_kw(&call.args, "target"))?
-                    .and_then(|n| m.rig.link_id(n))
-                    .unwrap_or(m.rig.root);
-                init_vels.insert(target_link, (push_v, 0.0));
+            let pushes = match get_kw(&call.args, "impulse") {
+                None => Vec::new(),
+                Some(list @ Value::List(_)) => parse_vec2_list(Some(list), 1.0)?,
+                Some(one) => vec![one.as_vec2()?],
+            };
+            let targets = bones_2d(&m.rig, call, get_kw(&call.args, "target"))?;
+            let targets = if targets.is_empty() { vec![m.rig.root] } else { targets };
+            // One push goes to every target; several need a target each.
+            if pushes.len() > 1 && pushes.len() != targets.len() {
+                return Err(format!("simulate(): {} impulses need as many targets, and there are {}", pushes.len(), targets.len()));
+            }
+            for (k, link) in targets.iter().enumerate() {
+                if let Some(push) = pushes.get(k).or(pushes.first()) {
+                    init_vels.insert(*link, (*push, 0.0));
+                }
             }
 
             let cfg = XpbdConfig2D {
@@ -1077,6 +1130,9 @@ pub(crate) fn eval_call_2d(
                     &mut clip,
                     &CollisionResolveConfig2D::default(),
                 );
+            }
+            for spec in &m.ik_tracks {
+                engine.note_ik_miss(&clip.name, &m.rig.links[spec.link.0].name, bonedry_motion::ik_track_miss_2d(&clip, spec));
             }
             Ok(m.with(clip))
         }
@@ -1248,7 +1304,20 @@ pub(crate) fn eval_call_2d(
 
         "export" => {
             // Handed on as it was exported, so the strict check and any later stage see the same clip.
-            let mut done = input;
+            let mut done = match input {
+                RuntimeVal::Rig2D(_) | RuntimeVal::ClipBuilder2D(_) => input,
+                _ => {
+                    let rname = name_at(call, 0, "rig")?;
+                    let Some(RuntimeVal::Rig2D(rig)) = env.get(rname) else { return Err(format!("export(): '{rname}' is not a rig")) };
+                    match opt_str(get_pos_or_kw(&call.args, 1, "clip"))? {
+                        Some(cname) => match env.get(cname) {
+                            Some(RuntimeVal::ClipBuilder2D(m)) => RuntimeVal::ClipBuilder2D(Box::new(Moving2D { rig: Box::new(rig.clone()), ..(**m).clone() })),
+                            _ => return Err(format!("export(): '{cname}' is not a clip")),
+                        },
+                        None => RuntimeVal::Rig2D(rig.clone()),
+                    }
+                }
+            };
             if let RuntimeVal::ClipBuilder2D(m) = &mut done {
                 m.lay();
                 m.finish();

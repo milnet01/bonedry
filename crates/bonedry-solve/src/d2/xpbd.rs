@@ -226,21 +226,7 @@ pub struct XpbdSolver2D {
 impl XpbdSolver2D {
     #[must_use]
     pub fn from_rig(rig: &Rig2D, config: XpbdConfig2D) -> Self {
-        // Propagate static flag across Fixed joints anchored to a static parent
-        let mut eff_static: Vec<bool> = rig.links.iter().map(|l| l.is_static).collect();
-        let mut changed = true;
-        while changed {
-            changed = false;
-            for j in &rig.joints {
-                if matches!(j.kind, JointKind2D::Fixed)
-                    && eff_static[j.parent.0]
-                    && !eff_static[j.child.0]
-                {
-                    eff_static[j.child.0] = true;
-                    changed = true;
-                }
-            }
-        }
+        let eff_static = rig.held_still();
 
         let mut bodies = Vec::with_capacity(rig.links.len());
         for (li, link) in rig.links.iter().enumerate() {

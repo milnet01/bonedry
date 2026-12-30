@@ -1,7 +1,7 @@
 use bonedry_bind::{bind_rigid_assembly, PartInput};
 use bonedry_core::{Axis, EqualityConstraint, JointKind, PistonSpec, Quat, Transform, TriMesh, Vec3};
 use bonedry_solve::{
-    solve_sdls_ik, solve_two_bone_ik, EffectorTarget, JointDrive, SdlsConfig, SecondaryTask,
+    solve_sdls_ik, solve_sdls_ik_with_balls, solve_two_bone_ik, EffectorTarget, JointDrive, SdlsConfig, SecondaryTask,
     XpbdConfig, XpbdSolver,
 };
 use std::collections::HashMap;
@@ -387,4 +387,31 @@ fn the_solver_holds_the_twist_of_a_swung_ball_joint_at_its_limit() {
             assert!((held - twist.clamp(-45.0, 45.0)).abs() < 0.05, "swung about {about:?}, a twist of {twist} is held at {held:.2}");
         }
     }
+}
+
+/// An arm whose shoulder stands at its limit bends its elbow instead, and reaches all that it can (BONEDRY-0134).
+#[test]
+fn ik_works_round_a_ball_joint_at_its_limit() {
+    let part = |name: &str, at: Vec3| PartInput { name: name.into(), mesh: Arc::new(TriMesh::make_box(name, 0.1, 0.1, 0.1)), rest_world: Transform::from_pos(at), tags: Vec::new() };
+    let mut rig = bind_rigid_assembly("arm", &[part("a", Vec3::ZERO), part("b", Vec3::Z * 0.5), part("c", Vec3::Z * 1.0)], Some("a"), 1000.0).unwrap();
+    let [a, b, c] = ["a", "b", "c"].map(|n| rig.link_id(n).unwrap());
+    let ball = |swing: f64| JointKind::Ball { swing_limit: Some(swing), twist_limit: Some((-0.5, 0.5)) };
+    rig.add_joint_world("shoulder", a, b, ball(0.4), Vec3::ZERO, Vec3::Z, 0.0);
+    rig.add_joint_world("elbow", b, c, ball(1.4), Vec3::Z * 0.7, Vec3::Z, 0.0);
+    let (mut missed, mut worst) = (0, 0.0f64);
+    for k in 0..60 {
+        let k = f64::from(k);
+        let lean = |by: f64, way: f64| Quat::exp_so3(Vec3::new(way.cos(), way.sin(), 0.0) * by);
+        let (first, second) = (lean(0.38, k * 2.4), lean(0.2 + 0.018 * k, k * 1.7));
+        let target_world = first.rotate_vec3(Vec3::Z * 0.7 + second.rotate_vec3(Vec3::Z * 0.6));
+        let target = EffectorTarget { link_id: c, local_tip: Vec3::Z * 0.3, target_world, weight: 1.0 };
+        // From the far side of what the shoulder allows.
+        let from = lean(0.4, k * 2.4 + 2.5);
+        let done = solve_sdls_ik_with_balls(&rig, &[0.0; 2], &[from, Quat::IDENTITY], &[target], None, &SdlsConfig::default());
+        let swing = done.ball_turns[0].swing_twist(Vec3::Z).0.log_so3().length();
+        assert!(swing < 0.4 + 1e-6, "the shoulder leans {swing}");
+        missed += usize::from(done.final_error_m > 1e-3);
+        worst = worst.max(done.final_error_m);
+    }
+    assert_eq!(missed, 0, "of 60 places in reach; the worst is {worst:.3} m off");
 }

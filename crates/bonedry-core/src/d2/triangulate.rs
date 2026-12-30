@@ -16,6 +16,9 @@ pub fn polygon_signed_area(pts: &[Vec2]) -> f64 {
     0.5 * sum
 }
 
+/// The most corners a filled outline keeps; of a finer one, evenly spread corners stay.
+pub const MAX_CORNERS: usize = 4096;
+
 /// Ensure a simple polygon has counter-clockwise winding and no adjacent duplicate vertices.
 #[must_use]
 pub fn clean_polygon_ccw(pts: &[Vec2]) -> Vec<Vec2> {
@@ -27,6 +30,10 @@ pub fn clean_polygon_ccw(pts: &[Vec2]) -> Vec<Vec2> {
     }
     while out.len() > 2 && out[0].distance_sq(out[out.len() - 1]) <= 1e-14 {
         out.pop();
+    }
+    // Cutting an outline into triangles takes the square of its corners in time, or worse.
+    if out.len() > MAX_CORNERS {
+        out = (0..MAX_CORNERS).map(|k| out[k * out.len() / MAX_CORNERS]).collect();
     }
     if polygon_signed_area(&out) < 0.0 {
         out.reverse();

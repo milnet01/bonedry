@@ -12,7 +12,7 @@ use crate::d2::raster2d::{
     Canvas2D, Frame2DRenderOpts, OrthoCamera2D,
 };
 use crate::png::encode_rgb_png;
-use bonedry_core::d2::angle_diff;
+use bonedry_core::d2::wrap_angle_pi;
 use bonedry_core::{Clip2D, Joint2D, LintReport, Rig2D, Transform2D, Vec2};
 
 fn put_px(buf: &mut [u8], w: usize, h: usize, x: i32, y: i32, c: [u8; 3]) {
@@ -152,8 +152,7 @@ fn draw_text(buf: &mut [u8], w: usize, h: usize, x0: usize, y0: usize, text: &st
 
 /// How far a joint is turned from rest, in radians; the same on a mirrored figure.
 fn joint_turn_2d(rig: &Rig2D, j: &Joint2D, poses: &[Transform2D]) -> f64 {
-    let (parent, child) = (&poses[j.parent.0], &poses[j.child.0]);
-    angle_diff(j.rest_rel_angle, j.side(rig, parent) * (child.rot.angle() - parent.rot.angle()))
+    wrap_angle_pi(j.value_at(rig, &poses[j.parent.0], &poses[j.child.0]))
 }
 
 /// Render a 1600×1120 2D telemetry PNG combining 8 orthographic SSAA frames and 3 live trajectory plots.

@@ -2,12 +2,14 @@
 //! for both 3D (`RigGraph`/`Clip`) and 2D (`Rig2D`/`Clip2D`).
 
 use crate::d2::procedural::{init_link_tracks_2d, push_frame_poses_2d};
+use crate::procedural::{init_link_tracks, push_frame_poses};
 use bonedry_bind::limp_range_2d;
 use bonedry_core::d2::angle_diff;
 use bonedry_core::{
-    AnimEvent, Clip, Clip2D, JointKind2D, LinkId, LinkTrack, Quat, Rig2D, RigGraph, Rot2, Shape2D, Transform2D, Vec2, Vec3,
+    AnimEvent, Clip, Clip2D, JointKind, JointKind2D, Link, LinkId, Rig2D, RigGraph, Rot2, Shape2D, Transform,
+    Transform2D, Vec2, Vec3,
 };
-use bonedry_solve::{XpbdConfig2D, XpbdSolver2D};
+use bonedry_solve::{XpbdConfig, XpbdConfig2D, XpbdSolver, XpbdSolver2D};
 use std::collections::HashMap;
 
 /// Transition an animated 3D clip seamlessly into live articulated XPBD ragdoll collapse at `trigger_time`,
@@ -22,196 +24,175 @@ pub fn generate_ragdoll_death_3d(
     name: impl Into<String>,
 ) -> Clip {
     let fps = src_clip.fps.max(24.0);
-    let dt_frame = 1.0 / fps;
     let trig = trigger_time.clamp(0.0, src_clip.duration);
     let total_dur = (trig + extra_duration.max(0.5)).max(0.6);
     let mut out = Clip::new(name, total_dur, fps, false);
-    out.cloth_sim = src_clip.cloth_sim.clone();
+    out.blow_as(&[src_clip]);
     out.motors = src_clip.motors.clone();
-    let nf = out.num_frames();
-    let n_links = rig.links.len();
+    let pose_at = |t: f64| -> Vec<Transform> { rig.links.iter().map(|l| src_clip.sample_link_pose(l.id, t).unwrap_or(l.rest_world)).collect() };
+    let mut tracks = init_link_tracks(rig, out.num_frames());
 
-    let mut tracks: Vec<LinkTrack> = rig
-        .links
-        .iter()
-        .map(|l| LinkTrack {
-            link_id: l.id,
-            link_name: l.name.clone(),
-            positions: Vec::with_capacity(nf),
-            rotations: Vec::with_capacity(nf),
-            scales: Vec::with_capacity(nf),
-        })
-        .collect();
-
-    // Precompute rest bone segment lengths & local directions for XPBD distance/orientation projection
-    let mut bone_edges: Vec<(usize, usize, f64, Vec3, Quat)> = Vec::new();
-    for j in &rig.joints {
-        if !j.is_loop_closure {
-            let p = j.parent.0;
-            let c = j.child.0;
-            let rest_d = rig.links[c].rest_world.pos - rig.links[p].rest_world.pos;
-            let len = rest_d.length().max(0.05);
-            bone_edges.push((p, c, len, rest_d / len, rig.links[p].rest_world.rot));
-        }
+    let start = pose_at(trig);
+    let (mut limp, own_kinds) = limp_rig_3d(rig, &start);
+    let first_kinds: Vec<_> = limp.joints.iter().map(|j| j.kind.clone()).collect();
+    let cfg = XpbdConfig { gravity: Vec3::new(0.0, 0.0, -9.81), velocity_damping: 0.002, substeps: 1, iterations_per_substep: 8, ..XpbdConfig::default() };
+    let mut solver = XpbdSolver::from_rig(&limp, cfg);
+    solver.set_link_poses(&limp, &start.iter().map(|p| Transform::from_pos_rot(p.pos, p.rot)).collect::<Vec<_>>());
+    let floor: Vec<_> = rig.links.iter().flat_map(|l| ground_points(l, start[l.id.0].scale)).collect();
+    solver.stand_on(0.0, &floor);
+    let t_prev = (trig - 1.0 / fps).max(0.0);
+    let before = pose_at(t_prev);
+    let h = (trig - t_prev).max(1e-3);
+    for l in &rig.links {
+        let (now, then, com) = (&start[l.id.0], &before[l.id.0], l.inertial.com_local);
+        let push = if l.name.contains("chest") || l.name.contains("head") || l.name.contains("spine") {
+            1.25
+        } else if l.name.contains("foot") {
+            0.18
+        } else {
+            0.80
+        };
+        let vel = (now.transform_point(com) - then.transform_point(com)) / h + impulse * push;
+        solver.set_link_velocity(l.id, vel, now.rot.mul(then.rot.conjugate()).log_so3() / h);
     }
 
-    // Dynamic particle state initialized at trigger frame
-    let mut pos: Vec<Vec3> = vec![Vec3::ZERO; n_links];
-    let mut vel: Vec<Vec3> = vec![Vec3::ZERO; n_links];
-    let mut rot: Vec<Quat> = vec![Quat::IDENTITY; n_links];
-    let mut sim_started = false;
-    let mut thud_emitted = false;
-    let gravity = Vec3::new(0.0, 0.0, -9.81);
-    let floor_z = 0.06;
-    let impulse_dur = 0.10_f64;
-
-    for (fi, &t) in out.times.iter().enumerate() {
+    let trunk = rig.link_id("chest").or_else(|| rig.link_id("pelvis")).unwrap_or(rig.root);
+    let mut thud = None;
+    let mut fell_at = None;
+    let mut now = trig;
+    for &t in &out.times {
         if t <= trig + 1e-6 {
-            for (li, l) in rig.links.iter().enumerate() {
-                let tf = src_clip.sample_link_pose(l.id, t).unwrap_or(l.rest_world);
-                pos[li] = tf.pos;
-                rot[li] = if let Some(&prev_q) = tracks[li].rotations.last() {
-                    if tf.rot.dot(prev_q) < 0.0 {
-                        Quat::from_xyzw(-tf.rot.x, -tf.rot.y, -tf.rot.z, -tf.rot.w)
-                    } else {
-                        tf.rot
-                    }
-                } else {
-                    tf.rot
-                };
-                tracks[li].positions.push(tf.pos);
-                tracks[li].rotations.push(rot[li]);
-                tracks[li].scales.push(tf.scale);
-            }
+            push_frame_poses(&mut tracks, &pose_at(t));
             continue;
         }
-
-        if !sim_started {
-            sim_started = true;
-            // Extract exact incoming finite-difference linear velocities at `trig`
-            let t_prev = (trig - dt_frame).max(0.0);
-            let h = (trig - t_prev).max(1e-3);
-            for (li, l) in rig.links.iter().enumerate() {
-                let p_cur = src_clip.sample_link_pose(l.id, trig).unwrap_or(l.rest_world).pos;
-                let p_prv = src_clip.sample_link_pose(l.id, t_prev).unwrap_or(l.rest_world).pos;
-                vel[li] = (p_cur - p_prv) / h;
+        fell_at.get_or_insert(t);
+        for k in 1..=STEPS {
+            let back = ((now + (t - now) * f64::from(k) / f64::from(STEPS) - trig) / COME_BACK).min(1.0);
+            for (j, (first, own)) in limp.joints.iter_mut().zip(first_kinds.iter().zip(&own_kinds)) {
+                j.kind = coming_back(first, own, back);
             }
-            out.events.push(AnimEvent {
-                time: t,
-                name: "sfx_ragdoll_collapse".into(),
-                value: None,
-            });
+            solver.step(&limp, (t - now) / f64::from(STEPS), &HashMap::new());
         }
-
-        // Substepped XPBD articulated particle dynamics with C^2 bell-shaped knockback force
-        let substeps = 10usize;
-        let frame_dt = (t - out.times[fi - 1]).max(1e-4);
-        let dt = frame_dt / (substeps as f64);
-        let t_base = out.times[fi - 1];
-        for step_i in 0..substeps {
-            let t_sub = t_base + (step_i as f64 + 0.5) * dt;
-            let elapsed = t_sub - trig;
-            let force_scale = if elapsed > 0.0 && elapsed < impulse_dur {
-                // Smooth raised-cosine pulse whose integral over [0, impulse_dur] equals 1.0
-                let s = elapsed / impulse_dur;
-                (1.0 - (2.0 * std::f64::consts::PI * s).cos()) / impulse_dur
-            } else {
-                0.0
-            };
-            let prev = pos.clone();
-            for (li, l) in rig.links.iter().enumerate() {
-                let w_imp = if l.name.contains("chest") || l.name.contains("head") || l.name.contains("spine") {
-                    1.25
-                } else if l.name.contains("foot") {
-                    0.18
-                } else {
-                    0.80
-                };
-                vel[li] += (gravity + impulse * (w_imp * force_scale)) * dt;
-                vel[li] *= (1.0 - 0.95 * dt).max(0.0);
-                pos[li] += vel[li] * dt;
-            }
-            // Project joint bone-length constraints (5 Gauss-Seidel iterations)
-            for _ in 0..5 {
-                for &(p, c, len, _, _) in &bone_edges {
-                    let delta = pos[c] - pos[p];
-                    let d = delta.length().max(1e-6);
-                    let corr = delta * ((d - len) / d) * 0.5;
-                    pos[p] += corr;
-                    pos[c] -= corr;
-                }
-                // Ground plane contact with realistic Coulomb friction (prevents post-collapse skating)
-                for (li, l) in rig.links.iter().enumerate() {
-                    if pos[li].z < floor_z {
-                        pos[li].z = floor_z;
-                        let keep = if l.name.contains("foot") { 0.05 } else { 0.45 };
-                        let dx = pos[li].x - prev[li].x;
-                        let dy = pos[li].y - prev[li].y;
-                        pos[li].x = prev[li].x + dx * keep;
-                        pos[li].y = prev[li].y + dy * keep;
-                    }
-                }
-            }
-            for li in 0..n_links {
-                vel[li] = (pos[li] - prev[li]) / dt;
-                if pos[li].z <= floor_z + 1e-3 && vel[li].z < 0.0 {
-                    vel[li].z = -vel[li].z * 0.05;
-                }
-            }
+        now = t;
+        let mut poses = solver.link_world_transforms();
+        for (pose, first) in poses.iter_mut().zip(&start) {
+            pose.scale = first.scale;
         }
-
-        // Reconstruct bone orientations smoothly from solved child segment directions
-        for &(p, c, _, rest_dir, rest_rot) in &bone_edges {
-            let cur_dir = (pos[c] - pos[p]).normalize_or_zero();
-            if cur_dir.length_sq() > 1e-4 {
-                rot[p] = Quat::from_rotation_arc(rest_dir, cur_dir).mul(rest_rot).normalize();
-            }
+        if thud.is_none() && poses[trunk.0].pos.z <= 0.2 {
+            thud = Some(t);
         }
-        // Propagate parent orientation to leaf links
-        for &(p, c, _, _, _) in &bone_edges {
-            if !bone_edges.iter().any(|&(pp, _, _, _, _)| pp == c) {
-                let p_dq = rot[p].mul(rig.links[p].rest_world.rot.conjugate()).normalize();
-                rot[c] = p_dq.mul(rig.links[c].rest_world.rot).normalize();
-            }
-        }
-        // Enforce continuous quaternion hemisphere across frames (prevents QUAT_HEMISPHERE_FLIP)
-        for li in 0..n_links {
-            if let Some(&prev_q) = tracks[li].rotations.last() {
-                if rot[li].dot(prev_q) < 0.0 {
-                    rot[li] = Quat::from_xyzw(-rot[li].x, -rot[li].y, -rot[li].z, -rot[li].w);
-                }
-            }
-        }
-
-        if !thud_emitted {
-            if let Some(ch) = rig.link_id("chest").or_else(|| rig.link_id("pelvis")) {
-                if pos[ch.0].z <= floor_z + 0.10 {
-                    thud_emitted = true;
-                    out.events.push(AnimEvent {
-                        time: t,
-                        name: "sfx_body_thud".into(),
-                        value: None,
-                    });
-                }
-            }
-        }
-
-        for li in 0..n_links {
-            tracks[li].positions.push(pos[li]);
-            tracks[li].rotations.push(rot[li]);
-            tracks[li].scales.push(Vec3::ONE);
-        }
+        push_frame_poses(&mut tracks, &poses);
     }
 
+    for (time, name) in [(fell_at, "sfx_ragdoll_collapse"), (thud, "sfx_body_thud")] {
+        out.events.extend(time.map(|time| AnimEvent { time, name: name.into(), value: None }));
+    }
     // Preserve pre-trigger events from source clip
-    for ev in &src_clip.events {
-        if ev.time <= trig {
-            out.events.push(ev.clone());
+    out.events.extend(src_clip.events.iter().filter(|ev| ev.time <= trig).cloned());
+    out.link_tracks = tracks;
+    out
+}
+
+/// How long a joint that the clip had bent too far takes to come back to its limit, in seconds.
+const COME_BACK: f64 = 0.25;
+
+/// How many times the solver moves the parts between two frames. The limits come back as often: the solver makes speed of
+/// a jump, so one jump a frame would throw the limb.
+const STEPS: u32 = 24;
+
+/// The range `back` of the way from `first` to `own`.
+fn range_coming_back(first: (f64, f64), own: (f64, f64), back: f64) -> (f64, f64) {
+    (first.0 + (own.0 - first.0) * back, first.1 + (own.1 - first.1) * back)
+}
+
+/// A joint with its limits `back` of the way from `first` to `own`.
+fn coming_back(first: &JointKind, own: &JointKind, back: f64) -> JointKind {
+    let ease = |a: Option<(f64, f64)>, b: Option<(f64, f64)>| Some(range_coming_back(a?, b?, back));
+    let mut now = first.clone();
+    match (&mut now, own) {
+        (JointKind::Hinge { range, .. }, JointKind::Hinge { range: own, .. })
+        | (JointKind::Slider { range, .. }, JointKind::Slider { range: own, .. }) => *range = ease(*range, *own),
+        (JointKind::Ball { swing_limit, twist_limit }, JointKind::Ball { swing_limit: swing, twist_limit: twist }) => {
+            *swing_limit = swing_limit.zip(*swing).map(|(a, b)| a + (b - a) * back);
+            *twist_limit = ease(*twist_limit, *twist);
+        }
+        _ => {}
+    }
+    now
+}
+
+/// How thick a bone of a figure is for the ground when the rig gives it no shape, in metres.
+const LIMB_RADIUS: f64 = 0.06;
+
+/// The places on a link that cannot go through the floor: the outermost ones of its shape, or the ends of a bone.
+fn ground_points(link: &Link, scale: Vec3) -> Vec<(LinkId, Vec3, f64)> {
+    let Some(mesh) = &link.mesh else {
+        let tail = link.bone_tail_local.unwrap_or(Vec3::ZERO);
+        return [Vec3::ZERO, tail].map(|p| (link.id, p.comp_mul(scale), LIMB_RADIUS)).to_vec();
+    };
+    let mut outer: Vec<usize> = Vec::new();
+    let side = |k: i32| f64::from(k % 3 - 1);
+    for way in (0..27).map(|k| Vec3::new(side(k), side(k / 3), side(k / 9))) {
+        let along = |k: &usize| mesh.positions[*k].dot(way);
+        outer.extend((0..mesh.positions.len()).max_by(|a, b| along(a).total_cmp(&along(b))));
+    }
+    outer.sort_unstable();
+    outer.dedup();
+    outer.into_iter().map(|k| (link.id, mesh.positions[k].comp_mul(scale), 0.0)).collect()
+}
+
+/// How far a joint of a figure on two legs lets a bone swing when the rig does not say, in radians.
+fn limp_swing_3d(bone: &str) -> Option<f64> {
+    let limits = [("thigh", 1.6), ("foot", 0.6), ("upper_arm", 2.4), ("forearm", 2.4), ("head", 0.7), ("neck", 0.7), ("chest", 0.7), ("spine", 0.7)];
+    limits.into_iter().find(|(part, _)| bone.contains(part)).map(|(_, most)| most)
+}
+
+/// `rig` for a solver that knows no bone scale: each bone has the size it has in `poses`, and every link is free to
+/// fall. A figure on two legs bends its joints only as far as a body does, or as far as the clip had bent them.
+///
+/// Also the limits that each joint comes back to, where the clip had bent it farther.
+fn limp_rig_3d(rig: &RigGraph, poses: &[Transform]) -> (RigGraph, Vec<JointKind>) {
+    let mut limp = rig.clone();
+    for link in &mut limp.links {
+        let scale = poses[link.id.0].scale;
+        link.is_static = false;
+        link.inertial.com_local = link.inertial.com_local.comp_mul(scale);
+        if link.mesh.is_none() {
+            // A bare bone is a rod of a kilogram for each decimetre.
+            let length = link.bone_tail_local.map_or(0.0, |t| t.comp_mul(scale).length()).max(0.05);
+            link.inertial.mass = 10.0 * length;
+            let turn = link.inertial.mass * (length * length / 12.0 + LIMB_RADIUS * LIMB_RADIUS / 4.0);
+            link.inertial.diag_inertia = Vec3::new(turn, turn, turn);
         }
     }
-    out.link_tracks = tracks;
-    crate::polish::apply_motion_polish_3d(rig, &mut out, 2);
-    out
+    // In a scene of two figures each name has its figure's letter in front.
+    let two_legged: Vec<&str> = rig.links.iter().filter_map(|l| l.name.strip_suffix("shin_L")).collect();
+    let mut own_kinds = Vec::with_capacity(limp.joints.len());
+    for j in &mut limp.joints {
+        let value = j.value_at(&poses[j.parent.0], &poses[j.child.0]);
+        let [parent, child] = [j.parent, j.child].map(|l| poses[l.0]);
+        j.anchor_parent = j.anchor_parent.comp_mul(parent.scale);
+        j.anchor_child = j.anchor_child.comp_mul(child.scale);
+        let twist = j.ball_twist(parent.rot, child.rot).unwrap_or(0.0);
+        let swing = parent.rot.rotate_vec3(j.axis_parent).dot(child.rot.rotate_vec3(j.axis_child)).clamp(-1.0, 1.0).acos();
+        let name = &rig.links[j.child.0].name;
+        if let JointKind::Ball { swing_limit, twist_limit } = &mut j.kind {
+            let body = two_legged.iter().find_map(|figure| name.strip_prefix(figure)).and_then(limp_swing_3d);
+            *swing_limit = swing_limit.or(body);
+            *twist_limit = twist_limit.or(body.map(|_| (-0.7, 0.7)));
+        }
+        own_kinds.push(j.kind.clone());
+        let widened = |range: Option<(f64, f64)>, to: f64| range.map(|(lo, hi)| (lo.min(to), hi.max(to)));
+        match &mut j.kind {
+            JointKind::Ball { swing_limit, twist_limit } => {
+                *swing_limit = swing_limit.map(|most| most.max(swing));
+                *twist_limit = widened(*twist_limit, twist);
+            }
+            JointKind::Hinge { range, .. } | JointKind::Slider { range, .. } => *range = widened(*range, value),
+            _ => {}
+        }
+    }
+    (limp, own_kinds)
 }
 
 /// How thick a bone is for the ground when the rig gives it no shape, in metres.
@@ -220,7 +201,9 @@ const BARE_BONE_RADIUS: f64 = 0.02;
 /// `rig` as it stands in `poses`, for the solver, which knows no bone scale: a stretched or mirrored bone becomes a
 /// bone of that shape. Every link is free to fall, as far as the ground, or to height 0 without one. A figure on two
 /// legs bends its joints only as far as a body does.
-fn limp_rig_2d(rig: &Rig2D, poses: &[Transform2D]) -> Rig2D {
+///
+/// Also the range that each joint comes back to, where the clip had bent it farther.
+fn limp_rig_2d(rig: &Rig2D, poses: &[Transform2D]) -> (Rig2D, Vec<Option<(f64, f64)>>) {
     let mut limp = rig.clone();
     let shape_of = |l: LinkId| Transform2D { pos: Vec2::ZERO, rot: Rot2::IDENTITY, ..poses[l.0] };
     let flipped = |l: LinkId| poses[l.0].is_flipped() != rig.links[l.0].rest_world.is_flipped();
@@ -241,7 +224,8 @@ fn limp_rig_2d(rig: &Rig2D, poses: &[Transform2D]) -> Rig2D {
     // In a scene of two figures each name has its figure's letter in front.
     let two_legged: Vec<&str> = rig.links.iter().filter_map(|l| l.name.strip_suffix("shin_L")).collect();
     let body_range = |name: &str| two_legged.iter().find_map(|figure| name.strip_prefix(figure)).and_then(limp_range_2d);
-    for j in &mut limp.joints {
+    let mut own_ranges = vec![None; limp.joints.len()];
+    for (j, own_range) in limp.joints.iter_mut().zip(&mut own_ranges) {
         j.axis_parent = poses[j.parent.0].rot.unrotate(j.axis_world(rig, &poses[j.parent.0]));
         j.anchor_parent = shape_of(j.parent).transform_point(j.anchor_parent);
         j.anchor_child = shape_of(j.child).transform_point(j.anchor_child);
@@ -252,13 +236,11 @@ fn limp_rig_2d(rig: &Rig2D, poses: &[Transform2D]) -> Rig2D {
             // The clip may have bent it farther already.
             let turn = poses[j.child.0].rot.angle() - poses[j.parent.0].rot.angle() - j.rest_rel_angle;
             let start = angle_diff(0.0, turn);
-            *range = own.map(|(lo, hi)| {
-                let (a, b) = (lo * side, hi * side);
-                (a.min(b).min(start), a.max(b).max(start))
-            });
+            *own_range = own.map(|(lo, hi)| ((lo * side).min(hi * side), (lo * side).max(hi * side)));
+            *range = own_range.map(|(lo, hi)| (lo.min(start), hi.max(start)));
         }
     }
-    limp
+    (limp, own_ranges)
 }
 
 /// Let the figure of an animated 2D clip fall limp at `trigger_time`: it goes on from the pose and speed that it has
@@ -276,14 +258,15 @@ pub fn generate_ragdoll_death_2d(
     let trig = trigger_time.clamp(0.0, src_clip.duration);
     let total_dur = (trig + extra_duration.max(0.5)).max(0.6);
     let mut out = Clip2D::new(name, total_dur, fps, false);
-    out.cloth_sim = src_clip.cloth_sim.clone();
+    out.blow_as(&[src_clip]);
     out.motors = src_clip.motors.clone();
     out.is_physics_sim = true;
     let mut tracks = init_link_tracks_2d(rig, out.num_frames());
 
     let start = src_clip.sample_all_links(rig, trig);
-    let limp = limp_rig_2d(rig, &start);
-    let cfg = XpbdConfig2D { gravity: rig.gravity, velocity_damping: 0.4, angular_damping: 1.0, substeps: 24, ..XpbdConfig2D::default() };
+    let (mut limp, own_ranges) = limp_rig_2d(rig, &start);
+    let first_ranges: Vec<_> = limp.joints.iter().map(|j| j.range()).collect();
+    let cfg = XpbdConfig2D { gravity: rig.gravity, velocity_damping: 0.4, angular_damping: 1.0, substeps: 1, ..XpbdConfig2D::default() };
     let mut solver = XpbdSolver2D::from_rig(&limp, cfg);
     let t_prev = (trig - 1.0 / fps).max(0.0);
     let before = src_clip.sample_all_links(rig, t_prev);
@@ -313,7 +296,15 @@ pub fn generate_ragdoll_death_2d(
             continue;
         }
         fell_at.get_or_insert(t);
-        solver.step(&limp, t - now, &HashMap::new());
+        for k in 1..=STEPS {
+            let back = ((now + (t - now) * f64::from(k) / f64::from(STEPS) - trig) / COME_BACK).min(1.0);
+            for (j, (first, own)) in limp.joints.iter_mut().zip(first_ranges.iter().zip(&own_ranges)) {
+                if let (JointKind2D::Revolute { range }, Some(a), Some(b)) = (&mut j.kind, first, own) {
+                    *range = Some(range_coming_back(*a, *b, back));
+                }
+            }
+            solver.step(&limp, (t - now) / f64::from(STEPS), &HashMap::new());
+        }
         now = t;
         let mut poses = solver.link_transforms();
         for (pose, first) in poses.iter_mut().zip(&start) {

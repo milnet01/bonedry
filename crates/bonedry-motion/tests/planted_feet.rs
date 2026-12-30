@@ -1,10 +1,10 @@
 //! jump_arc and dodge_roll stand on their feet before lift-off and after landing (BONEDRY-0025).
 
 use bonedry_bind::{build_biped_2d, build_standard_biped_rig, GvbConfig};
-use bonedry_core::{Clip, Clip2D, LintReport, Rig2D, RigGraph, Rot2, Vec2, Vec3};
+use bonedry_core::{Clip, Clip2D, LintReport, Rig2D, RigGraph, Rot2, Transform2D, Vec2, Vec3};
 use bonedry_lint::{lint_rig_and_clip, lint_rig_and_clip_2d, LintConfig};
 use bonedry_motion::{
-    apply_additive_layer_2d, apply_additive_layer_3d, apply_foot_lock_2d, apply_squash_stretch_2d, apply_squash_stretch_3d, generate_crouch_walk_3d, generate_run_cycle_2d,
+    apply_motion_polish_2d, apply_motion_polish_3d, apply_additive_layer_2d, apply_additive_layer_3d, apply_foot_lock_2d, apply_squash_stretch_2d, apply_squash_stretch_3d, generate_crouch_walk_3d, generate_run_cycle_2d,
     generate_run_cycle_3d, generate_swing_attack_3d, generate_walk_cycle, StrideWheelConfig, generate_dodge_roll_2d, generate_dodge_roll_3d, generate_jump_arc_2d, generate_jump_arc_3d,
 };
 
@@ -69,6 +69,7 @@ fn jump_and_dodge_stand_on_their_feet() {
     let back_left = Vec3::new(-0.6, 0.8, 0.0);
     for fps in RATES {
         check(generate_jump_arc_3d(&rig, "jump", 0.75, fps, 0.65, 0.6), fps, Vec3::X * 0.6);
+        check(generate_jump_arc_3d(&rig, "long jump", 0.9, fps, 0.65, 3.0), fps, Vec3::X * 3.0);
         check(generate_dodge_roll_3d(&rig, "dodge", 0.65, fps, Vec3::X, 1.35), fps, Vec3::X * 1.35);
         check(generate_dodge_roll_3d(&rig, "dodge back-left", 0.65, fps, back_left, 1.35), fps, back_left * 1.35);
     }
@@ -102,6 +103,7 @@ fn jump_and_dodge_2d_stand_on_their_feet() {
     };
     for fps in RATES {
         check(generate_jump_arc_2d(&rig, "2D jump", 0.75, fps, 0.65, 0.6), fps, 0.6);
+        check(generate_jump_arc_2d(&rig, "long 2D jump", 0.9, fps, 0.65, 3.0), fps, 3.0);
         check(generate_dodge_roll_2d(&rig, "2D dodge", 0.62, fps, 1.0, 1.35), fps, 1.35);
         check(generate_dodge_roll_2d(&rig, "2D dodge back", 0.62, fps, -1.0, 1.35), fps, -1.35);
     }
@@ -209,6 +211,106 @@ fn a_2d_roll_back_tucks_the_same_way() {
         for k in 0..=last {
             let (f, r) = (bend(&forth, a, b, last - k), bend(&back, a, b, k));
             assert!((f - r).abs() < 1e-6, "{a} to {b}: {r:.2} rad at frame {k} rolling back, {f:.2} rolling forward");
+        }
+    }
+}
+
+/// A leg that ends in its shin stands on the shin's tip (BONEDRY-0103).
+#[test]
+fn a_leg_without_a_foot_bone_stands_too() {
+    let mut solid = RigGraph::new("pegs");
+    let mut flat = Rig2D::new("pegs");
+    let hips = solid.add_bone_world("pelvis", None, Vec3::new(0.0, 0.0, 0.9), Vec3::new(0.0, 0.0, 1.1), None);
+    let flat_hips = flat.add_bone_world("pelvis", None, Vec2::new(0.0, 0.9), Vec2::new(0.0, 1.1), 0, None);
+    for (side, y) in [("L", 0.1), ("R", -0.1)] {
+        let [hip, knee, sole] = [(0.0, 0.88), (0.03, 0.45), (0.0, 0.0)];
+        let (at, on) = (|p: (f64, f64)| Vec3::new(p.0, y, p.1), |p: (f64, f64)| Vec2::new(p.0, p.1));
+        let thigh = solid.add_bone_world(format!("thigh_{side}"), Some(hips), at(hip), at(knee), None);
+        solid.add_bone_world(format!("shin_{side}"), Some(thigh), at(knee), at(sole), Some("foot".into()));
+        let thigh = flat.add_bone_world(format!("thigh_{side}"), Some(flat_hips), on(hip), on(knee), 0, None);
+        flat.add_bone_world(format!("shin_{side}"), Some(thigh), on(knee), on(sole), 0, Some("foot".into()));
+    }
+    let jump = generate_jump_arc_3d(&solid, "jump", 0.75, 30.0, 0.65, 0.6);
+    let flat_jump = generate_jump_arc_2d(&flat, "jump", 0.75, 30.0, 0.65, 0.6);
+    let last = jump.num_frames() - 1;
+    for side in ["L", "R"] {
+        let shin = solid.link_id(&format!("shin_{side}")).unwrap();
+        let tip = solid.links[shin.0].bone_tail_local.unwrap();
+        let rest = solid.links[shin.0].rest_world.transform_point(tip);
+        let flat_shin = flat.link_id(&format!("shin_{side}")).unwrap();
+        let flat_tip = Vec2::new(flat.links[flat_shin.0].bone_length.unwrap(), 0.0);
+        let flat_rest = flat.links[flat_shin.0].rest_world.transform_point(flat_tip);
+        for k in (0..=last * 22 / 100).chain(last * 76 / 100 + 1..=last) {
+            let travel = if k > last / 2 { 0.6 } else { 0.0 };
+            let off = jump.sample_link_pose(shin, jump.times[k]).unwrap().transform_point(tip) - rest - Vec3::X * travel;
+            let flat_off = flat_jump.sample_link_pose(flat_shin, jump.times[k]).unwrap().transform_point(flat_tip) - flat_rest - Vec2::new(travel, 0.0);
+            assert!(off.length() < 1e-3 && flat_off.length() < 1e-3, "shin_{side} stands {off:?}, in 2D {flat_off:?}, off its spot at frame {k}");
+        }
+    }
+}
+
+/// Smoothing opens no joint (BONEDRY-0116).
+#[test]
+fn a_smoothed_clip_stays_joined() {
+    let rig: RigGraph =
+        build_standard_biped_rig("hero", &GvbConfig { resolution: 16, compute_cor: false, ..GvbConfig::default() }).unwrap();
+    let mut roll = generate_dodge_roll_3d(&rig, "dodge", 0.65, 30.0, Vec3::X, 1.35);
+    apply_motion_polish_3d(&rig, &mut roll, 6);
+    let flat = build_biped_2d("hero", "side");
+    let mut flat_roll = generate_dodge_roll_2d(&flat, "dodge", 0.62, 30.0, 1.0, 1.35);
+    apply_motion_polish_2d(&flat, &mut flat_roll, 6);
+    let mut widest = [(0.0, ""); 2];
+    for j in rig.joints.iter().filter(|j| !j.is_loop_closure) {
+        let (a, b) = (&roll.link_tracks[j.parent.0], &roll.link_tracks[j.child.0]);
+        for k in 0..roll.num_frames() {
+            let gap = a.positions[k] + a.rotations[k].rotate_vec3(j.anchor_parent) - b.positions[k] - b.rotations[k].rotate_vec3(j.anchor_child);
+            if gap.length() > widest[0].0 {
+                widest[0] = (gap.length(), &j.name);
+            }
+        }
+    }
+    for j in flat.joints.iter().filter(|j| !j.is_loop_closure) {
+        let (a, b) = (&flat_roll.link_tracks[j.parent.0], &flat_roll.link_tracks[j.child.0]);
+        for k in 0..flat_roll.num_frames() {
+            let turned = |t: &bonedry_core::LinkTrack2D, v: Vec2| t.positions[k] + Rot2::from_angle(t.angles[k]).rotate(v);
+            let gap = turned(a, j.anchor_parent) - turned(b, j.anchor_child);
+            if gap.length() > widest[1].0 {
+                widest[1] = (gap.length(), &j.name);
+            }
+        }
+    }
+    assert!(widest.iter().all(|w| w.0 < 1e-3), "widest gaps in m, 3D and 2D: {widest:?}");
+}
+
+/// A 2D bone drawn larger or slanted at rest stays so in every generated movement (BONEDRY-0097).
+#[test]
+fn a_2d_figure_keeps_its_bone_sizes() {
+    let mut rig = build_biped_2d("hero", "side");
+    let head = rig.link_id("head").unwrap().0;
+    rig.links[head].rest_world.scale = Vec2::new(1.5, 1.2);
+    for clip in [generate_jump_arc_2d(&rig, "jump", 0.75, 30.0, 0.65, 0.6), generate_dodge_roll_2d(&rig, "dodge", 0.62, 30.0, 1.0, 1.35)] {
+        for scale in &clip.link_tracks[head].scales {
+            assert!((*scale - Vec2::new(1.5, 1.2)).length() < 1e-9, "{}: the head is drawn at {scale:?}", clip.name);
+        }
+    }
+}
+
+/// BONEDRY-0117.
+#[test]
+fn a_2d_roll_stays_above_the_floor() {
+    for rig in [build_biped_2d("hero", "side"), bonedry_bind::build_quadruped_2d("dog")] {
+        let ends = |poses: &[Transform2D]| -> Vec<f64> {
+            rig.links.iter().map(|l| poses[l.id.0].pos.y.min(poses[l.id.0].transform_point(Vec2::X * l.bone_length.unwrap_or(0.0)).y)).collect()
+        };
+        let rest: Vec<Transform2D> = rig.links.iter().map(|l| l.rest_world).collect();
+        let floor = ends(&rest).into_iter().fold(rig.ground_y.unwrap_or(0.0), f64::min);
+        for (fps, dir) in RATES.iter().flat_map(|&f| [(f, 1.0), (f, -1.0)]) {
+            let roll = generate_dodge_roll_2d(&rig, "roll", 0.62, fps, dir, 1.35);
+            for &t in &roll.times {
+                for (l, y) in rig.links.iter().zip(ends(&roll.sample_all_links(&rig, t))) {
+                    assert!(y > floor - 5e-3, "{}: {} is {:.3} m under the floor at {t:.2} s, {fps} fps", rig.name, l.name, floor - y);
+                }
+            }
         }
     }
 }

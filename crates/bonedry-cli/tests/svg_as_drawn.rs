@@ -154,6 +154,10 @@ fn a_heavy_style_sheet_or_gradient_does_not_hang() {
     let _ = parse_svg_str(&grads, &opts);
     let rules = format!("<svg><style>{}</style>{}</svg>", "rect{x:y}".repeat(50_000), format!("<rect {BOX}/>").repeat(15_000));
     let _ = parse_svg_str(&rules, &opts);
+    // A selector that fails at its outermost name, and one as long as the drawing is deep.
+    let nested = |names: usize, deep: usize| format!("<svg><style>x {}rect{{fill:red}}</style>{}<rect {BOX}/>{}</svg>", "g ".repeat(names), "<g>".repeat(deep), "</g>".repeat(deep));
+    assert!(parse_svg_str(&nested(20, 40), &opts).is_ok());
+    let _ = parse_svg_str(&nested(100_000, 100_000), &opts);
     assert!(started.elapsed().as_secs() < 20, "{:?}", started.elapsed());
 }
 
@@ -184,4 +188,34 @@ fn a_length_in_em_is_a_length() {
     assert_eq!(used("width=\"24px\" height=\"24px\""), [0, 0, 24, 12]);
     // What nobody can read is not there.
     assert_eq!(used("width=\"wide\" height=\"em\""), [0, 0, 100, 50]);
+}
+
+/// BONEDRY-0130.
+#[test]
+fn a_style_sheet_reaches_the_shapes_it_names() {
+    let green = |css: &str, body: &str| {
+        let parts = read(&format!("<style{css}</style>{body}"));
+        parts[0].mesh.style.fill[1] > 0.9 && parts[0].mesh.style.fill[0] < 0.1
+    };
+    let nested = format!("<g class=\"a\"><g id=\"b\"><rect {BOX}/></g></g>");
+    for css in [">.a rect{fill:#0f0}", ">.a #b rect{fill:#0f0}", ">#b > rect{fill:#0f0}", ">g>g>rect{fill:#0f0}", ">.a > g rect{fill:#0f0}", ">svg .a rect{fill:#0f0}", ">svg > .a>#b>rect{fill:#0f0}", ">rect{fill:#0f0!important} #b rect{fill:red}"] {
+        assert!(green(css, &nested), "{css}");
+    }
+    for css in [">.a > rect{fill:#0f0}", ">#b .a rect{fill:#0f0}", ">.c rect{fill:#0f0}", " media=\"print\">rect{fill:#0f0}", ">@media print{rect{fill:#0f0}}"] {
+        assert!(!green(css, &nested), "{css}");
+    }
+    assert!(green(" media=\"screen\">rect{fill:#0f0}", &nested));
+    // An important rule goes before a plain style of the shape itself, and a rule stops at the end of its group.
+    let styled = |own: &str| format!("<rect {BOX} style=\"fill:{own}\"/>");
+    assert!(green(">rect{fill:#0f0 ! important}", &styled("red")));
+    assert!(green(">rect{fill:red !important}", &styled("#0f0 !important")));
+    assert!(!green(">.a rect{fill:#0f0}", &format!("<g class=\"a\"/><rect {BOX}/>")));
+    assert!(!green(">.a rect{fill:#0f0}", &format!("<g class=\"a\"><path d=\"\"/></g><rect {BOX}/>")));
+}
+
+/// BONEDRY-0130.
+#[test]
+fn sizes_in_letters_and_shares_are_read() {
+    assert_eq!(boxes("<rect x=\"1em\" y=\"10%\" width=\"50%\" height=\"2em\"/>"), [[16, 10, 50, 32]]);
+    assert_eq!(boxes("<circle cx=\"50%\" cy=\"50%\" r=\"10%\"/>"), [[40, 40, 20, 20]]);
 }

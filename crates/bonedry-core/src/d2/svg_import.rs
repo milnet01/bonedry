@@ -548,11 +548,18 @@ fn parse_path_d(d: &str, curve_steps: usize) -> Vec<Vec<Vec2>> {
 }
 
 /// The outlines of a shape, in its own units; empty for any other element.
-fn outlines(tag_name: &str, tag_body: &str, curve_steps: usize) -> Vec<Vec<Vec2>> {
-    let num = |key: &str| parse_attr(tag_body, key).and_then(|s| parse_f64_list(s).first().copied()).unwrap_or(0.0);
+fn outlines(tag_name: &str, tag_body: &str, curve_steps: usize, port: Option<[f64; 2]>) -> Vec<Vec<Vec2>> {
+    // A share counts of the view's width or height, and that of a circle's radius of both.
+    let of = |key: &str, whole: Option<f64>| {
+        let bare = || parse_attr(tag_body, key).and_then(|s| parse_f64_list(s).first().copied());
+        parse_attr(tag_body, key).and_then(|v| length(Some(v), whole)).or_else(bare).unwrap_or(0.0)
+    };
+    let wide = |key: &str| of(key, port.map(|p| p[0]));
+    let high = |key: &str| of(key, port.map(|p| p[1]));
+    let round = |key: &str| of(key, port.map(|p| (p[0].hypot(p[1])) / 2f64.sqrt()));
     match tag_name {
         "rect" => {
-            let (x, y, w, h) = (num("x"), num("y"), num("width"), num("height"));
+            let (x, y, w, h) = (wide("x"), high("y"), wide("width"), high("height"));
             if w > 0.0 && h > 0.0 {
                 vec![vec![Vec2::new(x, y), Vec2::new(x + w, y), Vec2::new(x + w, y + h), Vec2::new(x, y + h)]]
             } else {
@@ -560,8 +567,8 @@ fn outlines(tag_name: &str, tag_body: &str, curve_steps: usize) -> Vec<Vec<Vec2>
             }
         }
         "circle" | "ellipse" => {
-            let (cx, cy) = (num("cx"), num("cy"));
-            let (rx, ry) = if tag_name == "circle" { (num("r"), num("r")) } else { (num("rx"), num("ry")) };
+            let (cx, cy) = (wide("cx"), high("cy"));
+            let (rx, ry) = if tag_name == "circle" { (round("r"), round("r")) } else { (wide("rx"), high("ry")) };
             if rx > 0.0 && ry > 0.0 {
                 let segs = 24usize;
                 let at = |k: usize| {
@@ -672,6 +679,8 @@ struct Reader<'a> {
     src: &'a str,
     opts: &'a SvgImportOptions,
     rules: Vec<Rule<'a>>,
+    /// The elements around the one being read, the outermost first.
+    around: RefCell<Vec<&'a str>>,
     /// The last tag asked about, with the rules for it.
     matched: RefCell<(&'a str, Vec<Rule<'a>>)>,
     /// Rules and gradient stops looked at.
@@ -692,22 +701,34 @@ struct Reader<'a> {
 }
 
 impl<'a> Reader<'a> {
-    /// A property of an element: its own style, then the style sheets, then its attribute.
+    /// Go into or out of elements, which other rules may name.
+    fn step(&self, change: impl FnOnce(&mut Vec<&'a str>)) {
+        change(&mut self.around.borrow_mut());
+        *self.matched.borrow_mut() = ("", Vec::new());
+    }
+
+    /// A property of an element: its own style, then the style sheets, then its attribute. What a sheet calls
+    /// important goes before a style that does not.
     fn prop(&self, tag: &'a str, key: &str) -> Option<&'a str> {
+        let important = |v: &str| v.trim_end().strip_suffix("important").is_some_and(|v| v.trim_end().ends_with('!'));
         let own = parse_attr(tag, "style").and_then(|s| parse_style_prop(s, key));
         let sheet = || {
             let mut matched = self.matched.borrow_mut();
             if !std::ptr::eq(matched.0, tag) {
-                *matched = (tag, self.rules.iter().filter(|r| applies(r.selector, tag)).copied().collect());
+                *matched = (tag, self.rules.iter().filter(|r| applies(r.selector, tag, &self.around.borrow(), &self.work)).copied().collect());
                 self.work.set(self.work.get() + self.rules.len());
             }
             self.work.set(self.work.get() + matched.1.len());
             let said = matched.1.iter().filter_map(|r| Some((r.strength, parse_style_prop(r.decls, key)?)));
-            said.max_by_key(|s| s.0).map(|s| s.1)
+            said.max_by_key(|s| (important(s.1), s.0)).map(|s| s.1)
         };
-        let v = own.or_else(sheet).or_else(|| parse_attr(tag, key))?;
+        let v = match own {
+            Some(own) if important(own) => own,
+            Some(own) => sheet().filter(|v| important(v)).unwrap_or(own),
+            None => sheet().or_else(|| parse_attr(tag, key))?,
+        };
         let v = v.trim();
-        Some(v.strip_suffix("!important").map_or(v, str::trim_end)).filter(|v| *v != "inherit" && !v.is_empty())
+        Some(if important(v) { v[..v.rfind('!')?].trim_end() } else { v }).filter(|v| *v != "inherit" && !v.is_empty())
     }
 
     /// Where what follows an element starts.
@@ -812,6 +833,7 @@ impl<'a> Reader<'a> {
     /// Read what is drawn from `at` to `end`. `used` is the `<use>` that the first element is there for.
     fn walk(&mut self, mut at: usize, end: usize, held: Look, depth: usize, mut used: Option<&'a str>) -> Result<(), String> {
         let mut inside: Vec<(&'a str, Look)> = Vec::new();
+        let outer = self.around.borrow().len();
         while let Some(tag) = next_tag(self.src, at).filter(|t| t.end <= end) {
             at = tag.end;
             self.reused += usize::from(depth > 0);
@@ -824,6 +846,7 @@ impl<'a> Reader<'a> {
             if tag.closing {
                 if let Some(k) = inside.iter().rposition(|(n, _)| *n == tag.name) {
                     inside.truncate(k);
+                    self.step(|around| around.truncate(outer + k));
                 }
                 continue;
             }
@@ -851,6 +874,7 @@ impl<'a> Reader<'a> {
                     }
                     if !tag.self_closing {
                         inside.push((tag.name, look));
+                        self.step(|around| around.push(tag.body));
                     }
                 }
                 "use" => {
@@ -867,6 +891,7 @@ impl<'a> Reader<'a> {
                 _ => self.shape(&tag, &look)?,
             }
         }
+        self.step(|around| around.truncate(outer));
         Ok(())
     }
 
@@ -880,7 +905,7 @@ impl<'a> Reader<'a> {
             return Ok(());
         }
         let inv_ppu = 1.0 / self.opts.ppu.max(1e-3);
-        let raw_subpaths = outlines(tag.name, tag.body, self.opts.curve_steps);
+        let raw_subpaths = outlines(tag.name, tag.body, self.opts.curve_steps, look.port);
         let multi = raw_subpaths.len() > 1;
         let base_id = parse_attr(tag.body, "id").filter(|s| !s.is_empty()).map(crate::clean_name);
         for (sp_idx, svg_pts) in raw_subpaths.into_iter().enumerate().filter(|(_, p)| p.len() >= 3) {
@@ -973,20 +998,58 @@ fn target_id(tag: &str) -> Option<&str> {
     parse_attr(tag, "href").or_else(|| parse_attr(tag, "xlink:href"))?.trim().strip_prefix('#')
 }
 
-/// How strong a selector is: its ids, then its classes, then its element. `None` for one that is not read, such as a
-/// shape inside another.
+/// How strong a selector is: its ids, then its classes, then its elements. `None` for one that is not read, such as
+/// `a + b` or `a:hover`.
 fn strength(selector: &str) -> Option<[usize; 3]> {
-    let read = |c: char| c.is_alphanumeric() || matches!(c, '-' | '_' | '.' | '#' | '*');
+    let read = |c: char| c.is_alphanumeric() || c.is_ascii_whitespace() || matches!(c, '-' | '_' | '.' | '#' | '*' | '>');
     let count = |c: char| selector.matches(c).count();
-    (!selector.is_empty() && selector.chars().all(read))
-        .then(|| [count('#'), count('.'), usize::from(!selector.starts_with(['.', '#', '*']))])
+    let names = || selector.split(|c: char| c.is_ascii_whitespace() || c == '>').filter(|n| !n.is_empty());
+    let whole = names().next().is_some() && !selector.starts_with('>') && !selector.ends_with('>') && selector.chars().all(read);
+    whole.then(|| [count('#'), count('.'), names().filter(|n| !n.starts_with(['.', '#', '*'])).count()])
 }
 
-/// True when a selector such as `rect`, `.a`, `#b` or `rect.a.c` names this element.
-fn applies(selector: &str, tag: &str) -> bool {
+/// True when a selector such as `.a rect` or `g > .b` names this element, which stands inside those `around` it, the
+/// outermost first. Each look at one of those counts as `work`; past the most work allowed nothing is named.
+fn applies(selector: &str, tag: &str, around: &[&str], work: &Cell<usize>) -> bool {
+    let own = selector.rsplit(|c: char| c.is_ascii_whitespace() || c == '>').next().unwrap_or(selector);
+    if !is_named(own, tag) {
+        return false;
+    }
+    // The names before it, each with whether the one after it stands directly inside it.
+    let mut outer: Vec<(&str, bool)> = Vec::new();
+    for word in selector[..selector.len() - own.len()].split_ascii_whitespace() {
+        for (k, name) in word.split('>').enumerate() {
+            if let Some(last) = outer.last_mut().filter(|_| k > 0) {
+                last.1 = true;
+            }
+            if !name.is_empty() {
+                outer.push((name, false));
+            }
+        }
+    }
+    let Some(&(_, directly)) = outer.last() else { return true };
+    // Whether the names up to each one are found, with that one at the element just passed, or at any before it.
+    let (mut here, mut before) = (vec![false; outer.len()], vec![false; outer.len()]);
+    for element in around {
+        work.set(work.get() + outer.len());
+        if work.get() > MAX_STYLE_WORK {
+            return false;
+        }
+        for k in (0..outer.len()).rev() {
+            let led_to = k == 0 || if outer[k - 1].1 { here[k - 1] } else { before[k - 1] };
+            here[k] = led_to && is_named(outer[k].0, element);
+            before[k] |= here[k];
+        }
+    }
+    let found = if directly { here } else { before };
+    found[outer.len() - 1]
+}
+
+/// True when a name such as `rect`, `.a`, `#b` or `rect.a.c` is this element's.
+fn is_named(name: &str, tag: &str) -> bool {
     // What stands before a name says what it names: nothing for an element.
     let mut mark = ' ';
-    selector.split_inclusive(['.', '#']).all(|part| {
+    name.split_inclusive(['.', '#']).all(|part| {
         let name = part.trim_end_matches(['.', '#']);
         let before = std::mem::replace(&mut mark, if part.ends_with('#') { '#' } else { '.' });
         match before {
@@ -995,6 +1058,11 @@ fn applies(selector: &str, tag: &str) -> bool {
             _ => parse_attr(tag, "class").is_some_and(|c| c.split_whitespace().any(|n| n == name)),
         }
     })
+}
+
+/// True for a list of media that has a screen in it, such as `print, screen`, and for none at all.
+fn for_screens(media: &str) -> bool {
+    media.split(',').any(|m| matches!(m.trim(), "" | "all" | "screen" | "only screen"))
 }
 
 /// The next brace of a style sheet from `at` on that is in no comment.
@@ -1017,6 +1085,10 @@ fn style_rules(src: &str) -> Vec<Rule<'_>> {
             continue;
         }
         let end = src[at..].find("</style").map_or(src.len(), |e| at + e);
+        if !parse_attr(tag.body, "media").is_none_or(for_screens) {
+            at = end;
+            continue;
+        }
         let css = &src[at..end];
         let mut from = 0;
         while let Some(open) = next_brace(css, from) {
@@ -1029,7 +1101,7 @@ fn style_rules(src: &str) -> Vec<Rule<'_>> {
             // What stands before the last comment, CDATA opening or at-rule is no selector.
             let names = head.rsplit(['/', '[', ';']).next().unwrap_or(head).trim();
             if let Some(media) = names.strip_prefix("@media") {
-                if media.split(',').any(|m| matches!(m.trim(), "" | "all" | "screen" | "only screen")) {
+                if for_screens(media) {
                     continue;
                 }
             }
@@ -1074,6 +1146,7 @@ pub fn parse_svg_str(svg: &str, opts: &SvgImportOptions) -> Result<Vec<SvgPart>,
         src: svg,
         opts,
         rules: style_rules(svg),
+        around: RefCell::default(),
         matched: RefCell::default(),
         work: Cell::new(0),
         ids,

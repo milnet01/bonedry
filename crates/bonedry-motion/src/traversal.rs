@@ -3,8 +3,10 @@
 
 use crate::locomotion::{generate_step_cycle, StrideWheelConfig};
 use crate::polish::plant_feet_3d;
+use crate::pose::{pose_figure_3d, TurnAxes};
+use crate::procedural::{init_link_tracks, push_frame_poses};
 use bonedry_core::{
-    AnimEvent, Clip, HitboxKind, HitboxWindow3D, LinkId, LinkTrack, Quat, RigGraph, Transform, Vec3,
+    AnimEvent, Clip, HitboxKind, HitboxWindow3D, LinkId, Quat, RigGraph, Transform, Vec3,
 };
 use bonedry_solve::solve_two_bone_ik;
 use std::collections::HashMap;
@@ -29,55 +31,6 @@ fn smoothstep5(t: f64) -> f64 {
     x * x * x * (x * (x * 6.0 - 15.0) + 10.0)
 }
 
-fn eval_tree_world_3d(rig: &RigGraph, deltas: &HashMap<LinkId, (Vec3, Quat)>) -> Vec<Transform> {
-    let n = rig.links.len();
-    let mut parent_of: Vec<Option<LinkId>> = vec![None; n];
-    for j in &rig.joints {
-        if !j.is_loop_closure {
-            parent_of[j.child.0] = Some(j.parent);
-        }
-    }
-    let mut world = vec![Transform::IDENTITY; n];
-    let mut done = vec![false; n];
-    fn solve(
-        id: LinkId,
-        rig: &RigGraph,
-        parent_of: &[Option<LinkId>],
-        deltas: &HashMap<LinkId, (Vec3, Quat)>,
-        world: &mut [Transform],
-        done: &mut [bool],
-    ) {
-        if done[id.0] {
-            return;
-        }
-        let (dp, dr) = deltas.get(&id).copied().unwrap_or((Vec3::ZERO, Quat::IDENTITY));
-        let rest = rig.links[id.0].rest_world;
-        let tf = if let Some(pid) = parent_of[id.0] {
-            solve(pid, rig, parent_of, deltas, world, done);
-            let p_rest = rig.links[pid.0].rest_world;
-            let rel_rest = p_rest.inverse_rigid().compose(&rest);
-            let rel = Transform {
-                pos: rel_rest.pos + dp,
-                rot: dr.mul(rel_rest.rot).normalize(),
-                scale: rel_rest.scale,
-            };
-            world[pid.0].compose(&rel)
-        } else {
-            Transform {
-                pos: rest.pos + dp,
-                rot: dr.mul(rest.rot).normalize(),
-                scale: rest.scale,
-            }
-        };
-        world[id.0] = tf;
-        done[id.0] = true;
-    }
-    for i in 0..n {
-        solve(LinkId(i), rig, &parent_of, deltas, &mut world, &mut done);
-    }
-    world
-}
-
 fn ground_clamp_3d(rig: &RigGraph, poses: &mut [Transform]) {
     let mut lift = 0.0_f64;
     for l in &rig.links {
@@ -96,27 +49,6 @@ fn ground_clamp_3d(rig: &RigGraph, poses: &mut [Transform]) {
     }
 }
 
-fn init_tracks(rig: &RigGraph, n: usize) -> Vec<LinkTrack> {
-    rig.links
-        .iter()
-        .map(|l| LinkTrack {
-            link_id: l.id,
-            link_name: l.name.clone(),
-            positions: Vec::with_capacity(n),
-            rotations: Vec::with_capacity(n),
-            scales: Vec::with_capacity(n),
-        })
-        .collect()
-}
-
-fn push_poses(tracks: &mut [LinkTrack], poses: &[Transform]) {
-    for (tr, tf) in tracks.iter_mut().zip(poses.iter()) {
-        tr.positions.push(tf.pos);
-        tr.rotations.push(tf.rot);
-        tr.scales.push(tf.scale);
-    }
-}
-
 /// How far to raise or lower the whole figure at each frame so that `heights`, its hips, run smoothly: the
 /// ground clamp lifts it abruptly. Moving every bone alike keeps them joined.
 pub(crate) fn smooth_ride(heights: &[f64], fps: f64) -> Vec<f64> {
@@ -129,6 +61,13 @@ pub(crate) fn smooth_ride(heights: &[f64], fps: f64) -> Vec<f64> {
         }
     }
     path.iter().zip(heights).map(|(smooth, h)| smooth - h).collect()
+}
+
+/// How far the hips of a jump of `dist` go while the feet still stand, before lift-off and after landing: no further than
+/// the legs reach.
+pub(crate) fn jump_lean(dist: f64) -> (f64, f64) {
+    let within = |part: f64| (part * dist).clamp(-0.04, 0.04);
+    (within(0.04), within(0.06))
 }
 
 /// 4-phase 3D Jump Arc: anticipation crouch → explosive takeoff → airborne parabolic tuck → knee-absorbing land.
@@ -145,7 +84,7 @@ pub fn generate_jump_arc_3d(
     let h = height.clamp(0.15, 2.5);
     let mut clip = Clip::new(name, dur, fps, false);
     let n = clip.num_frames();
-    let mut tracks = init_tracks(rig, n);
+    let mut tracks = init_link_tracks(rig, n);
 
     let pelvis = rig.link_id("pelvis").unwrap_or(rig.root);
     let spine = rig.link_id("spine");
@@ -159,22 +98,23 @@ pub fn generate_jump_arc_3d(
 
     let t_takeoff = 0.22;
     let t_land = 0.76;
+    let (lead, lag) = jump_lean(forward_dist);
 
     for fi in 0..n {
         let u = (fi as f64) / ((n - 1).max(1) as f64);
         let (dz, dx, crouch, tuck, arm_raise) = if u < t_takeoff {
             let k = smoothstep5(u / t_takeoff);
             let dip = (PI * k).sin();
-            (-0.12 * dip, 0.04 * k * forward_dist, dip, 0.0, -0.5 * dip)
+            (-0.12 * dip, k * lead, dip, 0.0, -0.5 * dip)
         } else if u < t_land {
             let s = (u - t_takeoff) / (t_land - t_takeoff);
             let parab = 4.0 * s * (1.0 - s); // 0 -> 1 -> 0
-            let dx = forward_dist * (0.04 + 0.90 * s);
+            let dx = lead + (forward_dist - lead - lag) * s;
             (h * parab, dx, 0.0, parab, 1.15 * parab + 0.25)
         } else {
             let s = (u - t_land) / (1.0 - t_land);
             let absorb = (PI * s).sin();
-            let dx = forward_dist * (0.94 + 0.06 * smoothstep5(s));
+            let dx = forward_dist - lag * (1.0 - smoothstep5(s));
             (-0.14 * absorb, dx, absorb, 0.0, 0.25 * (1.0 - s))
         };
 
@@ -212,11 +152,11 @@ pub fn generate_jump_arc_3d(
             d.insert(ar, (Vec3::ZERO, Quat::from_axis_angle(Vec3::Y, -arm_raise)));
         }
 
-        let mut poses = eval_tree_world_3d(rig, &d);
+        let mut poses = pose_figure_3d(rig, &d, TurnAxes::Above);
         if u < t_takeoff || u >= t_land {
             ground_clamp_3d(rig, &mut poses);
         }
-        push_poses(&mut tracks, &poses);
+        push_frame_poses(&mut tracks, &poses);
     }
 
     clip.link_tracks = tracks;
@@ -253,7 +193,7 @@ pub fn generate_dodge_roll_3d(
 
     let mut clip = Clip::new(name, dur, fps, false);
     let n = clip.num_frames();
-    let mut tracks = init_tracks(rig, n);
+    let mut tracks = init_link_tracks(rig, n);
 
     let pelvis = rig.link_id("pelvis").unwrap_or(rig.root);
     let spine = rig.link_id("spine");
@@ -294,9 +234,9 @@ pub fn generate_dodge_roll_3d(
         for sid in [shin_l, shin_r].into_iter().flatten() {
             d.insert(sid, (Vec3::ZERO, Quat::from_axis_angle(Vec3::Y, 1.55 * tuck)));
         }
-        let mut poses = eval_tree_world_3d(rig, &d);
+        let mut poses = pose_figure_3d(rig, &d, TurnAxes::Above);
         ground_clamp_3d(rig, &mut poses);
-        push_poses(&mut tracks, &poses);
+        push_frame_poses(&mut tracks, &poses);
     }
 
     clip.link_tracks = tracks;
@@ -406,7 +346,7 @@ pub fn generate_quadruped_gait_3d(
     let dur = duration.max(if is_gallop { 0.55 } else { 0.70 });
     let mut clip = Clip::new(name, dur, fps, true);
     let n = clip.num_frames();
-    let mut tracks = init_tracks(rig, n);
+    let mut tracks = init_link_tracks(rig, n);
 
     let pelvis = rig.link_id("pelvis").unwrap_or(rig.root);
     let spine = rig.link_id("spine");
@@ -486,7 +426,7 @@ pub fn generate_quadruped_gait_3d(
             d.insert(t2, (Vec3::ZERO, Quat::from_axis_angle(Vec3::Y, -0.36 * (th - 1.2).sin())));
         }
 
-        let mut poses = eval_tree_world_3d(rig, &d);
+        let mut poses = pose_figure_3d(rig, &d, TurnAxes::Above);
 
         // Solve all 4 quadruped legs via C^2 surveyor-wheel 2-bone IK
         for &(th_name, sh_name, parent_name, ph, bend_x) in &legs {
@@ -545,7 +485,7 @@ pub fn generate_quadruped_gait_3d(
             poses[sid.0] = Transform::from_pos_rot(ik.end, sh_rot);
         }
 
-        push_poses(&mut tracks, &poses);
+        push_frame_poses(&mut tracks, &poses);
     }
 
     clip.link_tracks = tracks;

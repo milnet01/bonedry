@@ -137,3 +137,24 @@ fn a_script_picks_the_solver_and_hears_when_nothing_moves() {
         assert!(err.contains("can move"), "{err}");
     }
 }
+
+/// The knees of the ready-made figure bend forward only (BONEDRY-0112).
+#[test]
+fn a_ready_made_leg_never_bends_backwards() {
+    for solver in ["sdls", "2bone", "fabrik"] {
+        for path in ["(0, 0.11, 0.05), (0.35, 0.11, 0.5)", "(0, 0.11, 0.05), (-0.3, 0.11, 0.4)", "(0, 0.11, 0.05), (0, 0.11, 0.45)"] {
+            let mut engine = BoneDryEngine::new_in_memory();
+            let script = format!("b = biped_rig(\"b\", res=12)\nc = b | animate(name=\"c\", duration=1, fps=20) | ik_track(\"foot_L\", path=[{path}], solver=\"{solver}\")");
+            engine.eval_script(&script, false, &[], None).unwrap();
+            let state = &engine.store.current;
+            let (rig, clip) = (state.rig.as_ref().unwrap(), state.clips.values().next().unwrap());
+            let knee = rig.joints.iter().find(|j| j.name == "j_shin_L").unwrap();
+            for &t in &clip.times {
+                let [thigh, shin] = [knee.parent, knee.child].map(|l| clip.sample_link_pose(l, t).unwrap().rot);
+                let turn = thigh.conjugate().mul(shin).mul(knee.rest_rel_rot.conjugate()).normalize().align_hemisphere(bonedry_core::Quat::IDENTITY);
+                let bend = turn.log_so3().dot(knee.axis_parent);
+                assert!(bend > -0.06, "{solver} to {path}: the knee is bent {bend:.2} rad at {t:.2} s");
+            }
+        }
+    }
+}

@@ -12,7 +12,7 @@ pub mod traversal2d;
 pub use gamedev2d::{
     apply_additive_layer_2d, apply_look_at_2d, apply_root_motion_2d, apply_two_hand_grip_2d,
     generate_hit_react_2d, generate_idle_breathe_2d, generate_run_cycle_2d,
-    generate_swing_attack_2d, mirror_clip_2d,
+    generate_swing_attack_2d, mirror_clip_2d, mirror_gear_2d, mirror_keyframes_2d,
 };
 pub use traversal2d::{
     generate_crouch_walk_2d, generate_dodge_roll_2d, generate_jump_arc_2d,
@@ -25,7 +25,7 @@ pub use locomotion::{
 };
 pub use procedural::{
     apply_actuate_2d, apply_keyframes_2d, apply_secondary_chain_2d, apply_squash_stretch_2d, generate_actuate_2d,
-    generate_ik_track_2d, generate_ik_track_multi_2d, generate_simulate_2d, ActuateTarget2D,
+    generate_ik_track_2d, generate_ik_track_multi_2d, ik_track_miss_2d, generate_simulate_2d, ActuateTarget2D,
     IkTrack2DSpec, Keyframe2DSpec,
 };
 pub use rig_rl2d::{blend_rig2d_policy, rollout_rig2d_policy, RigRl2DEnv, RigRl2DSpec};

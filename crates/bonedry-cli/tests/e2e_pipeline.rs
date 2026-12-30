@@ -234,3 +234,18 @@ clip = animate("mesh_gb", duration=2.0, fps=30, loop=true)
         .expect("gear_couple + animate by rig name should pass --strict with swept_collision=true");
     assert!(res2.lint.is_none(), "expected 0-token clean lint, got {:?}", res2.lint);
 }
+
+/// The report beside a robot file names every joint that turns less freely there (BONEDRY-0115).
+#[test]
+fn a_robot_file_says_which_joints_it_simplified() {
+    let mut engine = bonedry_cli::BoneDryEngine::new_in_memory();
+    engine.memory_only = true;
+    engine.eval_script("b = biped_rig(\"b\", res=12)", false, &["b.urdf".into()], None).unwrap();
+    let made = engine.take_captured_outputs();
+    let report = made.iter().find(|a| a.path.to_string_lossy() == "b.export_loss_report.json").unwrap();
+    let report: UrdfLossReport = serde_json::from_slice(&report.bytes).unwrap();
+    let rig = engine.store.current.rig.as_ref().unwrap();
+    for j in rig.joints.iter().filter(|j| matches!(j.kind, bonedry_core::JointKind::Ball { .. })) {
+        assert!(report.approximated_features.iter().any(|a| a.kind == "ball_joint_approximated" && a.name == j.name), "{} is not named", j.name);
+    }
+}

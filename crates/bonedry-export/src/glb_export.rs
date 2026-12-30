@@ -1,6 +1,6 @@
 use crate::coords::{z_up_to_gltf_quat, z_up_to_gltf_transform, z_up_to_gltf_vec3};
 use bonedry_core::{
-    Clip, ExportArtifact, ExportContext, ExporterAddon, LinkTrack, Mat3, MaterialPbr, Quat, RigGraph, Transform, TriMesh, Vec3,
+    bone_ways, unskewed_locals, Clip, ExportArtifact, ExportContext, ExporterAddon, LinkId, LinkTrack, MaterialPbr, Quat, RigGraph, Transform, TriMesh, Vec3,
 };
 use serde_json::{json, Value};
 
@@ -256,64 +256,6 @@ fn resizes(rig: &RigGraph, clip: &Clip) -> bool {
     clip.link_tracks.iter().any(|tr| rig.links.get(tr.link_id.0).is_some_and(|l| tr.scales.iter().any(|s| (*s - l.rest_world.scale).length() > 1e-6)))
 }
 
-/// Each link's pose in its parent's frame, for one frame of a clip that resizes links unevenly.
-///
-/// A squashed parent skews what hangs on it, and a glTF node cannot hold a skew. So each link keeps its place, the
-/// direction of its bone, which runs along Z where the rig does not say, and its size along it; only the skew across
-/// it is lost.
-fn unskewed_locals(rig: &RigGraph, parents: &[Option<usize>], world: &[Vec<Transform>], f: usize) -> Vec<Transform> {
-    // How a viewer will turn and stretch each link, from its parents' written poses.
-    let mut shown: Vec<Option<Mat3>> = vec![None; parents.len()];
-    let mut locals = vec![Transform::IDENTITY; parents.len()];
-    for start in 0..parents.len() {
-        let mut line = Vec::new();
-        let mut up = Some(start);
-        while let Some(l) = up.filter(|&l| shown[l].is_none()) {
-            line.push(l);
-            up = parents[l];
-        }
-        for &l in line.iter().rev() {
-            let (held, from) = match parents[l] {
-                Some(p) => (shown[p].unwrap_or(Mat3::IDENTITY), world[p][f].pos),
-                None => (Mat3::IDENTITY, Vec3::ZERO),
-            };
-            let to = &world[l][f];
-            let turn = to.rot.to_mat3();
-            // Solve `held * x = v`.
-            let [a, b, c] = held.cols;
-            let size = held.det();
-            let inside = |v: Vec3| if size.abs() > 1e-12 { Vec3::new(v.dot(b.cross(c)), v.dot(c.cross(a)), v.dot(a.cross(b))) / size } else { v };
-            let axes = [turn.cols[0] * to.scale.x, turn.cols[1] * to.scale.y, turn.cols[2] * to.scale.z].map(inside);
-            let bone = rig.links[l].bone_tail_local.map_or(Vec3::Z, Vec3::normalize_or_zero);
-            // The axis nearest to the bone keeps its direction, the next one its side, and the last is square to both.
-            let size = bone.abs();
-            let k = if size.x > size.z && size.x >= size.y { 0 } else if size.y > size.z { 1 } else { 2 };
-            let along = axes[k].normalize_or_zero();
-            let side = (axes[(k + 1) % 3] - along * axes[(k + 1) % 3].dot(along)).normalize_or_zero();
-            let mut square = [Vec3::ZERO; 3];
-            (square[k], square[(k + 1) % 3], square[(k + 2) % 3]) = (along, side, along.cross(side));
-            let [x, y, z] = square;
-            let flat = along.length_sq() < 0.5 || side.length_sq() < 0.5;
-            locals[l] = Transform {
-                pos: inside(to.pos - from),
-                rot: if flat { Quat::IDENTITY } else { Quat::from_mat3(&Mat3::from_cols(x, y, z)).normalize() },
-                scale: Vec3::new(axes[0].dot(x), axes[1].dot(y), axes[2].dot(z)),
-            };
-            // A bone that runs between the axes is turned and sized the little that is left.
-            let want = axes[0] * bone.x + axes[1] * bone.y + axes[2] * bone.z;
-            let got = locals[l].rot.rotate_vec3(locals[l].scale.comp_mul(bone));
-            if !flat && (want - got).length() > 1e-9 * want.length() {
-                locals[l].rot = Quat::from_rotation_arc(got, want).mul(locals[l].rot).normalize();
-                locals[l].scale *= want.length() / got.length();
-            }
-            let now = locals[l].rot.to_mat3().cols;
-            let s = locals[l].scale;
-            shown[l] = Some(held.mul_mat3(&Mat3::from_cols(now[0] * s.x, now[1] * s.y, now[2] * s.z)));
-        }
-    }
-    locals
-}
-
 /// Write `mesh`'s vertices; returns the POSITION and NORMAL accessors.
 fn push_vertices(bin: &mut BinBuilder, mesh: &TriMesh) -> (usize, usize) {
     let pos: Vec<[f32; 3]> = mesh.positions.iter().map(|&p| z_up_to_gltf_vec3(p).to_f32_array()).collect();
@@ -382,6 +324,15 @@ fn push_child(nodes: &mut [Value], parent: usize, child: usize) {
 /// Links are written as a node tree following the rig's joints, with local transforms
 /// and local animation channels, so engines can rotate a parent and move its chain.
 pub fn export_glb_bytes(rig: &RigGraph, clip: Option<&Clip>) -> Result<Vec<u8>, String> {
+    glb_bytes(rig, clip, false)
+}
+
+/// [`export_glb_bytes`] with a place on a texture for each vertex, all the same one: Godot asks for them.
+pub fn export_glb_bytes_textured(rig: &RigGraph, clip: Option<&Clip>) -> Result<Vec<u8>, String> {
+    glb_bytes(rig, clip, true)
+}
+
+fn glb_bytes(rig: &RigGraph, clip: Option<&Clip>, textured: bool) -> Result<Vec<u8>, String> {
     let mut bin = BinBuilder::new();
     let mut nodes: Vec<Value> = Vec::new();
     let mut meshes: Vec<Value> = Vec::new();
@@ -396,7 +347,7 @@ pub fn export_glb_bytes(rig: &RigGraph, clip: Option<&Clip>) -> Result<Vec<u8>, 
 
     let mut link_node_idx: Vec<usize> = Vec::with_capacity(rig.links.len());
     let parent_link = tree_parents(rig);
-    let mut face_nodes: Vec<usize> = Vec::new(); // nodes whose mesh has face shapes
+    let mut face_nodes: Vec<(usize, LinkId)> = Vec::new(); // nodes whose mesh has face shapes, and a link of the figure
 
     // Record each link's kinematic-tree parent as metadata for external graders. Upstream's
     // rule, not tree_parents(): it also names a parent the node hierarchy leaves flat.
@@ -445,7 +396,7 @@ pub fn export_glb_bytes(rig: &RigGraph, clip: Option<&Clip>) -> Result<Vec<u8>, 
             }));
             node["mesh"] = json!(mesh_idx);
             if add_morph_targets(&mut bin, &mut meshes[mesh_idx], mesh) {
-                face_nodes.push(nodes.len());
+                face_nodes.push((nodes.len(), LinkId(li)));
             }
         }
 
@@ -544,7 +495,7 @@ pub fn export_glb_bytes(rig: &RigGraph, clip: Option<&Clip>) -> Result<Vec<u8>, 
 
         let sm_node_idx = nodes.len();
         if add_morph_targets(&mut bin, &mut meshes[mesh_idx], &sm.mesh) {
-            face_nodes.push(sm_node_idx);
+            face_nodes.push((sm_node_idx, sm.joint_links.first().copied().unwrap_or(rig.root)));
         }
         nodes.push(json!({
             "name": sm.name,
@@ -710,8 +661,9 @@ pub fn export_glb_bytes(rig: &RigGraph, clip: Option<&Clip>) -> Result<Vec<u8>, 
                 .map(|(li, l)| (0..nf).map(|f| track_world(track_of[li], l.rest_world, f)).collect())
                 .collect();
             let resized = resizes(rig, c);
+            let bones = bone_ways(rig.links.iter());
             let unskewed: Vec<Vec<Transform>> =
-                if resized { (0..nf).map(|f| unskewed_locals(rig, &parent_link, &world, f)).collect() } else { Vec::new() };
+                if resized { (0..nf).map(|f| unskewed_locals(&bones, &parent_link, &world.iter().map(|w| w[f]).collect::<Vec<_>>())).collect() } else { Vec::new() };
             for li in 0..rig.links.len() {
                 let mut moves = track_of[li].is_some();
                 let mut up = parent_link[li];
@@ -800,25 +752,21 @@ pub fn export_glb_bytes(rig: &RigGraph, clip: Option<&Clip>) -> Result<Vec<u8>, 
                 channels.push(json!({ "sampler": s_w, "target": { "node": node, "path": "weights" } }));
             }
 
-            // Drive the face shapes face() generated: one weights track, shared by every mesh with them.
-            if let (Some(fac), false) = (&c.facial, face_nodes.is_empty()) {
-                // Same order as bonedry_core::face::FACE_SHAPE_NAMES; both sides move together.
-                let (blink, jaw, smile) = (&fac.blink_weights, &fac.jaw_open, &fac.mouth_smile);
-                let mut w_flat = Vec::with_capacity(nf * 5);
-                for fi in 0..nf {
-                    for track in [blink, blink, jaw, smile, smile] {
-                        w_flat.push(*track.get(fi).unwrap_or(&0.0));
-                    }
-                }
-                let w_acc = bin.push_f32_scalars(&w_flat, false);
-                let s_w = samplers.len();
-                samplers.push(json!({ "input": time_acc, "interpolation": "LINEAR", "output": w_acc }));
-                for &ni in &face_nodes {
-                    channels.push(json!({
-                        "sampler": s_w,
-                        "target": { "node": ni, "path": "weights" }
-                    }));
-                }
+            // Drive the face shapes face() generated: one weights track for each figure, shared by its meshes with them.
+            let mut written: Vec<(*const bonedry_core::FacialTrack, usize)> = Vec::new();
+            for &(ni, link) in &face_nodes {
+                let Some(fac) = c.face_of(link) else { continue };
+                let known = written.iter().find(|(track, _)| std::ptr::eq(*track, fac)).map(|w| w.1);
+                let sampler = known.unwrap_or_else(|| {
+                    // Same order as bonedry_core::face::FACE_SHAPE_NAMES; both sides move together.
+                    let (blink, jaw, smile) = (&fac.blink_weights, &fac.jaw_open, &fac.mouth_smile);
+                    let row = |fi: usize| [blink, blink, jaw, smile, smile].map(|track| *track.get(fi).unwrap_or(&0.0));
+                    let w_acc = bin.push_f32_scalars(&(0..nf).flat_map(row).collect::<Vec<f32>>(), false);
+                    samplers.push(json!({ "input": time_acc, "interpolation": "LINEAR", "output": w_acc }));
+                    written.push((fac, samplers.len() - 1));
+                    samplers.len() - 1
+                });
+                channels.push(json!({ "sampler": sampler, "target": { "node": ni, "path": "weights" } }));
             }
 
             let mut anim_json = json!({
@@ -844,6 +792,8 @@ pub fn export_glb_bytes(rig: &RigGraph, clip: Option<&Clip>) -> Result<Vec<u8>, 
             }
             if let Some(speed) = c.declared_speed_mps {
                 anim_json["extras"]["bonedry"]["speed_mps"] = json!(speed);
+            }
+            if c.declared_speed_mps.is_some() || c.root_motion_mode != bonedry_core::RootMotionMode::None {
                 anim_json["extras"]["bonedry"]["root_motion"] = json!(c.root_motion_mode);
             }
             if !c.tags.is_empty() {
@@ -861,6 +811,14 @@ pub fn export_glb_bytes(rig: &RigGraph, clip: Option<&Clip>) -> Result<Vec<u8>, 
 
     bin.align4();
 
+    if textured {
+        for prim in meshes.iter_mut().filter_map(|m| m["primitives"].as_array_mut()).flatten() {
+            let vertices = prim["attributes"]["POSITION"].as_u64().map(|p| bin.accessors[p as usize]["count"].clone());
+            // An accessor without a buffer view is all zeros, and takes no room.
+            prim["attributes"]["TEXCOORD_0"] = json!(bin.accessors.len());
+            bin.accessors.push(json!({ "componentType": 5126, "count": vertices, "type": "VEC2" }));
+        }
+    }
     let mut gltf = json!({
         "asset": {
             "version": "2.0",
@@ -918,7 +876,7 @@ impl ExporterAddon for GlbExporter {
     }
 
     fn export(&self, ctx: &ExportContext<'_>) -> Result<Vec<ExportArtifact>, String> {
-        let bytes = export_glb_bytes(ctx.rig, ctx.clip)?;
+        let bytes = export_glb_bytes_textured(ctx.rig, ctx.clip)?;
         Ok(vec![ExportArtifact {
             path: ctx.requested_path.clone(),
             bytes,
@@ -1093,6 +1051,9 @@ mod tests {
             assert_eq!(gltf["animations"][0]["extras"]["bonedry"]["facing"], serde_json::json!([0.0, 0.0, 1.0]));
             assert_eq!((got.travel_dir(), got.facing()), (clip.travel_dir(), clip.facing()));
             assert_eq!((got.declared_speed_mps, got.root_motion_mode), (Some(1.25), mode));
+            clip.declared_speed_mps = None;
+            assert_eq!(back(&clip).1.root_motion_mode, mode, "without a speed");
+            clip.declared_speed_mps = Some(1.25);
         }
     }
 

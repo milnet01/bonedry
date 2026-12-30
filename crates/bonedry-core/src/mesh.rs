@@ -66,6 +66,16 @@ impl TriMesh {
         }
     }
 
+    /// The mesh in a mirror that swaps left (+Y) and right.
+    #[must_use]
+    pub fn mirrored(&self) -> Self {
+        let mut out = self.clone();
+        let points = out.positions.iter_mut().chain(&mut out.normals);
+        points.chain(out.morphs.iter_mut().flat_map(|m| &mut m.offsets)).for_each(|p| p.y = -p.y);
+        out.indices.iter_mut().for_each(|tri| tri.swap(1, 2));
+        out
+    }
+
     pub fn new(name: impl Into<String>, positions: Vec<Vec3>, indices: Vec<[u32; 3]>) -> Self {
         let mut mesh = Self {
             name: name.into(),

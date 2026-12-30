@@ -7,7 +7,7 @@
 use bonedry_core::d2::angle_diff;
 use bonedry_core::{
     AddonManifest, BoneDryAddon, Clip2D, DrawItem2D, ExportArtifact, ExportContext, ExportContext2D,
-    ExporterAddon, LinkId, Rig2D, Transform2D,
+    ExporterAddon, Link2D, LinkId, Rig2D, Transform2D,
 };
 use serde_json::{json, Map, Value};
 use std::collections::{HashMap, VecDeque};
@@ -30,6 +30,14 @@ fn slot_name(rig: &Rig2D, item: DrawItem2D) -> String {
     }
 }
 
+/// `world` in the frame of the bone's parent. Spine stretches and skews a bone with its parent, so a squashed parent's
+/// bones carry the skew that undoes it.
+fn on_parent(link: &Link2D, parent: &Transform2D, world: &Transform2D) -> Transform2D {
+    let plain = parent.local_of(world);
+    let (true, true, Some(back)) = (link.inherit_scale, link.inherit_rotation, parent.linear_mat2().inverse()) else { return plain };
+    Transform2D::from_pos_mat2(plain.pos, back.mul_mat2(world.linear_mat2()))
+}
+
 /// Emit a Spine 4.2 JSON document for `rig` and optional `clip`.
 pub fn emit_spine_json(rig: &Rig2D, clip: Option<&Clip2D>) -> Result<Vec<u8>, String> {
     let ppu = rig.ppu.max(1.0);
@@ -46,10 +54,18 @@ pub fn emit_spine_json(rig: &Rig2D, clip: Option<&Clip2D>) -> Result<Vec<u8>, St
 
     let mut bone_order: Vec<LinkId> = Vec::with_capacity(rig.links.len());
     let mut visited = vec![false; rig.links.len()];
-    if !rig.links.is_empty() {
-        let mut q = VecDeque::new();
-        q.push_back(rig.root);
-        visited[rig.root.0] = true;
+    // Spine has one root: the root of a second figure, or a body on its own, stands on the first one's.
+    let others = rig.links.iter().map(|l| l.id).filter(|&l| l != rig.root);
+    let (roots, rest): (Vec<LinkId>, Vec<LinkId>) = others.partition(|l| !parent_of.contains_key(l));
+    for start in rig.links.first().map(|_| rig.root).into_iter().chain(roots).chain(rest) {
+        if visited[start.0] {
+            continue;
+        }
+        if start != rig.root {
+            parent_of.insert(start, rig.root);
+        }
+        let mut q = VecDeque::from([start]);
+        visited[start.0] = true;
         while let Some(u) = q.pop_front() {
             bone_order.push(u);
             if let Some(ch) = children_of.get(&u) {
@@ -61,13 +77,6 @@ pub fn emit_spine_json(rig: &Rig2D, clip: Option<&Clip2D>) -> Result<Vec<u8>, St
                 }
             }
         }
-        // Attach any disconnected dynamic bodies under root
-        for l in &rig.links {
-            if !visited[l.id.0] {
-                bone_order.push(l.id);
-                parent_of.insert(l.id, rig.root);
-            }
-        }
     }
 
     // 1. Bones array (local relative to parent rest transform)
@@ -76,7 +85,7 @@ pub fn emit_spine_json(rig: &Rig2D, clip: Option<&Clip2D>) -> Result<Vec<u8>, St
     for &lid in &bone_order {
         let link = &rig.links[lid.0];
         let local_tf = if let Some(&pid) = parent_of.get(&lid) {
-            rig.links[pid.0].rest_world.local_of(&link.rest_world)
+            on_parent(link, &rig.links[pid.0].rest_world, &link.rest_world)
         } else {
             link.rest_world
         };
@@ -343,7 +352,7 @@ pub fn emit_spine_json(rig: &Rig2D, clip: Option<&Clip2D>) -> Result<Vec<u8>, St
                 let w_tf = c.sample_link_pose(lid, t).unwrap_or(link.rest_world);
                 let cur_local = if let Some(&pid) = parent_of.get(&lid) {
                     let p_tf = c.sample_link_pose(pid, t).unwrap_or(rig.links[pid.0].rest_world);
-                    p_tf.local_of(&w_tf)
+                    on_parent(link, &p_tf, &w_tf)
                 } else {
                     w_tf
                 };

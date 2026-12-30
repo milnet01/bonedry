@@ -1,8 +1,9 @@
+use crate::clip::frame_at;
 use crate::d2::cloth::{ClothSim2DConfig, ClothTrack2D};
 use crate::d2::math::{Aabb2, Rot2, Transform2D, Vec2};
 use crate::d2::rig::Rig2D;
 use crate::gamedev::{
-    AnimEvent, FacialTrack, HitboxWindow2D, RootMotionMode, SlotSwap2D, SmearArc2D,
+    AnimEvent, FacialTrack, HitboxWindow2D, RootMotionMode, SceneFigure, SlotSwap2D, SmearArc2D,
     StateMachineSpec,
 };
 use crate::rig::{JointId, LinkId};
@@ -82,6 +83,9 @@ pub struct Clip2D {
     /// Optional procedural facial blink & lip-sync track.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub facial: Option<FacialTrack>,
+    /// The figures of a scene that `pair_scene()` made, in the order of their links; empty for one figure.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub figures: Vec<SceneFigure<ClothSim2DConfig>>,
     pub max_loop_residual_m: f64,
     pub peak_joint_torques: Vec<(String, f64)>,
 }
@@ -94,6 +98,7 @@ impl Clip2D {
         // Capped, so that a stray duration or fps cannot use up the memory.
         let num_frames = ((duration * fps).round() as usize).clamp(2, crate::clip::MAX_FRAMES) + 1;
         let dt = duration / ((num_frames - 1) as f64);
+        let fps = if num_frames > crate::clip::MAX_FRAMES { 1.0 / dt } else { fps };
         let times = (0..num_frames).map(|i| i as f64 * dt).collect();
         Self {
             name: name.into(),
@@ -119,6 +124,7 @@ impl Clip2D {
             packed_clips: Vec::new(),
             state_machine: None,
             facial: None,
+            figures: Vec::new(),
             max_loop_residual_m: 0.0,
             peak_joint_torques: Vec::new(),
         }
@@ -127,6 +133,23 @@ impl Clip2D {
     #[must_use]
     pub fn num_frames(&self) -> usize {
         self.times.len()
+    }
+
+    /// Move garments and hair as the first of `clips` that says how.
+    pub fn blow_as(&mut self, clips: &[&Clip2D]) {
+        (self.cloth_sim, self.figures) = crate::gamedev::first_winds(clips.iter().map(|c| (&c.cloth_sim, &c.figures[..])));
+    }
+
+    /// How the garments and hair of the links in each range move.
+    #[must_use]
+    pub fn winds(&self) -> Vec<(std::ops::Range<usize>, ClothSim2DConfig)> {
+        crate::gamedev::winds(self.cloth_sim.as_ref(), &self.figures)
+    }
+
+    /// The face movement of the figure that has `link`.
+    #[must_use]
+    pub fn face_of(&self, link: LinkId) -> Option<&FacialTrack> {
+        crate::gamedev::face_of(self.facial.as_ref(), &self.figures, link)
     }
 
     /// Move everything the clip times apart from its poses: each time `t` becomes `to(t)`.
@@ -155,44 +178,13 @@ impl Clip2D {
     #[must_use]
     pub fn sample_link_pose(&self, link_id: LinkId, t: f64) -> Option<Transform2D> {
         let track = self.link_tracks.iter().find(|tr| tr.link_id == link_id)?;
-        if self.times.is_empty() || track.positions.is_empty() {
-            return None;
-        }
-        if t <= self.times[0] || self.times.len() == 1 {
-            return Some(Transform2D {
-                pos: track.positions[0],
-                rot: Rot2::from_angle(track.angles[0]),
-                scale: track.scales[0],
-                shear: track.shears[0],
-            });
-        }
-        let last = self.times.len() - 1;
-        if t >= self.times[last] {
-            return Some(Transform2D {
-                pos: track.positions[last],
-                rot: Rot2::from_angle(track.angles[last]),
-                scale: track.scales[last],
-                shear: track.shears[last],
-            });
-        }
-        let idx = self
-            .times
-            .partition_point(|&tk| tk <= t)
-            .saturating_sub(1)
-            .min(last - 1);
-        let t0 = self.times[idx];
-        let t1 = self.times[idx + 1];
-        let alpha = if (t1 - t0).abs() > 1e-12 {
-            ((t - t0) / (t1 - t0)).clamp(0.0, 1.0)
-        } else {
-            0.0
-        };
-        let angle = track.angles[idx] + (track.angles[idx + 1] - track.angles[idx]) * alpha;
+        let (idx, alpha) = frame_at(&self.times, track.positions.len(), t)?;
+        let next = if alpha == 0.0 { idx } else { idx + 1 };
         Some(Transform2D {
-            pos: track.positions[idx].lerp(track.positions[idx + 1], alpha),
-            rot: Rot2::from_angle(angle),
-            scale: track.scales[idx].lerp(track.scales[idx + 1], alpha),
-            shear: track.shears[idx].lerp(track.shears[idx + 1], alpha),
+            pos: track.positions[idx].lerp(track.positions[next], alpha),
+            rot: Rot2::from_angle(track.angles[idx] + (track.angles[next] - track.angles[idx]) * alpha),
+            scale: track.scales[idx].lerp(track.scales[next], alpha),
+            shear: track.shears[idx].lerp(track.shears[next], alpha),
         })
     }
 
@@ -211,35 +203,9 @@ impl Clip2D {
             .cloth_tracks
             .iter()
             .find(|c| c.garment_name == garment_name)?;
-        if self.times.is_empty() || ct.frames.is_empty() {
-            return None;
-        }
-        if t <= self.times[0] || ct.frames.len() == 1 {
-            return Some(ct.frames[0].clone());
-        }
-        let last = self.times.len().min(ct.frames.len()) - 1;
-        if t >= self.times[last] {
-            return Some(ct.frames[last].clone());
-        }
-        let idx = self
-            .times
-            .partition_point(|&tk| tk <= t)
-            .saturating_sub(1)
-            .min(last - 1);
-        let t0 = self.times[idx];
-        let t1 = self.times[idx + 1];
-        let alpha = if (t1 - t0).abs() > 1e-12 {
-            ((t - t0) / (t1 - t0)).clamp(0.0, 1.0)
-        } else {
-            0.0
-        };
-        Some(
-            ct.frames[idx]
-                .iter()
-                .zip(ct.frames[idx + 1].iter())
-                .map(|(&a, &b)| a.lerp(b, alpha))
-                .collect(),
-        )
+        let (idx, alpha) = frame_at(&self.times, ct.frames.len(), t)?;
+        let next = if alpha == 0.0 { idx } else { idx + 1 };
+        Some(ct.frames[idx].iter().zip(&ct.frames[next]).map(|(&a, &b)| a.lerp(b, alpha)).collect())
     }
 
     /// The links from back to front at time `t`: the `z_order` of the rig, with the links that the last

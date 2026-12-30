@@ -7,7 +7,7 @@
 
 use crate::cloth3d::ClothSim3DConfig;
 use bonedry_core::cloth::gust_omega;
-use bonedry_core::{Clip, GroomCurves3D, GroomTrack3D, RigGraph, Vec3};
+use bonedry_core::{Clip, GroomCurves3D, GroomTrack3D, Quat, RigGraph, Vec3};
 
 fn solve_groom_one(
     rig: &RigGraph,
@@ -74,6 +74,8 @@ fn solve_groom_one(
     let warm_frames = if clip.looped { 2 * (nf - 1) } else { 0 };
     let total_frames = warm_frames + nf;
     let mut guide_frames: Vec<Vec<Vec<Vec3>>> = Vec::with_capacity(nf);
+    // How far the link that holds the hair has turned from rest, for each frame kept.
+    let mut turns: Vec<Quat> = Vec::with_capacity(nf);
 
     let gust_omega = gust_omega(cfg.gust_hz, clip.duration, clip.looped);
     let damp_factor = (-groom.material.damping * h).exp();
@@ -174,6 +176,7 @@ fn solve_groom_one(
 
         if step_fi >= warm_frames {
             guide_frames.push(pos.clone());
+            turns.push(attach_tf.rot.mul(rig.links[attach_id.0].rest_world.rot.conjugate()).normalize());
         }
     }
 
@@ -218,9 +221,10 @@ fn solve_groom_one(
         strand_specs.push((g0, g1, alpha, jitter));
     }
 
-    for g_frame in &guide_frames {
+    for (g_frame, turn) in guide_frames.iter().zip(&turns) {
         let mut flat = Vec::with_capacity(n_strands * cvs);
         for &(g0, g1, alpha, jitter) in &strand_specs {
+            let jitter = turn.rotate_vec3(jitter);
             let nearest = if alpha < 0.5 { g0 } else { g1 };
             for k in 0..cvs {
                 let v = (k as f64) / ((cvs - 1) as f64);

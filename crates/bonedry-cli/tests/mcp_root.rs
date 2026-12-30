@@ -188,7 +188,7 @@ fn a_script_cannot_read_files_outside_the_root() {
             eval(&format!("clip = load_bvh(\"{}\")", bvh.display()), &[]),
             eval(&format!("asm = load(\"{}\")", glb.display()), &[]),
             eval(&format!("clip = load_anim(\"{}\")", glb.display()), &[]),
-            eval("clip = load_bvh(\"walk.bvh\")", &[]),
+            json!({"name": "eval", "arguments": {"code": "clip = load_bvh(\"walk.bvh\")", "strict": false}}),
         ],
     );
     assert_refused(&r[0], "load_bvh outside");

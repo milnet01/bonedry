@@ -2,6 +2,7 @@ pub mod biped;
 pub mod cor;
 pub mod d2;
 pub mod gvb;
+pub mod humanoid;
 pub mod inertia;
 pub mod pis;
 pub mod props;
@@ -38,4 +39,5 @@ pub use skin_metrics::{
 };
 pub use skin_refine::{refine_skin, RefineConfig, RefineMethod, RefineReport};
 pub use tree::build_rootcause_tree_rig;
+pub use humanoid::{for_game_engine, humanoid_bones};
 pub use twist::{bake_twist_bones, spread_twist, TwistBakeSpec};

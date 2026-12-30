@@ -13,6 +13,7 @@ pub mod dsl;
 pub mod dsl_spec;
 pub mod face;
 pub mod gamedev;
+pub mod unskew;
 pub mod math;
 pub mod mesh;
 pub mod rig;
@@ -20,17 +21,18 @@ pub mod sort;
 pub mod tx;
 
 pub use addon::{
+    xml_escape,
     AddonManifest, BoneDryAddon, ExportArtifact, ExportContext, ExportContext2D, ExporterAddon,
     LintIssue, LintReport, LintRuleAddon, LintSeverity, RigProfileAddon, SweptCollision,
 };
-pub use clip::{Clip, JointTrack, LinkTrack};
+pub use clip::{frame_at, Clip, JointTrack, LinkTrack};
 pub use cloth::{
     ClothGarment3D, ClothMaterial, ClothPin3D, ClothSim3DConfig, ClothTrack3D, GroomCurves3D, GroomTrack3D,
 };
 pub use face::FaceMarks;
 pub use gamedev::{
     AnimEvent, ClipTag, EquippedProp2D, EquippedProp3D, FacialTrack, HitboxKind, HitboxWindow2D,
-    HitboxWindow3D, RootMotionMode, SlotSwap2D, SmearArc2D, SmearArc3D, Socket2D, Socket3D,
+    HitboxWindow3D, RootMotionMode, SceneFigure, SlotSwap2D, SmearArc2D, SmearArc3D, Socket2D, Socket3D,
     StateMachineSpec, StateNodeSpec, StateTransitionSpec,
 };
 pub use d2::{
@@ -40,6 +42,7 @@ pub use d2::{
     Shape2D, SkinnedMesh2D, Style2D, SvgImportOptions, SvgPart, Transform2D,
     TransformConstraint2D, Vec2,
 };
+pub use unskew::{bone_ways, unskewed_locals};
 pub use math::{Aabb, DMat, Mat3, Quat, ThinSvd, Transform, Vec3};
 pub use mesh::{Axis, MaterialPbr, MorphTarget, TriMesh};
 pub use rig::{

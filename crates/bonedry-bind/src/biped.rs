@@ -1,5 +1,5 @@
 use crate::gvb::{bind_geodesic_voxel, GvbConfig};
-use bonedry_core::{RigGraph, Transform, TriMesh, Vec3};
+use bonedry_core::{JointKind, RigGraph, Transform, TriMesh, Vec3};
 use std::sync::Arc;
 
 /// Build a semantic-tagged biped skeleton (`pelvis`, `spine`, `chest`, `head`, `thigh_L/R`,
@@ -33,6 +33,12 @@ pub fn build_standard_biped_rig(name: impl Into<String>, gvb_cfg: &GvbConfig) ->
     // Secondary tail chain (Rain World one-way layer)
     let tail_1 = rig.add_bone_world("tail_1", Some(pelvis), Vec3::new(-0.10, 0.0, 0.90), Vec3::new(-0.32, 0.0, 0.84), Some("tail".into()));
     let _tail_2 = rig.add_bone_world("tail_2", Some(tail_1), Vec3::new(-0.32, 0.0, 0.84), Vec3::new(-0.54, 0.0, 0.78), Some("tail".into()));
+
+    // A knee bends one way.
+    for knee in ["j_shin_L", "j_shin_R"] {
+        let joint = rig.joints.iter_mut().find(|j| j.name == knee).expect("the shins were added above");
+        joint.kind = JointKind::Hinge { axis: joint.axis_parent, range: Some((-0.05, 2.6)) };
+    }
 
     let all_bones: Vec<_> = rig.links.iter().map(|l| l.id).collect();
     let mesh = Arc::new(TriMesh::make_biped_proxy("biped_body"));

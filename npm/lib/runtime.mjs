@@ -43,11 +43,19 @@ export async function createBoneDryWasm(wasmPath) {
     }
   }
 
+  /** Take a mounted file away, so that a later script does not find it. */
+  function unmountFile(virtualPath) {
+    const pBuf = writeBytes(encoder.encode(virtualPath));
+    ex.bonedry_mount_file(sid, pBuf.ptr, pBuf.len, 0, 0);
+    freeBytes(pBuf);
+  }
+
   /**
    * Automatically mount any local files referenced by `load`/`load_svg`/`load_anim`/`load_bvh`/`policy_*` in BoneDry-Pipe code.
-   * Throws on a reference outside `roots`, whether or not the file exists.
+   * Throws on a reference outside `roots`, whether or not the file exists. Returns the names it mounted.
+   * `given` holds the names the caller mounted itself; a file on disk does not replace those.
    */
-  function autoMountFromCode(code, baseDir = process.cwd(), roots = new Roots()) {
+  function autoMountFromCode(code, baseDir = process.cwd(), roots = new Roots(), given = []) {
     const re =
       /\b(?:(?:load|load_svg|load_anim|load_bvh|policy_rollout|policy_blend)\s*\(\s*"([^"]+)"|(?:path|policy)\s*=\s*"([^"]+)")/g;
     const found = [];
@@ -56,6 +64,8 @@ export async function createBoneDryWasm(wasmPath) {
       const refPath = m[1] || m[2];
       // load_svg also takes the drawing itself instead of a path.
       if (!refPath || refPath === "-" || refPath.trimStart().startsWith("<svg")) continue;
+      // The engine finds a file by its bare name too.
+      if (given.includes(refPath) || given.includes(path.basename(refPath))) continue;
       const candidates = [...new Set([baseDir, process.cwd()].map((dir) => underDir(dir, refPath)))].map((p) =>
         roots.resolve(p, "input file")
       );
@@ -64,6 +74,7 @@ export async function createBoneDryWasm(wasmPath) {
     }
     // Mounted only once every reference has passed, so a refused script mounts nothing.
     for (const [refPath, diskPath] of found) mountFile(refPath, fs.readFileSync(diskPath));
+    return found.map(([refPath]) => refPath);
   }
 
   function callJson(reqObj) {
@@ -99,6 +110,7 @@ export async function createBoneDryWasm(wasmPath) {
 
   return {
     mountFile,
+    unmountFile,
     autoMountFromCode,
     callJson,
     writeArtifactsToDisk,
@@ -112,7 +124,7 @@ export async function evalPipe(code, options = {}) {
   for (const [k, v] of Object.entries(files)) {
     rt.mountFile(k, v);
   }
-  rt.autoMountFromCode(code);
+  rt.autoMountFromCode(code, process.cwd(), new Roots(), Object.keys(files));
   const { resp, artifacts } = rt.callJson({
     cmd: "eval",
     code,

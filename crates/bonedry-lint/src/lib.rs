@@ -101,7 +101,7 @@ fn lint_one_clip(
     if let Some(c) = clip {
         if cfg.check_hygiene {
             report.merge(hygiene::check_track_hygiene(c));
-            if let Some(fac) = &c.facial {
+            for fac in c.facial.iter().chain(c.figures.iter().filter_map(|f| f.facial.as_ref())) {
                 let tracks = [
                     (&fac.blink_weights, "eyeBlink", "blink_cycle moves nothing: mark the eyes with face()"),
                     (&fac.jaw_open, "jawOpen", "lip_sync moves nothing: mark the mouth with face()"),

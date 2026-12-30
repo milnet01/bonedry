@@ -1,5 +1,5 @@
 use bonedry_core::{
-    Clip, EqualityConstraint, ExportArtifact, ExportContext, ExporterAddon, JointKind, Link, LinkId,
+    bone_ways, unskewed_locals, Clip, EqualityConstraint, ExportArtifact, ExportContext, ExporterAddon, JointKind, Link, LinkId,
     Quat, RigGraph, Transform, TriMesh, Vec3,
 };
 use std::collections::HashMap;
@@ -165,6 +165,7 @@ fn write_cfx_prims(
             "{indent}    color3f[] primvars:displayColor = [({:.4}, {:.4}, {:.4})]",
             cloth.color[0], cloth.color[1], cloth.color[2]
         );
+        write_opacity(out, indent, cloth.color[3]);
         if let Some(c) = clip {
             if let Some(track) = c.cloth_tracks.iter().find(|ct| ct.garment_name == cloth.name) {
                 let shutter_samples = build_shutter_samples(c, opts);
@@ -245,6 +246,7 @@ fn write_cfx_prims(
             "{indent}    color3f[] primvars:displayColor = [({:.4}, {:.4}, {:.4})]",
             groom.color[0], groom.color[1], groom.color[2]
         );
+        write_opacity(out, indent, groom.color[3]);
         if let (Some(c), Some(track)) = (clip, track_opt) {
             if !track.frames.is_empty() {
                 let mut samples = Vec::with_capacity(track.frames.len());
@@ -390,10 +392,18 @@ fn write_mesh_prim(
         "{indent}    color3f[] primvars:displayColor = [({:.3}, {:.3}, {:.3})]",
         c[0], c[1], c[2]
     );
+    write_opacity(out, indent, c[3]);
     if let Some(body) = extra_body {
         out.push_str(body);
     }
     let _ = writeln!(out, "{indent}}}");
+}
+
+/// Paint that lets light through says so; solid paint needs no word.
+fn write_opacity(out: &mut String, indent: &str, alpha: f32) {
+    if alpha < 1.0 {
+        let _ = writeln!(out, "{indent}    float[] primvars:displayOpacity = [{:.3}]", alpha.max(0.0));
+    }
 }
 
 /// Build hierarchical USD joint token paths (e.g., `"pelvis"`, `"pelvis/spine"`, `"pelvis/spine/chest"`)
@@ -430,6 +440,17 @@ fn build_skel_paths(rig: &RigGraph, joint_links: &[LinkId]) -> (Vec<String>, Vec
         parents.push(parent_map.get(&lid).copied());
     }
     (paths, parents)
+}
+
+/// Each joint of a skeleton on its parent, for one moment; USD turns and stretches it with its parents.
+fn skel_locals(rig: &RigGraph, joints: &[LinkId], parents: &[Option<LinkId>], world: &[Transform]) -> Vec<Transform> {
+    if joints.iter().all(|l| (world[l.0].scale - Vec3::ONE).length() < 1e-9) {
+        let local = |(l, p): (&LinkId, &Option<LinkId>)| p.map_or(world[l.0], |p| world[p.0].inverse_rigid().compose(&world[l.0]));
+        return joints.iter().zip(parents).map(local).collect();
+    }
+    let places: Vec<Option<usize>> = parents.iter().map(|p| joints.iter().position(|l| Some(*l) == *p)).collect();
+    let poses: Vec<Transform> = joints.iter().map(|l| world[l.0]).collect();
+    unskewed_locals(&bone_ways(joints.iter().map(|l| &rig.links[l.0])), &places, &poses)
 }
 
 /// A mesh that does not bend: a part of the figure, or something it holds.
@@ -478,7 +499,9 @@ fn is_loose(rig: &RigGraph, link: LinkId) -> bool {
 /// The pose of a link: moving when the clip moves it, at rest otherwise.
 fn write_link_pose(out: &mut String, link: &Link, clip: Option<&Clip>, opts: &UsdExportOptions) {
     let sc = opts.length_scale;
-    let _ = writeln!(out, "        uniform token[] xformOpOrder = [\"xformOp:translate\", \"xformOp:orient\"]");
+    if !clip.is_some_and(|c| changes_size(link, c)) {
+        let _ = writeln!(out, "        uniform token[] xformOpOrder = [\"xformOp:translate\", \"xformOp:orient\"]");
+    }
     match clip {
         Some(c) if c.link_tracks.iter().any(|t| t.link_id == link.id) => write_link_motion(out, link, c, opts),
         _ => {
@@ -486,6 +509,11 @@ fn write_link_pose(out: &mut String, link: &Link, clip: Option<&Clip>, opts: &Us
             let _ = writeln!(out, "        quatf xformOp:orient = {}", fmt_quatf(link.rest_world.rot));
         }
     }
+}
+
+/// True when `clip` squashes or stretches the link.
+fn changes_size(link: &Link, clip: &Clip) -> bool {
+    clip.link_tracks.iter().filter(|t| t.link_id == link.id).flat_map(|t| &t.scales).any(|s| (*s - Vec3::ONE).length() > 1e-6)
 }
 
 fn write_link_motion(out: &mut String, link: &Link, clip: &Clip, opts: &UsdExportOptions) {
@@ -498,6 +526,12 @@ fn write_link_motion(out: &mut String, link: &Link, clip: &Clip, opts: &UsdExpor
     }
     let _ = writeln!(out, "        double3 xformOp:translate.timeSamples = {{\n{}\n        }}", t_s.join("\n"));
     let _ = writeln!(out, "        quatf xformOp:orient.timeSamples = {{\n{}\n        }}", r_s.join("\n"));
+    if changes_size(link, clip) {
+        let size = |(tc, t)| format!("            {}: {},", fmt_timecode(tc), fmt_vec3(clip.sample_link_pose(link.id, t).map_or(Vec3::ONE, |p| p.scale)));
+        let sizes: Vec<String> = build_shutter_samples(clip, opts).into_iter().map(size).collect();
+        let _ = writeln!(out, "        float3 xformOp:scale.timeSamples = {{\n{}\n        }}", sizes.join("\n"));
+        let _ = writeln!(out, "        uniform token[] xformOpOrder = [\"xformOp:translate\", \"xformOp:orient\", \"xformOp:scale\"]");
+    }
 }
 
 /// Emit a complete OpenUSD `.usda` file containing `UsdPhysics` + `mjcPhysics` for rigid mechanisms
@@ -586,13 +620,7 @@ pub fn emit_usda(rig: &RigGraph, clip: Option<&Clip>, opts: &UsdExportOptions) -
                     let mut frame_r = Vec::with_capacity(sm.joint_links.len());
                     let mut frame_s = Vec::with_capacity(sm.joint_links.len());
 
-                    for (ji, &lid) in sm.joint_links.iter().enumerate() {
-                        let w_tf = world_poses[lid.0];
-                        let loc = if let Some(pid) = joint_parents[ji] {
-                            world_poses[pid.0].inverse_rigid().compose(&w_tf)
-                        } else {
-                            w_tf
-                        };
+                    for loc in skel_locals(rig, &sm.joint_links, &joint_parents, &world_poses) {
                         frame_t.push(fmt_vec3(loc.pos * sc));
                         frame_r.push(fmt_quatf(loc.rot));
                         frame_s.push(fmt_vec3(loc.scale));
@@ -950,13 +978,7 @@ pub fn emit_layered_usda(
                     let mut ft = Vec::with_capacity(sm.joint_links.len());
                     let mut fr = Vec::with_capacity(sm.joint_links.len());
                     let mut fs = Vec::with_capacity(sm.joint_links.len());
-                    for (ji, &lid) in sm.joint_links.iter().enumerate() {
-                        let w_tf = world_poses[lid.0];
-                        let loc = if let Some(pid) = joint_parents[ji] {
-                            world_poses[pid.0].inverse_rigid().compose(&w_tf)
-                        } else {
-                            w_tf
-                        };
+                    for loc in skel_locals(rig, &sm.joint_links, &joint_parents, &world_poses) {
                         ft.push(fmt_vec3(loc.pos * sc));
                         fr.push(fmt_quatf(loc.rot));
                         fs.push(fmt_vec3(loc.scale));

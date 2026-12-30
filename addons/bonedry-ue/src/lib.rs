@@ -1,7 +1,7 @@
-use bonedry_bind::{bake_twist_bones, TwistBakeSpec};
+use bonedry_bind::{for_game_engine, humanoid_bones};
 use bonedry_core::{
     AddonManifest, BoneDryAddon, Clip, ExportArtifact, ExportContext, ExporterAddon, LintIssue,
-    LintReport, LintRuleAddon, LintSeverity, RigGraph, RigProfileAddon, StateMachineSpec, TriMesh,
+    LintReport, LintSeverity, RigGraph, RigProfileAddon, StateMachineSpec, TriMesh,
     Vec3,
 };
 use bonedry_export::export_glb_bytes;
@@ -50,32 +50,7 @@ pub fn build_ue5_retarget_map(
     clip: Option<&Clip>,
     baked_twists: Vec<String>,
 ) -> Ue5RetargetMap {
-    let mut map = BTreeMap::new();
-    let candidates: &[(&str, &[&str])] = &[
-        ("pelvis", &["pelvis", "hips"]),
-        ("spine_01", &["spine", "spine_01"]),
-        ("spine_03", &["chest", "spine_03"]),
-        ("head", &["head"]),
-        ("thigh_l", &["thigh_L", "thigh_l"]),
-        ("calf_l", &["shin_L", "calf_l"]),
-        ("foot_l", &["foot_L", "foot_l"]),
-        ("thigh_r", &["thigh_R", "thigh_r"]),
-        ("calf_r", &["shin_R", "calf_r"]),
-        ("foot_r", &["foot_R", "foot_r"]),
-        ("upperarm_l", &["upper_arm_L", "upperarm_l"]),
-        ("lowerarm_l", &["forearm_L", "lowerarm_l"]),
-        ("upperarm_r", &["upper_arm_R", "upperarm_r"]),
-        ("lowerarm_r", &["forearm_R", "lowerarm_r"]),
-    ];
-
-    for &(ue_bone, names) in candidates {
-        for &cand in names {
-            if let Some(l) = rig.link_by_name(cand) {
-                map.insert(ue_bone.to_string(), l.name.clone());
-                break;
-            }
-        }
-    }
+    let map = humanoid_bones(rig).into_iter().map(|(_, bone, link)| (bone.to_string(), link.name.clone())).collect();
 
     Ue5RetargetMap {
         engine: "Unreal Engine 5".into(),
@@ -94,34 +69,6 @@ pub fn build_ue5_retarget_map(
             "UE 5.5/5.6 note: morph targets require glTF Interchange plugin; UE 5.7+ supports native morph & UsdSkel.".into(),
         ],
     }
-}
-
-/// Prepare a UE5-ready clone of `(rig, clip)` with automatic Swing-Twist bone baking on forearms/upper-arms
-/// so UE5's LBS vertex shaders avoid candy-wrapper twist collapse.
-fn prepare_ue5_rig_and_clip(
-    rig: &RigGraph,
-    clip: Option<&Clip>,
-) -> Result<(RigGraph, Option<Clip>, Vec<String>), String> {
-    let mut ue_rig = rig.clone();
-    let mut ue_clip = clip.cloned();
-    let mut baked_names = Vec::new();
-
-    if !ue_rig.skinned_meshes.is_empty() {
-        let twist_targets = ["forearm_L", "forearm_R", "upper_arm_L", "upper_arm_R"];
-        for tname in twist_targets {
-            if let Some(lid) = ue_rig.link_id(tname) {
-                let ids = bake_twist_bones(
-                    &mut ue_rig,
-                    ue_clip.as_mut(),
-                    &TwistBakeSpec { limb_link: lid, count: 2 },
-                )?;
-                for id in ids {
-                    baked_names.push(ue_rig.links[id.0].name.clone());
-                }
-            }
-        }
-    }
-    Ok((ue_rig, ue_clip, baked_names))
 }
 
 fn companion_retarget_path(base: &Path) -> PathBuf {
@@ -178,18 +125,6 @@ impl RigProfileAddon for Ue5RigProfile {
     }
 }
 
-pub struct Ue5CompatibilityLint;
-
-impl LintRuleAddon for Ue5CompatibilityLint {
-    fn id(&self) -> &str {
-        "ue5.compat"
-    }
-
-    fn check(&self, rig: &RigGraph, _clip: Option<&Clip>) -> LintReport {
-        Ue5RigProfile.validate(rig)
-    }
-}
-
 pub struct Ue5GlbExporter;
 
 impl ExporterAddon for Ue5GlbExporter {
@@ -201,8 +136,12 @@ impl ExporterAddon for Ue5GlbExporter {
         &[".ue.glb"]
     }
 
+    fn profile(&self) -> Option<&dyn RigProfileAddon> {
+        Some(&Ue5RigProfile)
+    }
+
     fn export(&self, ctx: &ExportContext<'_>) -> Result<Vec<ExportArtifact>, String> {
-        let (ue_rig, ue_clip, baked) = prepare_ue5_rig_and_clip(ctx.rig, ctx.clip)?;
+        let (ue_rig, ue_clip, baked) = for_game_engine(ctx.rig, ctx.clip)?;
         let bytes = export_glb_bytes(&ue_rig, ue_clip.as_ref())?;
         let retarget = build_ue5_retarget_map(&ue_rig, ue_clip.as_ref(), baked);
         let retarget_json = serde_json::to_vec_pretty(&retarget).map_err(|e| e.to_string())?;
@@ -232,8 +171,12 @@ impl ExporterAddon for Ue5UsdaExporter {
         &[".ue.usda"]
     }
 
+    fn profile(&self) -> Option<&dyn RigProfileAddon> {
+        Some(&Ue5RigProfile)
+    }
+
     fn export(&self, ctx: &ExportContext<'_>) -> Result<Vec<ExportArtifact>, String> {
-        let (ue_rig, ue_clip, baked) = prepare_ue5_rig_and_clip(ctx.rig, ctx.clip)?;
+        let (ue_rig, ue_clip, baked) = for_game_engine(ctx.rig, ctx.clip)?;
         // Unreal Engine 5 OpenUSD convention: Z-up, centimeters (`metersPerUnit = 0.01`, scale = 100.0)
         let opts = UsdExportOptions {
             meters_per_unit: 0.01,
@@ -281,9 +224,5 @@ impl BoneDryAddon for UnrealAddon {
 
     fn rig_profiles(&self) -> Vec<Box<dyn RigProfileAddon>> {
         vec![Box::new(Ue5RigProfile)]
-    }
-
-    fn lint_rules(&self) -> Vec<Box<dyn LintRuleAddon>> {
-        vec![Box::new(Ue5CompatibilityLint)]
     }
 }

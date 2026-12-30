@@ -1,6 +1,8 @@
 //! 3D Gamedev Action, Combat, Pose-Mirroring, Upper-Body Layering & Root-Motion Generators.
 
 use crate::locomotion::{generate_walk_cycle, StrideWheelConfig};
+use crate::pose::{pose_figure_3d, TurnAxes};
+use crate::procedural::{init_link_tracks, push_frame_poses};
 use bonedry_core::{
     AnimEvent, Clip, HitboxKind, HitboxWindow3D, Joint, JointKind, LinkId, LinkTrack, Quat, RigGraph,
     RootMotionMode, SmearArc3D, Transform, Vec3,
@@ -11,78 +13,6 @@ use std::f64::consts::PI;
 fn smoothstep5(s: f64) -> f64 {
     let x = s.clamp(0.0, 1.0);
     x * x * x * (10.0 - 15.0 * x + 6.0 * x * x)
-}
-
-fn eval_tree_world_3d(rig: &RigGraph, local_deltas: &HashMap<LinkId, (Vec3, Quat)>) -> Vec<Transform> {
-    let (tree_joints, _) = rig.partition_spanning_tree();
-    let mut parent_of: HashMap<LinkId, LinkId> = HashMap::new();
-    let mut children_of: HashMap<LinkId, Vec<LinkId>> = HashMap::new();
-    for jid in tree_joints {
-        let j = &rig.joints[jid.0];
-        parent_of.insert(j.child, j.parent);
-        children_of.entry(j.parent).or_default().push(j.child);
-    }
-
-    let mut poses: Vec<Transform> = rig.links.iter().map(|l| l.rest_world).collect();
-    let mut stack = vec![rig.root];
-    let mut visited = vec![false; rig.links.len()];
-    if !rig.links.is_empty() {
-        visited[rig.root.0] = true;
-    }
-    while let Some(lid) = stack.pop() {
-        let rest_w = rig.links[lid.0].rest_world;
-        let (dp, dq) = local_deltas
-            .get(&lid)
-            .copied()
-            .unwrap_or((Vec3::ZERO, Quat::IDENTITY));
-        let cur_w = if let Some(&pid) = parent_of.get(&lid) {
-            let parent_rest = rig.links[pid.0].rest_world;
-            let rest_local = parent_rest.inverse_rigid().compose(&rest_w);
-            let mod_local = Transform {
-                pos: rest_local.pos + dp,
-                rot: rest_local.rot.mul(dq).normalize(),
-                scale: rest_local.scale,
-            };
-            poses[pid.0].compose(&mod_local)
-        } else {
-            Transform {
-                pos: rest_w.pos + dp,
-                rot: rest_w.rot.mul(dq).normalize(),
-                scale: rest_w.scale,
-            }
-        };
-        poses[lid.0] = cur_w;
-        if let Some(ch) = children_of.get(&lid) {
-            for &c in ch {
-                if !visited[c.0] {
-                    visited[c.0] = true;
-                    stack.push(c);
-                }
-            }
-        }
-    }
-    poses
-}
-
-fn push_poses_3d(tracks: &mut [LinkTrack], poses: &[Transform]) {
-    for (tr, tf) in tracks.iter_mut().zip(poses.iter()) {
-        tr.positions.push(tf.pos);
-        tr.rotations.push(tf.rot);
-        tr.scales.push(tf.scale);
-    }
-}
-
-fn init_tracks_3d(rig: &RigGraph, n: usize) -> Vec<LinkTrack> {
-    rig.links
-        .iter()
-        .map(|l| LinkTrack {
-            link_id: l.id,
-            link_name: l.name.clone(),
-            positions: Vec::with_capacity(n),
-            rotations: Vec::with_capacity(n),
-            scales: Vec::with_capacity(n),
-        })
-        .collect()
 }
 
 /// Generate a seamless looping 3D organic breathing & micro-sway idle clip.
@@ -96,7 +26,7 @@ pub fn generate_idle_breathe_3d(
 ) -> Clip {
     let mut clip = Clip::new(name, duration.max(0.5), fps, true);
     let n = clip.num_frames();
-    let mut tracks = init_tracks_3d(rig, n);
+    let mut tracks = init_link_tracks(rig, n);
     let amp = amplitude.clamp(0.1, 3.0);
 
     let pelvis = rig.link_id("pelvis").unwrap_or(rig.root);
@@ -140,8 +70,8 @@ pub fn generate_idle_breathe_3d(
         if let Some(ar) = arm_r {
             d.insert(ar, (Vec3::ZERO, Quat::from_axis_angle(Vec3::X, 0.04 * amp * breath)));
         }
-        let poses = eval_tree_world_3d(rig, &d);
-        push_poses_3d(&mut tracks, &poses);
+        let poses = pose_figure_3d(rig, &d, TurnAxes::Bone);
+        push_frame_poses(&mut tracks, &poses);
     }
 
     clip.link_tracks = tracks;
@@ -206,7 +136,7 @@ pub fn generate_swing_attack_3d(
     let dur = duration.max(0.35);
     let mut clip = Clip::new(name, dur, fps, false);
     let n = clip.num_frames();
-    let mut tracks = init_tracks_3d(rig, n);
+    let mut tracks = init_link_tracks(rig, n);
 
     let is_left = arm.eq_ignore_ascii_case("left") || arm.eq_ignore_ascii_case("l");
     let sign = if is_left { -1.0 } else { 1.0 };
@@ -293,8 +223,8 @@ pub fn generate_swing_attack_3d(
                 (Vec3::ZERO, Quat::from_axis_angle(Vec3::Y, 0.45 * swing)),
             );
         }
-        let poses = eval_tree_world_3d(rig, &d);
-        push_poses_3d(&mut tracks, &poses);
+        let poses = pose_figure_3d(rig, &d, TurnAxes::Bone);
+        push_frame_poses(&mut tracks, &poses);
     }
 
     clip.link_tracks = tracks;
@@ -366,7 +296,7 @@ pub fn generate_hit_react_3d(
     let dur = duration.max(0.30);
     let mut clip = Clip::new(name, dur, fps, false);
     let n = clip.num_frames();
-    let mut tracks = init_tracks_3d(rig, n);
+    let mut tracks = init_link_tracks(rig, n);
     let d_xy = Vec3::new(dir.x, dir.y, 0.0).normalize_or_zero();
     let dir_u = if d_xy.length_sq() > 1e-6 { d_xy } else { Vec3::new(-1.0, 0.0, 0.0) };
     let str_clamped = strength.clamp(0.1, 2.5);
@@ -414,8 +344,8 @@ pub fn generate_hit_react_3d(
         if let Some(ar) = arm_r {
             d.insert(ar, (Vec3::ZERO, Quat::from_axis_angle(Vec3::X, 0.55 * mag)));
         }
-        let poses = eval_tree_world_3d(rig, &d);
-        push_poses_3d(&mut tracks, &poses);
+        let poses = pose_figure_3d(rig, &d, TurnAxes::Bone);
+        push_frame_poses(&mut tracks, &poses);
     }
 
     clip.link_tracks = tracks;
@@ -445,11 +375,12 @@ pub fn generate_hit_react_3d(
 pub fn mirror_clip_3d(rig: &RigGraph, clip: &Clip, name: impl Into<String>) -> Clip {
     let mut out = clip.clone();
     out.name = name.into();
+    out.packed_clips = clip.packed_clips.iter().map(|c| mirror_clip_3d(rig, c, c.name.as_str())).collect();
     let mirror_pos = |p: Vec3| Vec3::new(p.x, -p.y, p.z);
     let mirror_quat = |q: Quat| Quat::from_xyzw(-q.x, q.y, -q.z, q.w).normalize();
     out.declared_travel_dir = clip.declared_travel_dir.map(mirror_pos);
     out.declared_facing = clip.declared_facing.map(mirror_pos);
-    if let Some(sim) = &mut out.cloth_sim {
+    for sim in out.cloth_sim.iter_mut().chain(out.figures.iter_mut().filter_map(|f| f.cloth_sim.as_mut())) {
         (sim.wind, sim.gravity) = (mirror_pos(sim.wind), mirror_pos(sim.gravity));
     }
 
@@ -507,6 +438,31 @@ pub fn mirror_clip_3d(rig: &RigGraph, clip: &Clip, name: impl Into<String>) -> C
     out
 }
 
+/// `rig` with its sockets, and what it holds in them, on the other side: a clip from [`mirror_clip_3d`] moves them as
+/// the clip itself moves those of `rig`.
+#[must_use]
+pub fn mirror_gear_3d(rig: &RigGraph) -> RigGraph {
+    let mut out = rig.clone();
+    let twin = |l: LinkId| rig.link_id(&other_side(&rig.links[l.0].name)).unwrap_or(l);
+    let across = |p: Vec3| Vec3::new(p.x, -p.y, p.z);
+    let turned = |q: Quat| Quat::from_xyzw(-q.x, q.y, -q.z, q.w);
+    for s in &mut out.sockets {
+        (s.parent, s.local_offset, s.local_rot) = (twin(s.parent), across(s.local_offset), turned(s.local_rot));
+    }
+    for p in &mut out.equipped_props {
+        (p.parent, p.local_offset, p.local_rot) = (twin(p.parent), across(p.local_offset), turned(p.local_rot));
+        (p.base_local, p.tip_local) = (across(p.base_local), across(p.tip_local));
+        p.offhand_grip_local = p.offhand_grip_local.map(across);
+        p.mesh = std::sync::Arc::new(p.mesh.mirrored());
+    }
+    out
+}
+
+/// True for the arm that `asked` names, or when it names none, for the one that does not hold the prop on `holder`.
+pub(crate) fn grips_right(asked: &str, holder: &str) -> bool {
+    if asked.is_empty() { holder.ends_with("_L") } else { asked.eq_ignore_ascii_case("right") || asked.eq_ignore_ascii_case("r") }
+}
+
 /// `name` with a trailing `_L` / `_R` swapped for the other side; any other name unchanged.
 pub(crate) fn other_side(name: &str) -> String {
     if let Some(stem) = name.strip_suffix("_L") {
@@ -544,7 +500,7 @@ pub fn apply_additive_layer_3d(
     out.name = name.into();
     out.motors.extend(&overlay.motors);
     let n = out.num_frames();
-    let mut new_tracks = init_tracks_3d(rig, n);
+    let mut new_tracks = init_link_tracks(rig, n);
 
     for fi in 0..n {
         let t = out.times[fi];
@@ -588,7 +544,7 @@ pub fn apply_additive_layer_3d(
                 }
             }
         }
-        push_poses_3d(&mut new_tracks, &blended);
+        push_frame_poses(&mut new_tracks, &blended);
     }
 
     out.link_tracks = new_tracks;
@@ -745,7 +701,7 @@ pub fn apply_two_hand_grip_3d(
     let Some(prop) = prop else { return };
     let Some(grip_local) = prop.offhand_grip_local else { return };
 
-    let is_right = offhand_arm.eq_ignore_ascii_case("right") || offhand_arm.eq_ignore_ascii_case("r");
+    let is_right = grips_right(offhand_arm, &rig.links[prop.parent.0].name);
     let Some(ua_id) = rig.link_id(if is_right { "upper_arm_R" } else { "upper_arm_L" }) else {
         return;
     };

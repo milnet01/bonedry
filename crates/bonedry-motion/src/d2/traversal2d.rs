@@ -2,11 +2,12 @@
 //! `jump_arc`, `dodge_roll`, `crouch_walk`, `strafe_pack`, and `quadruped_gait`.
 
 use crate::polish::plant_feet_2d;
-use crate::traversal::smooth_ride;
+use crate::traversal::{jump_lean, smooth_ride};
 use crate::d2::locomotion::{generate_step_cycle_2d, generate_walk_cycle_2d, Gait2D, WalkCycle2DConfig};
-use crate::d2::procedural::push_frame_poses_2d;
+use crate::d2::procedural::{init_link_tracks_2d, push_frame_poses_2d};
+use crate::pose::pose_figure_2d;
 use bonedry_core::{
-    AnimEvent, Clip2D, HitboxKind, HitboxWindow2D, LinkId, LinkTrack2D, Rig2D, Transform2D, Vec2,
+    AnimEvent, Clip2D, HitboxKind, HitboxWindow2D, LinkId, Rig2D, Transform2D, Vec2,
 };
 use std::collections::HashMap;
 use std::f64::consts::PI;
@@ -15,47 +16,6 @@ use std::f64::consts::PI;
 fn smoothstep5(t: f64) -> f64 {
     let x = t.clamp(0.0, 1.0);
     x * x * x * (x * (x * 6.0 - 15.0) + 10.0)
-}
-
-fn eval_tree_world_2d(rig: &Rig2D, deltas: &HashMap<LinkId, (Vec2, f64)>) -> Vec<Transform2D> {
-    let n = rig.links.len();
-    let mut parent_of: Vec<Option<LinkId>> = vec![None; n];
-    for j in &rig.joints {
-        if !j.is_loop_closure {
-            parent_of[j.child.0] = Some(j.parent);
-        }
-    }
-    let mut world = vec![Transform2D::IDENTITY; n];
-    let mut done = vec![false; n];
-    fn solve(
-        id: LinkId,
-        rig: &Rig2D,
-        parent_of: &[Option<LinkId>],
-        deltas: &HashMap<LinkId, (Vec2, f64)>,
-        world: &mut [Transform2D],
-        done: &mut [bool],
-    ) {
-        if done[id.0] {
-            return;
-        }
-        let (dp, da) = deltas.get(&id).copied().unwrap_or((Vec2::ZERO, 0.0));
-        let rest = rig.links[id.0].rest_world;
-        let tf = if let Some(pid) = parent_of[id.0] {
-            solve(pid, rig, parent_of, deltas, world, done);
-            let p_rest = rig.links[pid.0].rest_world;
-            let rel_rest = p_rest.local_of(&rest);
-            let rel = Transform2D::from_pos_angle(rel_rest.pos + dp, rel_rest.rot.angle() + da);
-            world[pid.0].compose(&rel)
-        } else {
-            Transform2D::from_pos_angle(rest.pos + dp, rest.rot.angle() + da)
-        };
-        world[id.0] = tf;
-        done[id.0] = true;
-    }
-    for i in 0..n {
-        solve(LinkId(i), rig, &parent_of, deltas, &mut world, &mut done);
-    }
-    world
 }
 
 fn ground_clamp_2d(rig: &Rig2D, poses: &mut [Transform2D]) {
@@ -80,18 +40,25 @@ fn ground_clamp_2d(rig: &Rig2D, poses: &mut [Transform2D]) {
     }
 }
 
-fn init_tracks_2d(rig: &Rig2D, n: usize) -> Vec<LinkTrack2D> {
-    rig.links
-        .iter()
-        .map(|l| LinkTrack2D {
-            link_id: l.id,
-            link_name: l.name.clone(),
-            positions: Vec::with_capacity(n),
-            angles: Vec::with_capacity(n),
-            scales: Vec::with_capacity(n),
-            shears: Vec::with_capacity(n),
-        })
-        .collect()
+/// How far to raise the whole figure at each frame so that no bone goes under the floor, gently on and off.
+fn clear_floor(rig: &Rig2D, clip: &Clip2D) -> Vec<f64> {
+    let lowest = |poses: &[Transform2D]| {
+        let ends = rig.links.iter().map(|l| poses[l.id.0].pos.y.min(poses[l.id.0].transform_point(Vec2::X * l.bone_length.unwrap_or(0.0)).y));
+        ends.fold(f64::MAX, f64::min)
+    };
+    let rest: Vec<Transform2D> = rig.links.iter().map(|l| l.rest_world).collect();
+    let floor = rig.ground_y.unwrap_or(0.0).min(lowest(&rest));
+    let need: Vec<f64> = clip.times.iter().map(|&t| (floor - lowest(&clip.sample_all_links(rig, t))).max(0.0)).collect();
+    // The average over a stretch of the highest needs of just as long a stretch is nowhere less than the need.
+    let reach = ((clip.fps * 0.05).ceil() as usize).max(1);
+    let around = |k: usize| k.saturating_sub(reach)..(k + reach + 1).min(need.len());
+    let highest: Vec<f64> = (0..need.len()).map(|k| need[around(k)].iter().copied().fold(0.0, f64::max)).collect();
+    let gentle = |k: usize| {
+        // It starts and ends as low as it may.
+        let from_end = k.min(need.len() - 1 - k) as f64 / (2 * reach) as f64;
+        highest[around(k)].iter().sum::<f64>() / around(k).len() as f64 * from_end.min(1.0)
+    };
+    (0..need.len()).map(|k| gentle(k).max(need[k])).collect()
 }
 
 /// 4-phase 2D Jump Arc: crouch anticipation → takeoff → parabolic apex tuck → landing absorption.
@@ -108,7 +75,7 @@ pub fn generate_jump_arc_2d(
     let h = height.clamp(0.15, 2.5);
     let mut clip = Clip2D::new(name, dur, fps, false);
     let n = clip.num_frames();
-    let mut tracks = init_tracks_2d(rig, n);
+    let mut tracks = init_link_tracks_2d(rig, n);
 
     let pelvis = rig.link_id("pelvis").unwrap_or(rig.root);
     let torso = rig.link_id("torso");
@@ -121,21 +88,22 @@ pub fn generate_jump_arc_2d(
 
     let t_takeoff = 0.22;
     let t_land = 0.76;
+    let (lead, lag) = jump_lean(forward_dist);
 
     for fi in 0..n {
         let u = (fi as f64) / ((n - 1).max(1) as f64);
         let (dy, dx, crouch, tuck, arm_raise) = if u < t_takeoff {
             let k = smoothstep5(u / t_takeoff);
             let dip = (PI * k).sin();
-            (-0.12 * dip, 0.04 * k * forward_dist, dip, 0.0, -0.45 * dip)
+            (-0.12 * dip, k * lead, dip, 0.0, -0.45 * dip)
         } else if u < t_land {
             let s = (u - t_takeoff) / (t_land - t_takeoff);
             let parab = 4.0 * s * (1.0 - s);
-            (h * parab, forward_dist * (0.04 + 0.90 * s), 0.0, parab, 1.1 * parab + 0.25)
+            (h * parab, lead + (forward_dist - lead - lag) * s, 0.0, parab, 1.1 * parab + 0.25)
         } else {
             let s = (u - t_land) / (1.0 - t_land);
             let absorb = (PI * s).sin();
-            (-0.14 * absorb, forward_dist * (0.94 + 0.06 * smoothstep5(s)), absorb, 0.0, 0.2 * (1.0 - s))
+            (-0.14 * absorb, forward_dist - lag * (1.0 - smoothstep5(s)), absorb, 0.0, 0.2 * (1.0 - s))
         };
 
         let mut d: HashMap<LinkId, (Vec2, f64)> = HashMap::new();
@@ -163,7 +131,7 @@ pub fn generate_jump_arc_2d(
             d.insert(ar, (Vec2::ZERO, arm_raise));
         }
 
-        let mut poses = eval_tree_world_2d(rig, &d);
+        let mut poses = pose_figure_2d(rig, &d);
         if u < t_takeoff || u >= t_land {
             ground_clamp_2d(rig, &mut poses);
         }
@@ -200,7 +168,7 @@ pub fn generate_dodge_roll_2d(
     let dist = distance.clamp(0.4, 3.5);
     let mut clip = Clip2D::new(name, dur, fps, false);
     let n = clip.num_frames();
-    let mut tracks = init_tracks_2d(rig, n);
+    let mut tracks = init_link_tracks_2d(rig, n);
 
     let pelvis = rig.link_id("pelvis").unwrap_or(rig.root);
     let torso = rig.link_id("torso");
@@ -227,7 +195,7 @@ pub fn generate_dodge_roll_2d(
         for sid in [shin_l, shin_r].into_iter().flatten() {
             d.insert(sid, (Vec2::ZERO, -1.5 * tuck));
         }
-        let mut poses = eval_tree_world_2d(rig, &d);
+        let mut poses = pose_figure_2d(rig, &d);
         ground_clamp_2d(rig, &mut poses);
         push_frame_poses_2d(&mut tracks, &poses);
     }
@@ -237,6 +205,10 @@ pub fn generate_dodge_roll_2d(
     let ride = smooth_ride(&hips, fps);
     for tr in &mut clip.link_tracks {
         tr.positions.iter_mut().zip(&ride).for_each(|(p, dy)| p.y += dy);
+    }
+    let clear = clear_floor(rig, &clip);
+    for tr in &mut clip.link_tracks {
+        tr.positions.iter_mut().zip(&clear).for_each(|(p, dy)| p.y += dy);
     }
     plant_feet_2d(rig, &mut clip, 0.24, 0.76, sgn * dist);
     clip.events.push(AnimEvent {

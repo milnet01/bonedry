@@ -4,7 +4,7 @@
 
 use bonedry_cli::BoneDryEngine;
 use bonedry_core::d2::{parse_svg_str, triangulate_polygon_refined, SvgImportOptions};
-use bonedry_core::Vec2;
+use bonedry_core::{Clip, Clip2D, LinkId, RigGraph, Vec2, Vec3};
 use bonedry_export::{import_bvh_str, import_glb_animated_bytes, import_glb_bytes, BvhImportOptions};
 use bonedry_motion::PolicyMlp;
 use std::path::PathBuf;
@@ -62,6 +62,8 @@ fn a_broken_glb_is_refused() {
         assert!(import_glb_bytes(file).unwrap_err().contains("must form a tree"));
     }
     assert!(import_glb_animated_bytes(&looped).unwrap_err().contains("must form a tree"));
+    let ring = glb(r#"{"nodes":[{"children":[1]},{"children":[0]}]}"#, &[]);
+    assert!(import_glb_bytes(&ring).unwrap_err().contains("must form a tree"));
 }
 
 #[test]
@@ -348,4 +350,62 @@ fn a_second_figure_is_a_tree_of_its_own() {
     assert!((turned[3].rot.angle() - 1.0).abs() < 1e-9);
     // Its bones hang together in Godot too.
     assert!(bonedry_godot::emit_godot2d_tscn(&flat, None).contains("parent=\"Skeleton2D/c\""));
+}
+
+/// Parts joined in a ring that the root is no part of, and a part joined to itself (BONEDRY-0089).
+#[test]
+fn a_ring_of_joints_ends_somewhere() {
+    let solid = |joints: &str| {
+        let part = |n: &str, x: f64| format!("| part_box(\"{n}\", size=(0.1, 0.1, 0.1), at=({x}, 0, 1)) ");
+        format!("r = assembly() {}{}{}{}| rig_from_parts(root=\"base\") {joints}| animate(duration=0.5, fps=10) | dodge_roll()", part("base", 0.0), part("a", 1.0), part("b", 2.0), part("c", 3.0))
+    };
+    let flat = |joints: &str| {
+        let part = |n: &str, x: f64| format!("| part_rect(\"{n}\", size=(0.1, 0.1), at=({x}, 1)) ");
+        format!("r = assembly_2d() {}{}{}{}| rig_2d(root=\"base\") {joints}| animate(duration=0.5, fps=10) | dodge_roll()", part("base", 0.0), part("a", 1.0), part("b", 2.0), part("c", 3.0))
+    };
+    let joint = |p: &str, c: &str| format!("| joint(\"{p}{c}\", parent=\"{p}\", child=\"{c}\") ");
+    let ring = joint("a", "b") + &joint("b", "c") + &joint("c", "a");
+    for joints in [ring, joint("a", "a")] {
+        run_script(&solid(&joints), "x.glb").unwrap();
+        run_script(&flat(&joints), "x.svg").unwrap();
+    }
+}
+
+/// Small files that ask for much, and a depth no program stack holds (BONEDRY-0104).
+#[test]
+fn a_file_cannot_use_up_the_memory_the_stack_or_the_day() {
+    // 40,000 meshes of the same 1,000 points.
+    let primitive = serde_json::json!({"attributes": {"POSITION": 0}});
+    let json = serde_json::json!({
+        "nodes": [{"mesh": 0}],
+        "meshes": [{"primitives": vec![primitive; 40_000]}],
+        "accessors": [{"bufferView": 0, "componentType": 5126, "count": 1000, "type": "VEC3"}],
+        "bufferViews": [{"byteOffset": 0}]
+    });
+    assert!(import_glb_bytes(&glb(&json.to_string(), &[0; 12_000])).unwrap_err().contains("the limit"));
+
+    let mut deep = RigGraph::new("deep");
+    for i in 0..20_000usize {
+        let at = Vec3::new(0.0, 0.0, i as f64);
+        deep.add_bone_world(format!("b{i}"), i.checked_sub(1).map(LinkId), at, at + Vec3::Z, None);
+    }
+    let xml = bonedry_robotics::emit_mjcf_xml(&deep);
+    assert_eq!((xml.matches("<body ").count(), xml.matches("</body>").count()), (20_000, 20_000));
+
+    let circle: Vec<Vec2> = (0..1_000_000).map(|i| Vec2::new((i as f64 * std::f64::consts::TAU / 1e6).cos(), (i as f64 * std::f64::consts::TAU / 1e6).sin())).collect();
+    let mesh = bonedry_core::Mesh2D::make_polygon("disc", &circle);
+    let area: f64 = mesh.indices.iter().map(|t| t.map(|i| mesh.positions[i as usize])).map(|[a, b, c]| 0.5 * (b - a).cross(c - a)).sum();
+    assert!((area - std::f64::consts::PI).abs() < 1e-3, "{area}");
+
+    let piston = "r = car_2d(\"car\") | piston(\"p\", base=\"chassis\", target=\"wheel_front\", stroke=(0.5, 0.1))";
+    assert!(run_script(piston, "x.svg").unwrap_err().contains("the lower limit comes first"));
+}
+
+/// A clip cut to the most frames allowed says how fast those play (BONEDRY-0105).
+#[test]
+fn a_clip_of_a_day_tells_its_true_rate() {
+    let (solid, flat) = (Clip::new("day", 86_400.0, 30.0, true), Clip2D::new("day", 86_400.0, 30.0, true));
+    for (fps, times) in [(solid.fps, &solid.times), (flat.fps, &flat.times)] {
+        assert!((fps * times[1] - 1.0).abs() < 1e-9, "{fps} fps with {} s between frames", times[1]);
+    }
 }

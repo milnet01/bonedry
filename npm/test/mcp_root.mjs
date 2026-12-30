@@ -153,6 +153,13 @@ const tests = {
     fs.rmSync(path.join(outside, "out.bvh"));
   },
 
+  "a file of an earlier call is not found again"() {
+    fs.writeFileSync(path.join(root, "in.bvh"), BVH);
+    const { replies } = mcp(["--root", root], [evalCall('clip = load_bvh("in.bvh")'), evalCall('clip = load_bvh("sub/in.bvh")')]);
+    assertOk(replies[0], "the file that is there");
+    assertFailed(replies[1], "a file of the same name in a folder that has none");
+  },
+
   "an inline drawing is not taken for a path"() {
     const svg = "<svg viewBox='0 0 10 10'><g id='torso'><path d='M0 0L4 0L4 8L0 8Z'/></g></svg>";
     const elsewhere = path.join(base, "second");

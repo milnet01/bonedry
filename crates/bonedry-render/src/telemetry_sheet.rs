@@ -203,6 +203,7 @@ fn render_keyframe_tile(
         color: vec![BG_DARK; rw * rh],
         depth: vec![f32::INFINITY; rw * rh],
         obj_id: vec![0; rw * rh],
+        clear: Vec::new(),
     };
 
     // Camera tracks CoM smoothly in XY with clean headroom below the top HUD chrome
@@ -350,6 +351,7 @@ fn render_keyframe_tile(
         color: tile_rgb,
         depth: Vec::new(),
         obj_id: Vec::new(),
+        clear: Vec::new(),
     };
 
     // 7. Crisp 1x HUD chrome (matching diagnostic telemetry style)
@@ -411,6 +413,7 @@ fn render_trajectory_panel(tel: &BalanceEpisodeTelemetry, tw: usize, th: usize) 
         color: vec![BG_DARK; tw * th],
         depth: Vec::new(),
         obj_id: Vec::new(),
+        clear: Vec::new(),
     };
 
     // Header: scenario name + UP @ ... / FELL @ ... + hits/steps
@@ -543,6 +546,7 @@ pub fn render_balance_telemetry_sheet_png(
         color: vec![[7, 9, 13]; total_w * total_h],
         depth: Vec::new(),
         obj_id: Vec::new(),
+        clear: Vec::new(),
     };
 
     // Header banner
@@ -802,6 +806,7 @@ fn render_rig_tile(
         color: tile_rgb,
         depth: Vec::new(),
         obj_id: Vec::new(),
+        clear: Vec::new(),
     };
 
     let title = format!("{} WP={}/{}", tel.label.to_uppercase(), f.waypoint_idx + 1, tel.waypoints.len().max(1));

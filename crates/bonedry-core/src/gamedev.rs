@@ -197,6 +197,43 @@ pub struct StateMachineSpec {
     pub transitions: Vec<StateTransitionSpec>,
 }
 
+/// What one figure of a scene that `pair_scene()` makes has to itself. A setting of the whole clip goes before it.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SceneFigure<Sim> {
+    /// The links from here on, up to the next figure's, are this figure's.
+    pub first_link: crate::rig::LinkId,
+    /// How `cloth_sim()` moves its garments and hair.
+    #[serde(skip)]
+    pub cloth_sim: Option<Sim>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub facial: Option<FacialTrack>,
+}
+
+/// The settings for the garments of the links in each range: one for the whole clip, or one for each figure of a scene.
+pub(crate) fn winds<Sim: Clone + Default>(whole: Option<&Sim>, figures: &[SceneFigure<Sim>]) -> Vec<(std::ops::Range<usize>, Sim)> {
+    if whole.is_some() || figures.is_empty() {
+        return vec![(0..usize::MAX, whole.cloned().unwrap_or_default())];
+    }
+    let ends = figures.iter().skip(1).map(|f| f.first_link.0).chain([usize::MAX]);
+    figures.iter().zip(ends).map(|(f, end)| (f.first_link.0..end, f.cloth_sim.clone().unwrap_or_default())).collect()
+}
+
+/// The settings for garments of the first clip that has any, for a clip made from `clips`: one for the whole clip, and one
+/// for each figure of a scene.
+pub(crate) fn first_winds<'a, Sim: Clone + 'a>(
+    mut clips: impl Iterator<Item = (&'a Option<Sim>, &'a [SceneFigure<Sim>])>,
+) -> (Option<Sim>, Vec<SceneFigure<Sim>>) {
+    let Some((whole, figures)) = clips.find(|(whole, figures)| whole.is_some() || figures.iter().any(|f| f.cloth_sim.is_some())) else {
+        return (None, Vec::new());
+    };
+    (whole.clone(), figures.iter().map(|f| SceneFigure { facial: None, ..f.clone() }).collect())
+}
+
+/// The face movement of the figure that has `link`.
+pub(crate) fn face_of<'a, Sim>(whole: Option<&'a FacialTrack>, figures: &'a [SceneFigure<Sim>], link: crate::rig::LinkId) -> Option<&'a FacialTrack> {
+    whole.or_else(|| figures.iter().rfind(|f| f.first_link.0 <= link.0)?.facial.as_ref())
+}
+
 /// Per-frame procedural facial animation track (blinks, jaw/viseme lip-sync, expression).
 /// Drives the morph targets a 3D mesh gets from [`crate::face::FaceMarks`], and `SlotSwap2D` + live face overlays in 2D.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

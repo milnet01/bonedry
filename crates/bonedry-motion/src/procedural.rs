@@ -48,7 +48,7 @@ pub enum ExplodeAxis {
     Axis(Axis),
 }
 
-fn init_link_tracks(rig: &RigGraph, num_frames: usize) -> Vec<LinkTrack> {
+pub(crate) fn init_link_tracks(rig: &RigGraph, num_frames: usize) -> Vec<LinkTrack> {
     rig.links
         .iter()
         .map(|l| LinkTrack {
@@ -61,7 +61,7 @@ fn init_link_tracks(rig: &RigGraph, num_frames: usize) -> Vec<LinkTrack> {
         .collect()
 }
 
-fn push_frame_poses(tracks: &mut [LinkTrack], poses: &[Transform]) {
+pub(crate) fn push_frame_poses(tracks: &mut [LinkTrack], poses: &[Transform]) {
     for (tr, tf) in tracks.iter_mut().zip(poses.iter()) {
         let rot = if let Some(&prev) = tr.rotations.last() {
             tf.rot.normalize().align_hemisphere(prev)
@@ -480,6 +480,16 @@ fn sample_polyline(pts: &[Vec3], u: f64) -> Vec3 {
     // Smoothstep per segment to avoid velocity corners
     let s = local_u * local_u * (3.0 - 2.0 * local_u);
     pts[idx].lerp(pts[idx + 1], s)
+}
+
+/// The farthest the link that `spec` moves is from its path in `clip`, in metres, and when.
+#[must_use]
+pub fn ik_track_miss(clip: &Clip, spec: &IkTrackSpec) -> (f64, f64) {
+    let gap = |&t: &f64| {
+        let tip = clip.sample_link_pose(spec.link_id, t)?.transform_point(spec.local_tip);
+        Some((tip.distance(sample_polyline(&spec.waypoints, t / clip.duration)), t))
+    };
+    clip.times.iter().filter_map(gap).fold((0.0, 0.0), |a, b| if b.0 > a.0 { b } else { a })
 }
 
 /// Generate an IK path-tracking clip solved via Buss & Kim SDLS (+ null-space posture regularization),

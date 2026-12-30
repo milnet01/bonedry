@@ -27,10 +27,14 @@ function namedOutputs({ out, paths, path }) {
 function callTool(params) {
   const args = params.arguments ?? {};
   for (const p of namedOutputs(args)) roots.resolve(p, "output path");
-  if (params.name === "eval" && typeof args.code === "string") {
-    rt.autoMountFromCode(args.code, process.cwd(), roots);
+  const mounted = params.name === "eval" && typeof args.code === "string" ? rt.autoMountFromCode(args.code, process.cwd(), roots) : [];
+  let resp, artifacts;
+  try {
+    ({ resp, artifacts } = rt.callJson({ cmd: "mcp_tool", params }));
+  } finally {
+    // The files belong to this call: the next one reads the disk again.
+    mounted.forEach(rt.unmountFile);
   }
-  const { resp, artifacts } = rt.callJson({ cmd: "mcp_tool", params });
   if (!resp.ok) throw new Error(resp.error);
   if (resp.result.isError) return resp.result;
   try {

@@ -295,6 +295,16 @@ fn sample_path_2d(path: &[Vec2], u: f64, looped: bool) -> Vec2 {
     pts[i0].lerp(pts[i0 + 1], frac)
 }
 
+/// The farthest the link that `spec` moves is from its path in `clip`, in metres, and when.
+#[must_use]
+pub fn ik_track_miss_2d(clip: &Clip2D, spec: &IkTrack2DSpec) -> (f64, f64) {
+    let gap = |&t: &f64| {
+        let tip = clip.sample_link_pose(spec.link, t)?.transform_point(spec.tip_local);
+        Some((tip.distance(sample_path_2d(&spec.path, t / clip.duration, clip.looped)), t))
+    };
+    clip.times.iter().filter_map(gap).fold((0.0, 0.0), |a, b| if b.0 > a.0 { b } else { a })
+}
+
 /// Track a 2D end-effector trajectory using Analytic 2-Bone (with soft/stretchy IK),
 /// Planar FABRIK, or Buss & Kim SDLS Jacobian IK.
 #[must_use]

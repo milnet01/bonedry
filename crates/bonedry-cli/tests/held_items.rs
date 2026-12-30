@@ -102,7 +102,14 @@ fn godot_2d_has_the_sword_in_the_hand() {
     let node = &text[text.find("[node name=\"prop_sword\" type=\"Polygon2D\"").expect("no sword")..];
     let node = &node[..node.find("\n\n").unwrap()];
     assert!(node.lines().next().unwrap().contains("forearm_R\"]"), "{node}");
-    assert!(node.contains("z_index = 1\nz_as_relative = false"), "{node}");
+    // The clip changes the drawing order, so each z_index is a place in it: the sword's is between the parts of lower
+    // and of higher layers.
+    assert!(node.contains("z_as_relative = false"), "{node}");
+    let place = |part: &str| -> i32 { part.split_once("z_index = ").unwrap().1.lines().next().unwrap().parse().unwrap() };
+    for link in rig.links.iter().filter(|l| l.z_order != 1) {
+        let bone = &text[text.find(&format!("[node name=\"{}\" type=\"Bone2D\"", link.name)).unwrap()..];
+        assert_eq!(place(node) > place(bone), link.z_order < 1, "{}: {} and {}", link.name, place(node), place(bone));
+    }
     let p = &rig.equipped_props[0];
     let want = format!("position = Vector2({:.2}, {:.2})\nrotation = {:.5}", p.local_offset.x * rig.ppu, -p.local_offset.y * rig.ppu, -p.local_angle);
     assert!(node.contains(&want), "{want} is not in {node}");

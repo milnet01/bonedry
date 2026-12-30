@@ -125,6 +125,18 @@ impl XpbdBody {
             + v_loc.z * v_loc.z * self.inv_inertia_local.z
     }
 
+    /// Move the point `arm` away from the middle of mass by `by`, as a push there would.
+    fn shift_at(&mut self, arm: Vec3, by: Vec3) {
+        let far = by.length();
+        if far < 1e-13 {
+            return;
+        }
+        let way = by / far;
+        let push = way * (far / (self.inv_mass + self.generalized_inv_inertia_scalar(arm.cross(way))));
+        self.pos += push * self.inv_mass;
+        self.apply_angular_impulse(arm.cross(push));
+    }
+
     /// Apply world-space angular impulse `p` (`dq = I_world^-1 * p`).
     #[inline]
     fn apply_angular_impulse(&mut self, p_world: Vec3) {
@@ -161,27 +173,26 @@ pub struct XpbdSolver {
     colliders: Option<ColliderSet>,
     col_scratch: Option<CollisionScratch>,
     pose_scratch: Vec<Transform>,
+    ground: Vec<GroundPoint>,
+    floor_z: f64,
     pub config: XpbdConfig,
 }
 
+/// A ball on a body that cannot go through the floor.
+#[derive(Debug, Clone)]
+struct GroundPoint {
+    body: usize,
+    at_com: Vec3,
+    radius: f64,
+}
+
+/// How much of the push of the floor holds a sliding body back.
+const GROUND_FRICTION: f64 = 0.6;
+
 impl XpbdSolver {
     pub fn from_rig(rig: &RigGraph, config: XpbdConfig) -> Self {
-        // Propagate static flag across `Fixed` joints anchored to a static parent so bolted
-        // obstacles/fixtures behave as true infinite-mass rigid walls without elastic recoil.
-        let mut eff_static: Vec<bool> = rig.links.iter().map(|l| l.is_static).collect();
-        let mut changed = true;
-        while changed {
-            changed = false;
-            for j in &rig.joints {
-                if matches!(j.kind, JointKind::Fixed)
-                    && eff_static[j.parent.0]
-                    && !eff_static[j.child.0]
-                {
-                    eff_static[j.child.0] = true;
-                    changed = true;
-                }
-            }
-        }
+        // Bolted obstacles and fixtures are walls of infinite mass, without elastic recoil.
+        let eff_static = rig.held_still();
 
         let mut bodies = Vec::with_capacity(rig.links.len());
         for (li, link) in rig.links.iter().enumerate() {
@@ -262,7 +273,49 @@ impl XpbdSolver {
             colliders,
             col_scratch,
             pose_scratch,
+            ground: Vec::new(),
+            floor_z: 0.0,
             config,
+        }
+    }
+
+    /// Keep balls of these radii, at these places on their links, above the floor. One that is lower now may stay as
+    /// low as it is.
+    pub fn stand_on(&mut self, floor_z: f64, points: &[(LinkId, Vec3, f64)]) {
+        self.floor_z = floor_z;
+        let bodies = &self.bodies;
+        let point = |&(link, at, radius): &(LinkId, Vec3, f64)| {
+            let at_com = bodies[link.0].link_point_to_com_local(at);
+            let height = (bodies[link.0].pos + bodies[link.0].quat.rotate_vec3(at_com)).z - floor_z;
+            GroundPoint { body: link.0, at_com, radius: radius.min(height) }
+        };
+        self.ground = points.iter().map(point).collect();
+    }
+
+    /// Set how fast the middle of mass of a link moves (m/s) and how fast it turns (rad/s).
+    pub fn set_link_velocity(&mut self, link: LinkId, vel: Vec3, omega: Vec3) {
+        let body = &mut self.bodies[link.0];
+        if body.inv_mass > 0.0 {
+            (body.vel, body.omega) = (vel, omega);
+        }
+    }
+
+    /// Lift what has sunk into the floor, and hold it back as it slides.
+    fn project_ground(&mut self) {
+        for k in 0..self.ground.len() {
+            let GroundPoint { body, at_com, radius } = self.ground[k];
+            let b = &mut self.bodies[body];
+            let arm = b.quat.rotate_vec3(at_com);
+            let depth = self.floor_z + radius - (b.pos + arm).z;
+            if b.inv_mass == 0.0 || depth <= 0.0 {
+                continue;
+            }
+            let foot = arm - Vec3::Z * radius;
+            b.shift_at(foot, Vec3::Z * depth);
+            let went = b.pos + b.quat.rotate_vec3(at_com) - b.prev_pos - b.prev_quat.rotate_vec3(at_com);
+            let slid = Vec3::new(went.x, went.y, 0.0);
+            let held = (GROUND_FRICTION * depth / slid.length().max(1e-12)).min(1.0);
+            b.shift_at(foot, slid * -held);
         }
     }
 
@@ -1024,6 +1077,7 @@ impl XpbdSolver {
                         self.col_scratch = Some(scratch);
                     }
                 }
+                self.project_ground();
             }
 
             // 3. Derive velocities & apply damping

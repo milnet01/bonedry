@@ -281,11 +281,14 @@ fn check_organic_and_skinning_2d(
             let mut max_slip = 0.0f64;
             // Measured over 1/30 s at any frame rate: over one short frame, the start of a lift-off
             // still inside the band would count as a slide.
-            let span = ((1.0 / (30.0 * dt)).round() as usize).clamp(1, n - 1);
-            for i in span..n {
+            let span = (1.0 / (30.0 * dt)).min((n - 1) as f64);
+            for i in (span - 1e-6).ceil() as usize..n {
+                let start = (i as f64 - span).max(0.0);
+                let k = start as usize;
+                let before = feet[k].lerp(feet[(k + 1).min(n - 1)], start.fract());
                 // A foot already rising or still coming down is not standing, as in 3D.
-                let v = (feet[i] - feet[i - span]) / (dt * span as f64);
-                if feet[i - span].y <= stance_y && feet[i].y <= stance_y && v.y.abs() <= 0.15 {
+                let v = (feet[i] - before) / (dt * span);
+                if before.y <= stance_y && feet[i].y <= stance_y && v.y.abs() <= 0.15 {
                     let vx = v.x;
                     // On an in-place treadmill walk, foot moves at -travel_vx in rig frame
                     let slip = (vx + travel_vx).abs();
@@ -408,7 +411,7 @@ pub fn check_swept_collisions_2d(rig: &Rig2D, clip: &Clip2D, tol_m: f64) -> Lint
             let daa = (aa1 - aa0).abs();
             let dab = (ab1 - ab0).abs();
             // Upper bound on relative point motion over s in [0, 1]
-            let v_bound = (dpa - dpb).length() + daa * ra + dab * rb;
+            let v_bound = (dpa - dpb).length() + daa * ra + dab * rb + (sa1 - sa0).length() * reach(ia) + (sb1 - sb0).length() * reach(ib);
 
             // Fast bounding-sphere swept cull
             let ca_mid = pa0.lerp(pa1, 0.5);

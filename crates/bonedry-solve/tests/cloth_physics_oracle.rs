@@ -1,5 +1,5 @@
 use bonedry_bind::{build_biped_2d, build_standard_biped_rig, GvbConfig};
-use bonedry_core::{Clip, Clip2D, ClothGarment3D, ClothMaterial, GroomCurves3D, Quat, RootMotionMode, Transform, Vec2, Vec3};
+use bonedry_core::{Clip, Clip2D, ClothGarment3D, ClothMaterial, GroomCurves3D, LinkTrack, Quat, RootMotionMode, Transform, Vec2, Vec3};
 use bonedry_solve::{simulate_cloth_2d, simulate_cloth_3d, simulate_grooms_3d, ClothSim2DConfig, ClothSim3DConfig};
 
 #[test]
@@ -178,4 +178,25 @@ fn hair_in_a_wind_without_gusts_hangs_still() {
     let steady = blown(0.0, 1.0);
     assert!(apart(&blown(0.8, 0.0), &steady) < 1e-9, "it swings {} m", apart(&blown(0.8, 0.0), &steady));
     assert!(apart(&blown(0.8, 0.3), &steady) > 1e-3, "a slow gust still comes once a loop");
+}
+
+/// Hair on a turned head grows from the same places on the head (BONEDRY-0118).
+#[test]
+fn hair_turns_with_the_head() {
+    let mut rig = build_standard_biped_rig("hero", &GvbConfig { resolution: 16, compute_cor: false, ..GvbConfig::default() }).unwrap();
+    let head = rig.link_id("head").unwrap();
+    let rest = rig.links[head.0].rest_world;
+    rig.grooms.push(GroomCurves3D::make_groom_3d("hair", head, rest, rest.pos + Vec3::Z * 0.1, 0.1, 0.4, 3, 24, 6, 0.0, 0.002, 0.001, [1.0; 4], ClothMaterial::cape()));
+    let roots = |turn: f64| {
+        let rot = Quat::from_axis_angle(Vec3::Z, turn).mul(rest.rot);
+        let mut clip = Clip::new("stand", 0.5, 20.0, false);
+        let n = clip.num_frames();
+        clip.link_tracks.push(LinkTrack { link_id: head, link_name: "head".into(), positions: vec![rest.pos; n], rotations: vec![rot; n], scales: vec![Vec3::ONE; n] });
+        let track = simulate_grooms_3d(&rig, &clip, &ClothSim3DConfig::default()).remove(0);
+        let on_head = Transform::from_pos_rot(rest.pos, rot).inverse_rigid();
+        track.frames[0].iter().step_by(track.cvs_per_strand).map(|&p| on_head.transform_point(p)).collect::<Vec<_>>()
+    };
+    for (k, (a, b)) in roots(0.0).iter().zip(&roots(std::f64::consts::FRAC_PI_2)).enumerate() {
+        assert!(a.distance(*b) < 1e-9, "strand {k} moves {:.4} m over the head", a.distance(*b));
+    }
 }
