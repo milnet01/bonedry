@@ -169,7 +169,8 @@ pub(crate) fn pose_at(clip: &Clip, track: usize, frame: usize) -> Transform {
 const FOOT_LOCK_DROP_RATE_MPS: f64 = 0.4;
 
 /// Keep 3D stance feet on the ground within leg reach, lowering the figure as needed.
-/// Whatever hangs from the leg, such as the toes, moves with the bone it hangs from.
+/// Whatever hangs from the leg, such as the toes, moves with the bone it hangs from. A foot in the air keeps its place
+/// as far as the lowered leg reaches.
 pub fn apply_foot_lock_3d(rig: &RigGraph, clip: &mut Clip, stance_thresh_m: f64) {
     let nf = clip.num_frames();
     if nf < 3 {
@@ -229,12 +230,14 @@ pub fn apply_foot_lock_3d(rig: &RigGraph, clip: &mut Clip, stance_thresh_m: f64)
                 drop[k - 1] = drop[k - 1].max(drop[k] - step);
             }
         }
+        // Frames that hold one pose go on holding it.
+        let mut most = vec![0.0_f64; nf];
+        clip.holds.iter().zip(&drop).for_each(|(&h, &d)| most[h] = most[h].max(d));
+        clip.holds.iter().zip(&mut drop).for_each(|(&h, d)| *d = most[h]);
+        // Cape and hair stay behind, which tells the engine to simulate them again.
         let lower = |(p, &d): (&mut Vec3, &f64)| { if d > 0.0 { p.z -= d; } };
         for tr in &mut clip.link_tracks {
             tr.positions.iter_mut().zip(&drop).for_each(lower);
-        }
-        for frames in clip.soft_frames_mut() {
-            frames.iter_mut().zip(&drop).for_each(|(frame, d)| frame.iter_mut().for_each(|p| lower((p, d))));
         }
     }
 

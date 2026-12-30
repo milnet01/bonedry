@@ -639,3 +639,50 @@ fn a_wide_stance_lowers_the_body_only_so_far() {
     let faults = joints_apart(&rig, &clip, 1e-6);
     assert!(faults.is_empty(), "{}", faults.join("\n"));
 }
+
+/// Frames that hold one pose go on holding it as the body comes down around them (BONEDRY-0143).
+#[test]
+fn a_frozen_jump_stays_frozen_as_the_body_comes_down() {
+    let rig = build_humanoid_balance_rig("parts");
+    let mut clip = generate_jump_arc_3d(&rig, "jump", 1.0, 30.0, 0.15, 0.0);
+    apply_hitstop_3d(&mut clip, 0.3333, 6, 0.0);
+    apply_foot_lock_3d(&rig, &mut clip, 0.1);
+    let still = |k: usize| clip.holds[k] == clip.holds[k - 1];
+    let held: Vec<usize> = (1..clip.num_frames()).filter(|&k| still(k)).collect();
+    assert!(held.len() >= 5, "{held:?}");
+    for k in held {
+        let step = (pos(&clip, &rig, "pelvis", k) - pos(&clip, &rig, "pelvis", k - 1)).length();
+        assert!(step < 1e-9, "the frozen body moves {step:.4} m at frame {k}");
+    }
+}
+
+/// Toes that are a part of their own stay flat on the ground as the heel comes up (BONEDRY-0144).
+#[test]
+fn separate_toes_stay_on_the_ground_under_a_raised_heel() {
+    let mut rig = build_humanoid_balance_rig("toes");
+    for (side, y) in [("L", 0.10), ("R", -0.10)] {
+        let foot = rig.link_id(&format!("foot_{side}")).unwrap();
+        let mut toe = rig.links[foot.0].clone();
+        (toe.id, toe.name, toe.tags) = (LinkId(rig.links.len()), format!("toe_{side}"), Vec::new());
+        toe.mesh = Some(std::sync::Arc::new(TriMesh::make_box("toe", 0.08, 0.09, 0.04)));
+        toe.rest_world = Transform::from_pos(Vec3::new(0.14, y, 0.02));
+        let id = toe.id;
+        rig.links.push(toe);
+        rig.add_joint_world(format!("toe_{side}"), foot, id, JointKind::Hinge { axis: Vec3::Y, range: Some((-1.0, 1.0)) }, Vec3::new(0.10, y, 0.02), Vec3::Y, 0.1);
+    }
+    let clip = generate_crouch_walk_3d(&rig, "crouch", 120.0, 0.75, 0.55);
+    let raised = |k: usize| clip.link_tracks[rig.link_id("foot_L").unwrap().0].rotations[k].rotate_vec3(Vec3::X).z;
+    assert!((0..clip.num_frames()).map(raised).fold(0.0, f64::min) < -0.1, "the heel never comes up");
+    let mut faults = joints_apart(&rig, &clip, 1e-6);
+    for toe in ["toe_L", "toe_R"] {
+        let t = &clip.link_tracks[rig.link_id(toe).unwrap().0];
+        let lands = clip.events.iter().find(|e| e.name == format!("footstep_stealth_{}", &toe[4..])).unwrap().time;
+        for k in (0..clip.num_frames()).filter(|&k| (clip.times[k] - lands).rem_euclid(clip.duration) < clip.duration * 0.5) {
+            let low = [-0.04, 0.04].map(|x| (t.positions[k] + t.rotations[k].rotate_vec3(Vec3::new(x, 0.0, -0.02))).z).into_iter().fold(f64::MAX, f64::min);
+            if low < -1e-6 {
+                faults.push(format!("{toe} is {low:.4} m deep at frame {k}"));
+            }
+        }
+    }
+    assert!(faults.is_empty(), "{}", faults.join("\n"));
+}

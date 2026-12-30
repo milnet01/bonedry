@@ -219,7 +219,7 @@ pub(crate) fn generate_step_cycle(rig: &RigGraph, name: String, fps: f64, cfg: &
         let from_joint = rest.rot.conjugate().rotate_vec3(rest.pos - rest_segs[l.0].0);
         Transform::from_pos_rot(at + rot.rotate_vec3(from_joint), rot)
     };
-    // From ankle to toe in the foot's frame. A separate toe bends at its joint. A solid foot rolls on its front edge.
+    // From ankle to toe in the foot's frame, and the toes that are a link of their own. A separate toe bends at its joint. A solid foot rolls on its front edge.
     let toe_offset = |fid: LinkId| {
         let foot = &rig.links[fid.0];
         let toe = rig.links.iter().find(|l| {
@@ -231,7 +231,7 @@ pub(crate) fn generate_step_cycle(rig: &RigGraph, name: String, fps: f64, cfg: &
             // A sole need not be flat: its front edge is the foremost of what lies near the ground.
             points().filter(|p| p.z <= low + 0.1 * (high - low)).max_by(|a, b| a.dot(fwd).total_cmp(&b.dot(fwd)))
         }).unwrap_or(rest_segs[fid.0].1);
-        foot.rest_world.rot.conjugate().rotate_vec3(point - rest_segs[fid.0].0)
+        (foot.rest_world.rot.conjugate().rotate_vec3(point - rest_segs[fid.0].0), toe.map(|l| l.id))
     };
 
     // Duty factor beta: each foot is down for beta of the cycle and covers beta * stride.
@@ -323,7 +323,7 @@ pub(crate) fn generate_step_cycle(rig: &RigGraph, name: String, fps: f64, cfg: &
 
     // Each 2-bone leg (`thigh`, `shin`) + `foot` with exact Analytic 2-Bone IK. `droop` is how far the foot has
     // turned further on its ankle when it is highest.
-    let leg_pose = |u: f64, pelvis_delta: &Transform, &(leg_bones, foot, phase_off, side): &LegGroup, droop: f64, toe: Option<Vec3>| -> Vec<(LinkId, Transform)> {
+    let leg_pose = |u: f64, pelvis_delta: &Transform, &(leg_bones, foot, phase_off, side): &LegGroup, droop: f64, toe: Option<(Vec3, Option<LinkId>)>| -> Vec<(LinkId, Transform)> {
         let &[thigh, shin, ..] = leg_bones else { return Vec::new() };
         let (h0_rest, h1_rest) = rest_segs[thigh.0];
         let (s0_rest, s1_rest) = rest_segs[shin.0];
@@ -339,6 +339,7 @@ pub(crate) fn generate_step_cycle(rig: &RigGraph, name: String, fps: f64, cfg: &
             (ik, hung(shin, ik.mid, rot))
         };
         let (mut ik, mut shin_tf) = solve(ankle_target);
+        let mut toes = None;
         let foot_pose = foot.map(|fid| {
             let (in_stance, s) = leg_phase(u + phase_off);
             let env = if in_stance { 0.0 } else { (PI * s).sin().powi(2) };
@@ -349,7 +350,7 @@ pub(crate) fn generate_step_cycle(rig: &RigGraph, name: String, fps: f64, cfg: &
                 f_rot = Quat::from_axis_angle(shin_tf.rot.rotate_vec3(ankle.axis_parent), droop * env).mul(f_rot);
             }
             let mut pose = hung(fid, ik.end, f_rot.normalize());
-            if let (Some(toe), Some((ankle, (lo, hi)))) = (toe, hinge) {
+            if let (Some((toe, _)), Some((ankle, (lo, hi)))) = (toe, hinge) {
                 // Raising the heel about the toe changes the shin's lean, so measure the bend again.
                 let base = pose.rot;
                 let pivot = base.rotate_vec3(toe);
@@ -367,11 +368,17 @@ pub(crate) fn generate_step_cycle(rig: &RigGraph, name: String, fps: f64, cfg: &
                     pose = hung(fid, ik.end, turn.mul(base).normalize());
                 }
             }
+            // Toes of their own stay as flat as the foot would have been, and bend at their joint.
+            if let Some((_, Some(link))) = toe {
+                let flat = f_rot.mul(rig.links[fid.0].rest_world.rot.conjugate()).mul(rig.links[link.0].rest_world.rot);
+                let held = rig.links[fid.0].rest_world.inverse_rigid().transform_point(rest_segs[link.0].0);
+                toes = Some((link, hung(link, pose.transform_point(held), flat.normalize())));
+            }
             (fid, pose)
         });
         let thigh_rot = align_bone_rot(rig.links[thigh.0].rest_world.rot, (h1_rest - h0_rest).normalize_or_zero(), (ik.mid - hip_world).normalize_or_zero());
         let mut leg = vec![(thigh, hung(thigh, hip_world, thigh_rot)), (shin, shin_tf)];
-        leg.extend(foot_pose);
+        leg.extend(foot_pose.into_iter().chain(toes));
         leg
     };
 

@@ -59,6 +59,14 @@ fn a_cape_and_hair_follow_every_later_stage() {
     }
 }
 
+/// Closing the loop brings a jump back to its start, and the cape with it (BONEDRY-0143).
+#[test]
+fn a_cleaned_and_looped_jump_keeps_its_cape() {
+    let (rig, clip) = clip_3d(&format!("{HERO}j = hero | animate(name=\"j\", duration=1, fps=30) | jump_arc(forward=0.6)\nv = j | clean_mocap(loop_blend=true)\n"));
+    let gap = worst_gap(&rig, &clip);
+    assert!(gap < 2e-3, "the cape or hair is {gap:.4} m off its bone");
+}
+
 #[test]
 fn a_layered_body_keeps_its_cape() {
     let (rig, clip) = clip_3d(&format!(
