@@ -12,22 +12,24 @@ pub(crate) enum TurnAxes {
     Above,
 }
 
-/// Where every bone is once each in `moves` has shifted and turned from its rest on the bone above it.
+/// Where every bone is once each in `moves` has shifted and turned from its rest on the bone above it, about the joint
+/// between them.
 pub(crate) fn pose_figure_3d(rig: &RigGraph, moves: &HashMap<LinkId, (Vec3, Quat)>, axes: TurnAxes) -> Vec<Transform> {
-    let moved = |id: LinkId, rest: Transform| {
+    let moved = |id: LinkId, rest: Transform, held: Vec3| {
         let (shift, turn) = moves.get(&id).copied().unwrap_or((Vec3::ZERO, Quat::IDENTITY));
         let rot = match axes {
             TurnAxes::Bone => rest.rot.mul(turn),
             TurnAxes::Above => turn.mul(rest.rot),
         };
-        Transform { pos: rest.pos + shift, rot: rot.normalize(), scale: rest.scale }
+        let rot = rot.normalize();
+        Transform { pos: rest.pos + shift + rest.rot.rotate_vec3(held) - rot.rotate_vec3(held), rot, scale: rest.scale }
     };
-    let mut poses: Vec<Transform> = rig.links.iter().map(|l| moved(l.id, l.rest_world)).collect();
+    let mut poses: Vec<Transform> = rig.links.iter().map(|l| moved(l.id, l.rest_world, Vec3::ZERO)).collect();
     // From the root outwards, so the bone above is always in place.
     for jid in rig.partition_spanning_tree().0 {
         let (above, id) = (rig.joints[jid.0].parent, rig.joints[jid.0].child);
         let rest = rig.links[above.0].rest_world.inverse_rigid().compose(&rig.links[id.0].rest_world);
-        poses[id.0] = poses[above.0].compose(&moved(id, rest));
+        poses[id.0] = poses[above.0].compose(&moved(id, rest, rig.joints[jid.0].anchor_child));
     }
     poses
 }

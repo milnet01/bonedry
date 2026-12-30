@@ -649,12 +649,13 @@ pub fn apply_look_at_3d(rig: &RigGraph, clip: &mut Clip, target_world: Vec3, wei
     for &(bname, share) in chain {
         let Some(bid) = rig.link_id(bname) else { continue };
         let desc = collect_desc(bid);
+        let held = rig.held_at(bid);
         let Some(bi_idx) = clip.link_tracks.iter().position(|t| t.link_id == bid) else {
             continue;
         };
         for fi in 0..n {
-            let pos = clip.link_tracks[bi_idx].positions[fi];
             let rot = clip.link_tracks[bi_idx].rotations[fi];
+            let pos = clip.link_tracks[bi_idx].positions[fi] + rot.rotate_vec3(held);
             let fwd = rot.rotate_vec3(Vec3::X).normalize_or_zero();
             let to_t = (target_world - pos).normalize_or_zero();
             if to_t.length_sq() < 1e-6 || fwd.length_sq() < 1e-6 {
@@ -673,7 +674,9 @@ pub fn apply_look_at_3d(rig: &RigGraph, clip: &mut Clip, target_world: Vec3, wei
             };
             ang = (ang * w * share).clamp(-1.05, 1.05);
             let dq = Quat::from_axis_angle(axis, ang).normalize();
-            clip.link_tracks[bi_idx].rotations[fi] = dq.mul(rot).normalize();
+            let turned = dq.mul(rot).normalize();
+            clip.link_tracks[bi_idx].rotations[fi] = turned;
+            clip.link_tracks[bi_idx].positions[fi] = pos - turned.rotate_vec3(held);
             for &cid in &desc {
                 if let Some(ci) = clip.link_tracks.iter().position(|t| t.link_id == cid) {
                     let dp = clip.link_tracks[ci].positions[fi] - pos;

@@ -4,7 +4,7 @@
 use bonedry_core::{AnimEvent, Clip, LinkId, RigGraph, Transform, Vec3};
 use bonedry_lint::{lint_rig_and_clip, LintConfig};
 use bonedry_motion::{
-    apply_additive_layer_3d, apply_foot_lock_3d, build_humanoid_balance_rig, apply_hitstop_3d, generate_crouch_walk_3d, generate_hit_react_3d, generate_idle_breathe_3d, generate_run_cycle_3d,
+    apply_additive_layer_3d, apply_foot_lock_3d, build_humanoid_balance_rig, apply_hitstop_3d, apply_look_at_3d, generate_crouch_walk_3d, generate_dodge_roll_3d, generate_hit_react_3d, generate_idle_breathe_3d, generate_jump_arc_3d, generate_run_cycle_3d,
     generate_swing_attack_3d, generate_strafe_pack_3d, generate_walk_cycle, mirror_clip_3d, StrideWheelConfig,
 };
 
@@ -394,17 +394,7 @@ fn apart_or_off_the_ground(rig: &RigGraph, forward: Vec3) -> Vec<String> {
     let mut faults = Vec::new();
     for clip in &clips {
         let frames = 0..clip.num_frames();
-        let at = |l: LinkId, k: usize, p: Vec3| {
-            let t = &clip.link_tracks[l.0];
-            Transform { pos: t.positions[k], rot: t.rotations[k], scale: t.scales[k] }.transform_point(p)
-        };
-        for j in &rig.joints {
-            let gap = |k| (at(j.parent, k, j.anchor_parent) - at(j.child, k, j.anchor_child)).length();
-            let worst = frames.clone().map(gap).fold(0.0, f64::max);
-            if worst > 1e-6 {
-                faults.push(format!("{} {}: {} comes {worst:.6} m apart", rig.name, clip.name, j.name));
-            }
-        }
+        faults.extend(joints_apart(rig, clip, 1e-6));
         // A foot that stands flat may bend its ankle too far in a deep crouch or with the legs crossed.
         if !["crouch", "strafe_left", "strafe_right"].contains(&clip.name.as_str()) {
             let lint = lint_rig_and_clip(rig, Some(clip), &LintConfig { check_swept_collision: false, ..LintConfig::default() }, &[]);
@@ -420,4 +410,42 @@ fn apart_or_off_the_ground(rig: &RigGraph, forward: Vec3) -> Vec<String> {
         }
     }
     faults
+}
+
+/// The joints of `clip` that come more than `limit` metres apart.
+fn joints_apart(rig: &RigGraph, clip: &Clip, limit: f64) -> Vec<String> {
+    let at = |l: LinkId, k: usize, p: Vec3| {
+        let t = &clip.link_tracks[l.0];
+        Transform { pos: t.positions[k], rot: t.rotations[k], scale: t.scales[k] }.transform_point(p)
+    };
+    let mut apart = Vec::new();
+    for j in &rig.joints {
+        let gap = |k| (at(j.parent, k, j.anchor_parent) - at(j.child, k, j.anchor_child)).length();
+        let worst = (0..clip.num_frames()).map(gap).fold(0.0, f64::max);
+        if worst > limit {
+            apart.push(format!("{} {}: {} comes {worst:.6} m apart", rig.name, clip.name, j.name));
+        }
+    }
+    apart
+}
+
+/// The movements that turn bones on their joints and then plant the feet keep a figure of parts whole (BONEDRY-0142).
+#[test]
+fn a_figure_of_parts_stays_joined_as_it_acts() {
+    let rig = build_humanoid_balance_rig("parts");
+    let mut clips = vec![
+        generate_idle_breathe_3d(&rig, "idle", 2.0, 30.0, 1.0),
+        generate_swing_attack_3d(&rig, "swing", 0.8, 30.0, "right", 30.0, 0.24),
+        generate_hit_react_3d(&rig, "hit", 0.5, 30.0, Vec3::X, 1.0),
+        generate_jump_arc_3d(&rig, "jump", 1.0, 30.0, 0.5, 0.5),
+        generate_dodge_roll_3d(&rig, "dodge", 0.9, 30.0, Vec3::X, 1.5),
+    ];
+    let mut look = generate_walk_cycle(&rig, "look", 30.0, &StrideWheelConfig::default());
+    apply_look_at_3d(&rig, &mut look, Vec3::new(1.0, 2.0, 1.8), 1.0);
+    clips.push(look);
+    // This figure stands on straight legs, so a foot pinned to the ground may be a little out of their reach.
+    let within_reach = |fault: &String| !fault.contains("ankle");
+    let mut faults: Vec<String> = clips.iter().flat_map(|c| joints_apart(&rig, c, 1e-3)).filter(within_reach).collect();
+    faults.extend(clips.iter().flat_map(|c| joints_apart(&rig, c, 0.015)));
+    assert!(faults.is_empty(), "{}", faults.join("\n"));
 }

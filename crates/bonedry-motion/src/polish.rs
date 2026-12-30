@@ -37,10 +37,13 @@ impl Stands {
 }
 
 /// A two-bone leg: thigh, shin and foot, with the tracks hanging from each. A leg without a foot bone ends in the tip of
-/// its shin: `tip` is that place on the shin, and the shin stands in for the foot.
+/// its shin: `tip` is that place on the shin, and the shin stands in for the foot. Its poses stand at the joints: the
+/// hip, the knee and the ankle.
 struct Leg {
     links: [LinkId; 3],
     tracks: [usize; 3],
+    /// Where on each link its joint is.
+    held: [Vec3; 3],
     tip: Option<Transform>,
     hanging: Vec<(usize, usize)>,
 }
@@ -52,15 +55,17 @@ impl Leg {
         let joints: Vec<_> = rig.joints.iter().filter(|j| !j.is_loop_closure).map(|j| (j.child, j.parent)).collect();
         let (links, tracks) = leg_tracks(|name| rig.link_id(name), &ids, side)?;
         let footless = links[1] == links[2];
-        let tip = if footless { Some(Transform::from_pos_rot(rig.links[links[1].0].bone_tail_local?, Quat::IDENTITY)) } else { None };
+        let held = links.map(|l| rig.held_at(l));
+        let tip = if footless { Some(Transform::from_pos_rot(rig.links[links[1].0].bone_tail_local? - held[1], Quat::IDENTITY)) } else { None };
         let mut hanging = hangers(&joints, &ids, links);
         let full = |t: &LinkTrack| t.positions.len().min(t.rotations.len()) >= clip.num_frames();
         hanging.retain(|&(ti, _)| full(&clip.link_tracks[ti]));
-        Some(Self { links, tracks, tip, hanging })
+        Some(Self { links, tracks, held, tip, hanging })
     }
 
-    /// The thigh, the shin and where the leg ends, given a pose for each of its links.
-    fn ending(&self, [thigh, shin, foot]: [Transform; 3]) -> [Transform; 3] {
+    /// The hip, the knee and where the leg ends, given a pose for each of its links.
+    fn ending(&self, links: [Transform; 3]) -> [Transform; 3] {
+        let [thigh, shin, foot] = std::array::from_fn(|i| Transform { pos: links[i].transform_point(self.held[i]), ..links[i] });
         [thigh, shin, self.tip.map_or(foot, |tip| shin.compose(&tip))]
     }
 
@@ -76,8 +81,8 @@ impl Leg {
     fn put(&self, clip: &mut Clip, frame: usize, pose: [Transform; 3]) {
         let before = self.at(clip, frame);
         let bones = if self.tip.is_some() { 2 } else { 3 };
-        for (ti, tf) in self.tracks.into_iter().zip(&pose).take(bones) {
-            set_pose(clip, ti, frame, tf);
+        for i in 0..bones {
+            set_pose(clip, self.tracks[i], frame, &Transform { pos: pose[i].transform_point(-self.held[i]), ..pose[i] });
         }
         for &(ti, bone) in &self.hanging {
             let on_bone = before[bone].inverse_rigid().compose(&pose_at(clip, ti, frame));

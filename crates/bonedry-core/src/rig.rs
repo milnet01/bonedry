@@ -406,6 +406,12 @@ impl RigGraph {
         (head, head + link.rest_world.transform_dir(Vec3::Z) * 0.1)
     }
 
+    /// Where on `link`, in its own frame, the joint sits that holds it to the link above. A bone starts there; a part
+    /// of an assembly is placed by its middle.
+    pub fn held_at(&self, link: LinkId) -> Vec3 {
+        self.joints.iter().find(|j| j.child == link && !j.is_loop_closure).map_or(Vec3::ZERO, |j| j.anchor_child)
+    }
+
     /// Find all links carrying semantic `tag` (e.g. `"leg_L"`, `"foot_R"`, `"tail"`).
     pub fn links_with_tag(&self, tag: &str) -> Vec<LinkId> {
         self.links
