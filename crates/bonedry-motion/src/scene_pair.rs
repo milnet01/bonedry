@@ -168,7 +168,11 @@ pub fn compose_pair_scene_3d(
         for sim in figures.iter_mut().filter_map(|f| f.cloth_sim.as_mut()) {
             (sim.wind, sim.gravity) = (root_tf.transform_dir(sim.wind), root_tf.transform_dir(sim.gravity));
         }
-        clip.limp.extend(src_clip.limp.iter().map(|s| LimpSpan { link: moved(s.link), start: s.start + delay, end: s.end + delay }));
+        // A final pose held by the scene stays fallen.
+        clip.limp.extend(src_clip.limp.iter().map(|s| LimpSpan {
+            link: moved(s.link), start: s.start + delay,
+            end: if s.end >= src_clip.duration - 1e-6 { dur } else { s.end + delay },
+        }));
         clip.figures.append(&mut figures);
         clip.tags.extend(src_clip.tags.iter().map(|tag| ClipTag { tag: tag.tag.clone(), start: tag.start + delay, end: tag.end + delay }));
         for sm in &src_rig.skinned_meshes {

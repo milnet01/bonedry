@@ -181,7 +181,8 @@ impl Clip {
         let hitboxes = self.hitboxes.iter_mut().flat_map(|h| [&mut h.start_time, &mut h.end_time]);
         let smears = self.smear_arcs.iter_mut().flat_map(|s| [&mut s.start_time, &mut s.end_time]);
         let tags = self.tags.iter_mut().flat_map(|t| [&mut t.start, &mut t.end]);
-        for t in events.chain(hitboxes).chain(smears).chain(tags) {
+        let limp = self.limp.iter_mut().flat_map(|s| [&mut s.start, &mut s.end]);
+        for t in events.chain(hitboxes).chain(smears).chain(tags).chain(limp) {
             *t = to(*t);
         }
     }

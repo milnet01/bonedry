@@ -157,6 +157,55 @@ fn only_the_feet_that_stand_are_checked_for_sliding() {
     assert!(!told.is_empty() && told.iter().all(|m| m.contains("'a_foot")), "{told:?}");
 }
 
+#[test]
+fn a_fallen_figure_stays_fallen_while_the_scene_holds_it() {
+    let mut engine = BoneDryEngine::new_in_memory();
+    let fall_at = 0.05;
+    let script = format!("a = biped_rig(\"a\", res=12, cor=false)\nca = a | animate(name=\"ca\", duration=1.5, fps=30, loop=false) | idle_breathe()\n\
+                          b = biped_rig(\"b\", res=12, cor=false)\ncb = b | animate(name=\"cb\", duration=0.4, fps=30, loop=false) | idle_breathe() | ragdoll_death(at={fall_at}, duration=0.8, impulse=(-3,0.25,1.5))\n\
+                          c = pair_scene(ca, cb, offset_a=(-3,0,0))\n");
+    engine.eval_script(&script, false, &[], None).unwrap();
+    let now = &engine.store.current;
+    let (rig, clip) = (now.rig.as_deref().unwrap(), &now.clips[now.active_clip.as_ref().unwrap()]);
+    let mut fallen = (*now.clips["cb"]).clone();
+    assert!(clip.duration > fallen.duration + 0.5, "scene lasts {} s, fall lasts {} s", clip.duration, fallen.duration);
+    for link in rig.links.iter().filter(|l| l.name.starts_with("b_")) {
+        let spans: Vec<_> = clip.limp.iter().filter(|s| s.link == link.id).map(|s| (s.start, s.end)).collect();
+        assert_eq!(spans, [(fall_at, clip.duration)], "fall span for {}", link.name);
+    }
+    let report = bonedry_lint::lint_rig_and_clip(rig, Some(clip), &bonedry_lint::LintConfig { check_swept_collision: false, ..Default::default() }, &[]);
+    let issues: Vec<_> = report.issues.iter().filter(|i| matches!(i.code.as_str(), "FOOT_SLIDE" | "FLOOR_PENETRATION") && i.message.contains("'b_foot")).map(|i| &i.message).collect();
+    assert!(issues.is_empty(), "{issues:?}");
+
+    let early_end = fallen.duration - 0.2;
+    let stale_end = fallen.duration + 0.2;
+    let biped = bonedry_bind::build_standard_biped_rig("biped", &bonedry_bind::GvbConfig { resolution: 12, compute_cor: false, ..Default::default() }).unwrap();
+    for (source_end, scene_end) in [(early_end, early_end), (stale_end, clip.duration)] {
+        for span in &mut fallen.limp {
+            span.end = source_end;
+        }
+        let (_, scene) = bonedry_motion::compose_pair_scene_3d(&biped, &now.clips["ca"], Vec3::ZERO, 0.0, &biped, &fallen, Vec3::ZERO, 0.0, false, "scene");
+        let spans: Vec<_> = scene.limp.iter().map(|s| (s.start, s.end)).collect();
+        assert_eq!(spans, vec![(fall_at, scene_end); fallen.limp.len()], "fall spans with source end {source_end}s");
+    }
+}
+
+#[test]
+fn hitstop_before_a_fall_moves_its_start_with_the_pose() {
+    let start = "h = biped_rig(\"h\", res=12, cor=false)\nc = h | animate(name=\"c\", duration=0.4, fps=30, loop=false) | idle_breathe()";
+    let (rig, clip) = fall(start, "duration=1.0, impulse=(-3,0.25,1.5)");
+    let hold_frames = 2;
+    let fall_frame = clip.times.partition_point(|&t| t < FALL);
+    let moved_start = clip.times[fall_frame + hold_frames];
+    let mut held = clip.clone();
+    bonedry_motion::apply_hitstop_3d(&mut held, clip.times[1], hold_frames, 0.0);
+    assert_eq!(held.sample_all_links(&rig, moved_start), clip.sample_all_links(&rig, FALL), "poses at the start of the fall");
+    assert_eq!(held.limp.len(), rig.links.len(), "one fall span per link");
+    for span in &held.limp {
+        assert!((span.start - moved_start).abs() < 1e-9, "link {:?} starts falling at {}s, expected {moved_start}s", span.link, span.start);
+    }
+}
+
 /// Two machines differ in the last digit of a sine, so a push that differs as little must give the same fall.
 #[test]
 fn a_last_digit_does_not_change_the_fall() {
