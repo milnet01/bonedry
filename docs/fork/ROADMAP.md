@@ -1,6 +1,6 @@
 <!-- ants-roadmap-format: 1 -->
 <!-- Generated from the Ants Terminal roadmap store. Edit it with roadmap_log; hand edits are discarded by the next write. -->
-<!-- ants-roadmap-id-high-water: BONEDRY=150 -->
+<!-- ants-roadmap-id-high-water: BONEDRY=151 -->
 # BoneDry (fork) — Roadmap
 
 Work on the milnet01/bonedry fork only (branch ants-integration). Upstream keeps no roadmap.
@@ -1570,3 +1570,13 @@ run: show each fault before fixing it.
   Kind: fix.
   Source: cold-review-2026-12-31.
   Priority: 4 — Only deep crouches, sidesteps and very long strides.
+
+- ✅ [BONEDRY-0151] **Keep a fallen figure marked as fallen while its scene holds it.**
+  pair_scene() holds the last pose of the shorter clip, but its fall mark
+  ended with that clip, so the lint judged the lying figure as standing.
+  hitstop() did not move the fall marks with the poses either.
+  Done 2026-12-31 in 0e7a221.
+  **Layman:** When one figure of a scene has fallen and the other still moves, the checker no longer warns that the fallen one slides.
+  Kind: fix.
+  Source: gate-2026-12-31.
+  Priority: 3 — A false warning, and it stopped the release.
